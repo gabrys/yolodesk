@@ -56,21 +56,7 @@ Pushes to `main` publish the `main`, `latest`, and commit-SHA image tags to
 GHCR. Pushing a `vX.Y.Z` tag additionally publishes the versioned image tag.
 These images are for deployments that prefer pulling from GHCR; the sample
 Compose above builds locally from source. Publishing the image does not require
-making its GHCR package public. The build requires these GitHub Actions secrets:
-
-- `YOLODESK_SIGNING_KEYSTORE_BASE64`
-- `YOLODESK_SIGNING_KEYSTORE_PASSWORD`
-- `YOLODESK_SIGNING_KEY_ALIAS`
-- `YOLODESK_SIGNING_KEY_PASSWORD`
-
-Create a Yolodesk signing keystore once, keep it outside version control, and
-store it as base64 in `YOLODESK_SIGNING_KEYSTORE_BASE64`:
-
-```sh
-keytool -genkeypair -v -keystore holodeck-apk/yolodesk-release.jks \
-  -alias yolodesk -keyalg RSA -keysize 4096 -validity 10000
-base64 -w0 holodeck-apk/yolodesk-release.jks
-```
-
-Use the same signing keystore for every Yolodesk release so installed Yolodesk
-apps can be updated. It does not need to match the old Holodeck app's key.
+making its GHCR package public. GitHub Actions publishes the debug APK in the
+image without requiring signing secrets. Since GitHub-hosted runners may use
+different debug signing keys across builds, installing a newer APK over an
+existing one may fail; uninstall the previous app first if that happens.
