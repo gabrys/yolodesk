@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Experiment: the transparent background needs testing in the launcher.
+         Fallback: replace #00000000 with #101813. -->
+    <color name="ic_launcher_background">#00000000</color>
+</resources>

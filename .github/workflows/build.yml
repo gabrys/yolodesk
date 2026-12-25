@@ -1,0 +1,106 @@
+name: Build Yolodesk
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover -s tests -v
+        working-directory: holodeck
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build debug APK
+        working-directory: holodeck-apk
+        run: ./build.sh debug
+
+  publish:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - tests
+      - android-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check release signing secrets
+        env:
+          YOLODESK_SIGNING_KEYSTORE_BASE64: ${{ secrets.YOLODESK_SIGNING_KEYSTORE_BASE64 }}
+          YOLODESK_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.YOLODESK_SIGNING_KEYSTORE_PASSWORD }}
+          YOLODESK_SIGNING_KEY_ALIAS: ${{ secrets.YOLODESK_SIGNING_KEY_ALIAS }}
+          YOLODESK_SIGNING_KEY_PASSWORD: ${{ secrets.YOLODESK_SIGNING_KEY_PASSWORD }}
+        run: |
+          test -n "$YOLODESK_SIGNING_KEYSTORE_BASE64"
+          test -n "$YOLODESK_SIGNING_KEYSTORE_PASSWORD"
+          test -n "$YOLODESK_SIGNING_KEY_ALIAS"
+          test -n "$YOLODESK_SIGNING_KEY_PASSWORD"
+
+      - name: Restore Android signing key
+        env:
+          YOLODESK_SIGNING_KEYSTORE_BASE64: ${{ secrets.YOLODESK_SIGNING_KEYSTORE_BASE64 }}
+        run: printf '%s' "$YOLODESK_SIGNING_KEYSTORE_BASE64" | base64 --decode > holodeck-apk/yolodesk-signing-key.jks
+
+      - name: Build signed release APK
+        working-directory: holodeck-apk
+        env:
+          YOLODESK_SIGNING_KEYSTORE: /project/yolodesk-signing-key.jks
+          YOLODESK_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.YOLODESK_SIGNING_KEYSTORE_PASSWORD }}
+          YOLODESK_SIGNING_KEY_ALIAS: ${{ secrets.YOLODESK_SIGNING_KEY_ALIAS }}
+          YOLODESK_SIGNING_KEY_PASSWORD: ${{ secrets.YOLODESK_SIGNING_KEY_PASSWORD }}
+          YOLODESK_VERSION_CODE: ${{ github.run_number }}
+          YOLODESK_VERSION_NAME: ${{ github.ref_name }}
+        run: ./build.sh
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f holodeck-apk/yolodesk-signing-key.jks
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+            type=sha,format=long,prefix=sha-
+
+      - name: Build and publish server image with APK
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: holodeck/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

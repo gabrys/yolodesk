@@ -1,0 +1,8 @@
+.git
+**/__pycache__
+**/*.py[cod]
+holodeck-apk/.gradle
+holodeck-apk/build
+holodeck-apk/app/build
+holodeck-apk/local.properties
+holodeck-apk/*.jks
