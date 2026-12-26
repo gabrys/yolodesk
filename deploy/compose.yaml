@@ -5,6 +5,8 @@ services:
       context: ..
       dockerfile: holodeck/Dockerfile
     restart: unless-stopped
+    environment:
+      YOLODESK_AAP_BEARER_TOKEN: ${YOLODESK_AAP_BEARER_TOKEN:-}
     command:
       - python3
       - -u

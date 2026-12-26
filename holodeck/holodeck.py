@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import fcntl
 from hashlib import sha1, sha256
 import html
+import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9304,8 +9305,9 @@ function updateSetupAapPanel() {
     : '<button type="button" class="ghost" onclick="loadVmAapToken()">Show token</button>';
   panel.innerHTML = `
     <div class="vm-head"><strong>Connect AAP agents</strong></div>
-    <p class="meta">Use this AAP URL and the VM's Bearer token when installing an AAP adapter.</p>
+    <p class="meta">Public AAP requests require the service's configured Bearer token. The VM token below is for built-in VM connections only.</p>
     <div class="setup-token-row"><code>${esc(baseUrl)}</code><button type="button" class="ghost" onclick="copySetupAapUrl()">Copy URL</button></div>
+    ${tokenValue ? '<p class="meta">VM-internal token</p>' : ''}
     ${tokenValue}
     <div class="setup-actions">${tokenAction}${vmAapTokenVisible && vmAapToken ? '<button type="button" class="ghost" onclick="copySetupAapToken()">Copy token</button>' : ''}</div>
     ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`;
@@ -11418,12 +11420,24 @@ def make_handler(
             self._send_json(status, response)
 
         def _check_guest_access(self, path: str) -> bool:
+            is_aap_path = path == "/api/aap" or path.startswith("/api/aap/")
             if not getattr(self.server, "guest_only", False):
+                if not is_aap_path:
+                    return True
+                expected_token = os.environ.get("YOLODESK_AAP_BEARER_TOKEN", "")
+                if not expected_token:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "AAP authentication is not configured"})
+                    return False
+                auth_parts = self.headers.get("Authorization", "").split(None, 1)
+                token = auth_parts[1].strip() if len(auth_parts) == 2 and auth_parts[0].lower() == "bearer" else ""
+                if not token or not hmac.compare_digest(token.encode("utf-8"), expected_token.encode("utf-8")):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+                    return False
                 return True
-            if not (path.startswith("/api/aap/") or path.startswith("/api/agent/v1/")):
+            if not (is_aap_path or path.startswith("/api/agent/v1/")):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
                 return False
-            if path.startswith("/api/aap/") and vm_manager is not None:
+            if is_aap_path and vm_manager is not None:
                 auth = self.headers.get("Authorization", "")
                 token = auth[7:].strip() if auth.startswith("Bearer ") else ""
                 if not vm_manager.valid_internal_token(token):

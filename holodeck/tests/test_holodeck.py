@@ -20,6 +20,9 @@ import holodeck
 class HolodeckTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.aap_token = "test-aap-bearer-token"
+        self.aap_token_env = mock.patch.dict("os.environ", {"YOLODESK_AAP_BEARER_TOKEN": self.aap_token})
+        self.aap_token_env.start()
         self.rules_path = Path(self.tmp.name) / "rules.json"
         self.hub = holodeck.ApprovalHub(holodeck.RuleStore(self.rules_path))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub))
@@ -32,6 +35,7 @@ class HolodeckTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.tmp.cleanup()
+        self.aap_token_env.stop()
 
     def _req(
         self, method: str, path: str, body: dict | None = None, headers: dict | None = None, raw: bool = False
@@ -40,10 +44,14 @@ class HolodeckTest(unittest.TestCase):
         view; unless raw=True, swap in holodeck's internal record so tests can
         inspect parsing, rules and review state."""
         data = json.dumps(body).encode("utf-8") if body is not None else None
+        request_headers = {"Content-Type": "application/json"}
+        if path == "/api/aap" or path.startswith("/api/aap/"):
+            request_headers["Authorization"] = f"Bearer {self.aap_token}"
+        request_headers.update(headers or {})
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=data,
-            headers={"Content-Type": "application/json", **(headers or {})},
+            headers=request_headers,
             method=method,
         )
         with urllib.request.urlopen(req, timeout=5.0) as resp:
@@ -51,6 +59,41 @@ class HolodeckTest(unittest.TestCase):
         if not raw and path.startswith("/api/aap/v1/requests") and isinstance(payload, dict) and "id" in payload:
             payload = self.hub.get_request(payload["id"])
         return status, payload
+
+    def test_public_aap_routes_require_configured_bearer_token(self) -> None:
+        body = {"tool": "Bash", "arguments": {"command": "echo hello"}}
+        url = f"{self.base_url}/api/aap/v1/requests"
+        for authorization in (None, "Bearer invalid-token"):
+            headers = {"Content-Type": "application/json", "Idempotency-Key": "public-auth"}
+            if authorization is not None:
+                headers["Authorization"] = authorization
+            request = urllib.request.Request(
+                url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST",
+            )
+            with self.subTest(authorization=authorization), self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5.0)
+            self.assertEqual(ctx.exception.code, 401)
+            self.assertEqual(json.load(ctx.exception), {"error": "unauthorized"})
+
+        with mock.patch.dict("os.environ", {"YOLODESK_AAP_BEARER_TOKEN": ""}):
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.aap_token}",
+                    "Idempotency-Key": "unconfigured-auth",
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5.0)
+            self.assertEqual(ctx.exception.code, 503)
+
+        status, _ = self._req(
+            "POST", "/api/aap/v1/requests", body, {"Idempotency-Key": "public-valid"},
+        )
+        self.assertEqual(status, 201)
 
     def test_aap_responses_match_approval_request_schema(self) -> None:
         allowed = {
@@ -892,6 +935,7 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("setup: '/setup'", page_html)
                 self.assertIn('id="setup-aap-token"', page_html)
                 self.assertIn("function loadVmAapToken()", page_html)
+                self.assertIn("Public AAP requests require the service's configured Bearer token", page_html)
                 self.assertIn('id="auto-decide-toggle"', page_html)
                 self.assertIn("return !IN_APP;", page_html)
                 self.assertIn("setRuleSort(", page_html)
