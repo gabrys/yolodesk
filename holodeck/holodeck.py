@@ -4290,9 +4290,6 @@ UI_HTML = """<!doctype html>
   .setup-step strong { display: block; }
   .setup-step .meta { display: block; margin-top: 3px; }
   .setup-actions { display: flex; justify-content: flex-end; gap: 8px; }
-  .setup-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
-  .setup-token-row code, .setup-token { overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: var(--text); }
-  .setup-token { display: block; margin: 8px 0; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .setup-log-panel { margin-top: 16px; font-size: 13px; }
   .setup-logs { max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: #c9d1d9; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
   @media (max-width: 600px) {
@@ -4467,10 +4464,6 @@ function tabFromPath() {
 function setTab(tab, push = true) {
   clearSessionSelection();
   stopSessionsGrid();
-  if (tab !== 'setup') {
-    vmAapToken = null;
-    vmAapTokenVisible = false;
-  }
   if (tab !== 'projects') clearProjectDirectorySuggestions();
   if (tab !== 'sessions') closeSessionOverflow();
   if (tab !== 'vm') { closeVmTerminal(); clearVmRepoSuggestions(); }
@@ -9060,9 +9053,6 @@ let vmAuthMessageError = false;
 let vmTerm = null;
 let vmTermWs = null;
 let vmTermMode = null;
-let vmAapToken = null;
-let vmAapTokenVisible = false;
-let vmAapTokenLoading = false;
 const VM_SETUP_AGENTS = [
   { id: 'copilot', label: 'Copilot' },
   { id: 'codex', label: 'Codex' },
@@ -9165,7 +9155,6 @@ async function startVmOnboardingGithubLogin() {
 }
 
 function updateVmOnboarding() {
-  updateSetupAapPanel();
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
   const renderCard = content => {
@@ -9302,63 +9291,6 @@ function updateVmOnboarding() {
     ${error}
     ${logs}
   `);
-}
-
-function updateSetupAapPanel() {
-  const panel = document.getElementById('setup-aap-token');
-  if (!panel) return;
-  if (!vmStatus?.base_exists) {
-    panel.hidden = true;
-    return;
-  }
-  panel.hidden = false;
-  const baseUrl = `${location.origin}/api/aap`;
-  const tokenValue = vmAapTokenVisible && vmAapToken
-    ? `<code class="setup-token">${esc(vmAapToken)}</code>`
-    : '';
-  const tokenAction = vmAapTokenLoading
-    ? '<button type="button" class="ghost" disabled>Loading…</button>'
-    : vmAapToken
-    ? `<button type="button" class="ghost" onclick="vmAapTokenVisible = !vmAapTokenVisible; updateSetupAapPanel()">${vmAapTokenVisible ? 'Hide token' : 'Show token'}</button>`
-    : '<button type="button" class="ghost" onclick="loadVmAapToken()">Show token</button>';
-  panel.innerHTML = `
-    <div class="vm-head"><strong>Connect AAP agents</strong></div>
-    <p class="meta">Public AAP requests require the service's configured Bearer token. The VM token below is for built-in VM connections only.</p>
-    <div class="setup-token-row"><code>${esc(baseUrl)}</code><button type="button" class="ghost" onclick="copySetupAapUrl()">Copy URL</button></div>
-    ${tokenValue ? '<p class="meta">VM-internal token</p>' : ''}
-    ${tokenValue}
-    <div class="setup-actions">${tokenAction}${vmAapTokenVisible && vmAapToken ? '<button type="button" class="ghost" onclick="copySetupAapToken()">Copy token</button>' : ''}</div>
-    ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`;
-}
-
-async function loadVmAapToken() {
-  if (vmAapTokenLoading || vmAapToken) return;
-  vmAapTokenLoading = true;
-  updateSetupAapPanel();
-  try {
-    const res = await fetch('/api/ui/vm/aap-token?name=default', { cache: 'no-store' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Could not load the AAP token.');
-    if (typeof data.token !== 'string' || !data.token) throw new Error('The server returned an invalid AAP token.');
-    vmAapToken = data.token;
-    vmAapTokenVisible = true;
-    vmAuthMessage = '';
-    vmAuthMessageError = false;
-  } catch (e) {
-    vmAuthMessage = String(e);
-    vmAuthMessageError = true;
-  } finally {
-    vmAapTokenLoading = false;
-    updateVmOnboarding();
-  }
-}
-
-function copySetupAapUrl() {
-  copyVmText(`${location.origin}/api/aap`, 'AAP URL');
-}
-
-function copySetupAapToken() {
-  if (vmAapTokenVisible && vmAapToken) copyVmText(vmAapToken, 'AAP token');
 }
 
 function closeVmTerminal() {
@@ -10290,7 +10222,6 @@ function renderSetupView(app) {
           <p>Prepare your isolated coding environment and connect it to GitHub.</p>
         </div>
         <div id="setup-onboarding" class="card setup-onboarding-card"></div>
-        <div id="setup-aap-token" class="card setup-onboarding-card" hidden></div>
         <div id="vm-login-box" class="card vm-login-box" hidden>
           <div id="vm-login-head" class="vm-head"></div>
           <div id="vm-login-actions" class="vm-actions" style="margin-top:0; align-items:center"></div>
@@ -11579,18 +11510,6 @@ def make_handler(
                 vm_name = qs.get("name", ["default"])[0]
                 try:
                     self._send_json(HTTPStatus.OK, vm_manager.get(vm_name).auth_status())
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-
-            if path == "/api/ui/vm/aap-token":
-                if vm_manager is None:
-                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "VM manager unavailable."})
-                    return
-                vm_name = qs.get("name", ["default"])[0]
-                try:
-                    token = vm_manager.get(vm_name).internal_token
-                    self._send_json(HTTPStatus.OK, {"token": token})
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return

@@ -940,9 +940,7 @@ class HolodeckTest(unittest.TestCase):
                     self.assertIn(f"{{ id: '{agent}'", page_html)
                 self.assertIn("Authorize GitHub in it", page_html)
                 self.assertIn("setup: '/setup'", page_html)
-                self.assertIn('id="setup-aap-token"', page_html)
-                self.assertIn("function loadVmAapToken()", page_html)
-                self.assertIn("Public AAP requests require the service's configured Bearer token", page_html)
+                self.assertNotIn("Connect AAP agents", page_html)
                 self.assertIn('id="auto-decide-toggle"', page_html)
                 self.assertIn("return !IN_APP;", page_html)
                 self.assertIn("setRuleSort(", page_html)
@@ -1014,23 +1012,6 @@ class HolodeckTest(unittest.TestCase):
         for path in ("/nope", "/test"):
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(f"{self.base_url}{path}", timeout=5.0)
-
-    def test_aap_vm_token_endpoint_returns_private_uncached_token(self) -> None:
-        vm_manager = mock.Mock()
-        vm_manager.get.return_value.internal_token = "vm-aap-token"
-        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            url = f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/aap-token?name=default"
-            with urllib.request.urlopen(url, timeout=5.0) as response:
-                self.assertEqual(json.load(response), {"token": "vm-aap-token"})
-                self.assertEqual(response.headers["Cache-Control"], "no-store")
-            vm_manager.get.assert_called_once_with("default")
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5.0)
 
     def test_vm_build_passes_first_use_options(self) -> None:
         vm_manager = mock.Mock()
