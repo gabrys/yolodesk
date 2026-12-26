@@ -228,6 +228,8 @@ def parse_claude_reset(raw):
 
     pattern = (
         r"([A-Za-z]{3})\s+(\d{1,2}),?\s+"
+        # The year is given only when it is not the current one.
+        r"(?:(\d{4}),?\s+)?"
         r"(\d{1,2})(?::(\d{2}))?(am|pm)"
         r"(?:\s*\(([^)]+)\))?"
     )
@@ -245,13 +247,14 @@ def parse_claude_reset(raw):
         )
 
         day = int(match.group(2))
-        hour = int(match.group(3)) % 12
-        minute = int(match.group(4) or 0)
+        year = match.group(3)
+        hour = int(match.group(4)) % 12
+        minute = int(match.group(5) or 0)
 
-        if match.group(5).lower() == "pm":
+        if match.group(6).lower() == "pm":
             hour += 12
 
-        zone_name = match.group(6)
+        zone_name = match.group(7)
 
         zone = (
             ZoneInfo(zone_name)
@@ -262,7 +265,7 @@ def parse_claude_reset(raw):
         current = dt.datetime.now(zone)
 
         candidate = dt.datetime(
-            current.year,
+            int(year) if year else current.year,
             month,
             day,
             hour,
@@ -270,7 +273,7 @@ def parse_claude_reset(raw):
             tzinfo=zone,
         )
 
-        if candidate < current - dt.timedelta(days=1):
+        if not year and candidate < current - dt.timedelta(days=1):
             candidate = candidate.replace(
                 year=current.year + 1
             )
@@ -673,11 +676,14 @@ def groups_for_model(groups, model):
     The quota groups a model draws on: provider-wide ("*") groups
     and those listing a model the id names, whole words only
     ("claude-sonnet-5-5-low" names "claude-sonnet-5-5" and "sonnet",
-    not "claude-sonnet-5"). Every one of them can run out.
+    not "claude-sonnet-5"). A listed name without a version covers
+    every version ("gemini-hydrogen" covers "gemini-4-hydrogen-low").
+    Every one of them can run out.
 
     `groups` holds UsageGroup objects or their usage_data() dicts.
     """
     model = f"-{model_slug(model or '')}-"
+    unversioned = re.sub(r"-\d+(?=-)", "", model)
     found = []
 
     for group in groups:
@@ -687,7 +693,9 @@ def groups_for_model(groups, model):
         ) or []
 
         if any(
-            prefix == "*" or f"-{prefix}-" in model
+            prefix == "*"
+            or f"-{prefix}-" in model
+            or f"-{prefix}-" in unversioned
             for prefix in models
         ):
             found.append(group)

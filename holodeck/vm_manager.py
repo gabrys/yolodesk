@@ -34,6 +34,12 @@ from vm_builder import (
 )
 
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
+FIRST_USE_AGENT_STEPS = {
+    "copilot": "copilot",
+    "codex": "codex",
+    "antigravity": "antigravity",
+    "claude": "claude-code",
+}
 DEFAULT_VM_NAME = "default"
 MAX_LOG_LINES = 400
 
@@ -803,6 +809,7 @@ class ManagedVM:
         self.internal_port = internal_port
 
         self.config_path = self.vm_dir / "config.toml"
+        self.setup_options_path = self.vm_dir / "setup-options.json"
         self.system_disk = self.vm_dir / "system.qcow2"
         self.data_disk = self.vm_dir / "data.qcow2"
         self.runner_key = self.vm_dir / "runner.id_ed25519"
@@ -860,6 +867,58 @@ class ManagedVM:
         _atomic_write(self.config_path, raw)
         self.log("Saved config.toml.")
         return parsed
+
+    def _save_first_use_options(self, ram_gb: Any, install_agents: Any) -> None:
+        if type(ram_gb) is not int or not (1 <= ram_gb <= 32):
+            raise ValueError("ram_gb must be an integer between 1 and 32")
+        if not isinstance(install_agents, list) or any(
+            not isinstance(agent, str) or agent not in FIRST_USE_AGENT_STEPS
+            for agent in install_agents
+        ):
+            raise ValueError("install_agents must contain only supported agent names")
+        if len(set(install_agents)) != len(install_agents):
+            raise ValueError("install_agents must not contain duplicates")
+        if self.base_image_path().exists():
+            raise ValueError("First-use options can only be changed before building the VM")
+
+        raw = self.get_config_toml()
+        parse_vm_config(raw)
+        resources = re.search(r"(?ms)^\[resources\][ \t]*\n(.*?)(?=^\[|\Z)", raw)
+        if resources is None:
+            raise ValueError("Missing [resources] section")
+        body, replacements = re.subn(
+            r"(?m)^([ \t]*ram_gb[ \t]*=[ \t]*)\d+([ \t]*(?:#.*)?$)",
+            rf"\g<1>{ram_gb}\g<2>",
+            resources.group(1),
+        )
+        if replacements != 1:
+            raise ValueError("Could not update resources.ram_gb")
+        updated = raw[:resources.start(1)] + body + raw[resources.end(1):]
+        parse_vm_config(updated)
+        _atomic_write(self.config_path, updated)
+        _atomic_write(
+            self.setup_options_path,
+            json.dumps({"install_agents": install_agents}) + "\n",
+        )
+        self.log(f"Saved first-use options ({ram_gb} GiB RAM; agents: {', '.join(install_agents) or 'none'}).")
+
+    def _selected_boot_steps(self, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.setup_options_path.exists():
+            return steps
+        options = json.loads(self.setup_options_path.read_text(encoding="utf-8"))
+        agents = options.get("install_agents") if isinstance(options, dict) else None
+        if not isinstance(agents, list) or any(
+            not isinstance(agent, str) or agent not in FIRST_USE_AGENT_STEPS
+            for agent in agents
+        ):
+            raise ValueError("Invalid first-use options")
+        selected = set(agents)
+        selected_steps = {FIRST_USE_AGENT_STEPS[agent] for agent in selected}
+        return [
+            step for step in steps
+            if step.get("name") not in FIRST_USE_AGENT_STEPS.values()
+            or step.get("name") in selected_steps
+        ]
 
     def _read_state(self) -> dict[str, Any]:
         if not self.state_path.exists():
@@ -1648,12 +1707,21 @@ class ManagedVM:
                 proc.kill()
                 proc.wait()
 
-    def build_base(self) -> None:
+    def build_base(
+        self,
+        *,
+        ram_gb: int | None = None,
+        install_agents: list[str] | None = None,
+    ) -> None:
+        if (ram_gb is None) != (install_agents is None):
+            raise ValueError("ram_gb and install_agents must be provided together")
         with self._lock:
             if self._state != "stopped" and self._state != "error":
                 raise ValueError(f"Cannot build base while VM is {self._state}")
             if not Path("/dev/kvm").exists():
                 raise ValueError("/dev/kvm is not available in this container")
+            if ram_gb is not None:
+                self._save_first_use_options(ram_gb, install_agents)
             self._state = "building"
             self._error = None
             self._stop_event.clear()
@@ -1755,7 +1823,7 @@ class ManagedVM:
                     self.log("Applying [boot.apt_packages]...")
                     self._remote("sudo bash -s", input_data=apt_script.encode(), timeout=300)
 
-                boot_steps = (config.get("boot") or {}).get("steps") or []
+                boot_steps = self._selected_boot_steps((config.get("boot") or {}).get("steps") or [])
                 if boot_steps:
                     self.log(f"Running {len(boot_steps)} [boot.steps] in parallel...")
 

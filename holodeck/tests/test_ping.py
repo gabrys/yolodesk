@@ -19,6 +19,9 @@ def _agy_usage(groups=None, error=None):
 
 
 class UsagePingTests(unittest.TestCase):
+    def setUp(self):
+        holodeck_agent._unmatched_ping_models.clear()
+
     def test_local_sessions_ignores_ping_temp_dirs(self):
         self.assertTrue(local_sessions.is_review_path("/tmp/holodeck-ping-abc123"))
         self.assertTrue(local_sessions.is_review_path("/tmp/holodeck-review-abc123"))
@@ -84,6 +87,29 @@ class UsagePingTests(unittest.TestCase):
         ])
         self.assertTrue(holodeck_agent._agy_needs_ping(usage, "gemini-4-hydrogen-low"))
         self.assertFalse(holodeck_agent._agy_needs_ping(usage, "claude-sonnet-5-5-low"))
+
+    def test_finds_the_quota_when_agy_drops_the_version(self):
+        usage = _agy_usage([
+            ai_usage.UsageGroup("Gemini Models", [
+                ai_usage.UsageWindow("Weekly", 0, duration=ai_usage.ONE_WEEK),
+            ], models=["gemini-helium", "gemini-hydrogen"]),
+        ])
+        self.assertTrue(holodeck_agent._agy_needs_ping(usage, "gemini-4-hydrogen-low"))
+
+    def test_warns_once_when_no_quota_covers_the_model(self):
+        window = ai_usage.UsageWindow("Weekly", 0, duration=ai_usage.ONE_WEEK)
+        other = _agy_usage([ai_usage.UsageGroup("Gemini Models", [window], models=["gemini-helium"])])
+        model = "gemini-4-hydrogen-low"
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertFalse(holodeck_agent._agy_needs_ping(other, model))
+        self.assertIn(model, logs.output[0])
+        self.assertIn("gemini-helium", logs.output[0])
+        with self.assertNoLogs(level="WARNING"):
+            self.assertFalse(holodeck_agent._agy_needs_ping(other, model))
+        found = _agy_usage([ai_usage.UsageGroup("Gemini Models", [window], models=["gemini-hydrogen"])])
+        self.assertTrue(holodeck_agent._agy_needs_ping(found, model))
+        with self.assertLogs(level="WARNING"):
+            self.assertFalse(holodeck_agent._agy_needs_ping(other, model))
 
 
 if __name__ == "__main__":

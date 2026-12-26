@@ -1491,14 +1491,17 @@ def model_family(model: str) -> str | None:
 
 def groups_for_model(groups: list[Any], model: str | None) -> list[dict[str, Any]]:
     """Usage groups a model draws on: provider-wide ("*") ones and those listing
-    a model the id names, whole words only. Same rule as
+    a model the id names, whole words only; a listed name without a version
+    covers every version. Same rule as
     holodeck-agent/ai_usage.py; a group from an agent too old to list its
     models counts as provider-wide."""
     slug = "-" + re.sub(r"[^a-z0-9]+", "-", (model or "").lower()).strip("-") + "-"
+    unversioned = re.sub(r"-\d+(?=-)", "", slug)
     return [
         group for group in groups
         if isinstance(group, dict) and any(
-            prefix == "*" or f"-{prefix}-" in slug for prefix in group.get("models", ["*"]) or []
+            prefix == "*" or f"-{prefix}-" in slug or f"-{prefix}-" in unversioned
+            for prefix in group.get("models", ["*"]) or []
         )
     ]
 
@@ -4264,6 +4267,14 @@ UI_HTML = """<!doctype html>
   .setup-intro h2 { margin: 0 0 8px; font-size: 26px; }
   .setup-intro p { margin: 0; color: var(--muted); }
   .setup-onboarding-card { border-color: var(--accent, #1f6feb); }
+  .setup-options { display: grid; gap: 14px; margin: 14px 0; padding: 14px; border: 1px solid var(--border); border-radius: 6px; }
+  .setup-ram-label { display: flex; justify-content: space-between; gap: 12px; }
+  .setup-ram-slider { width: 100%; accent-color: var(--blue-h); }
+  .setup-ram-warning { color: var(--red-h); accent-color: var(--red-h); }
+  .setup-agent-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; border: 0; margin: 0; padding: 0; }
+  .setup-agent-options legend { margin-bottom: 8px; font-weight: 600; }
+  .setup-agent-option { display: flex; align-items: center; gap: 8px; }
+  .setup-agent-option input { accent-color: var(--blue-h); }
   .setup-steps { display: grid; gap: 10px; margin: 14px 0; }
   .setup-step { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
   .setup-step.is-done { border-color: rgba(63, 185, 80, 0.5); }
@@ -4504,12 +4515,14 @@ function usageColorClass(used, expected) {
 }
 
 // Usage groups a model draws on: provider-wide ("*") ones and those listing a
-// model the id names, whole words only (groups_for_model in holodeck.py).
+// model the id names, whole words only; a listed name without a version covers
+// every version (groups_for_model in holodeck.py).
 // A group from an agent too old to list its models counts as provider-wide.
 function groupsForModel(groups, model) {
   const slug = '-' + String(model || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') + '-';
+  const unversioned = slug.replace(/-[0-9]+(?=-)/g, '');
   return groups.filter(g => ('models' in g ? g.models || [] : ['*'])
-    .some(m => m === '*' || slug.includes(`-${m}-`)));
+    .some(m => m === '*' || slug.includes(`-${m}-`) || unversioned.includes(`-${m}-`)));
 }
 
 // Names of the AGENT_PRESETS that draw on usage group `group` of provider `key`.
@@ -9043,7 +9056,43 @@ let vmAapToken = null;
 let vmAapTokenVisible = false;
 let vmAapTokenLoading = false;
 const VM_ONBOARDING_PREF_KEY = 'yolodesk-first-use';
+const VM_SETUP_AGENTS = [
+  { id: 'copilot', label: 'Copilot' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'antigravity', label: 'Antigravity' },
+  { id: 'claude', label: 'Claude' },
+];
+let vmSetupRamGb = 6;
+let vmSetupAgents = new Set(VM_SETUP_AGENTS.map(agent => agent.id));
 let vmOnboardingState = prefGet(VM_ONBOARDING_PREF_KEY) || '';
+
+function setVmSetupRam(value) {
+  vmSetupRamGb = Number(value);
+  const output = document.getElementById('setup-ram-value');
+  const overHalfHost = vmSetupRamOverHalfHost();
+  if (output) {
+    output.textContent = `${vmSetupRamGb} GB${overHalfHost ? ' · >50% host RAM' : ''}`;
+    output.classList.toggle('setup-ram-warning', overHalfHost);
+  }
+  document.getElementById('setup-ram')?.classList.toggle('setup-ram-warning', overHalfHost);
+}
+
+function vmSetupRamMax() {
+  const hostRamGb = Number(vmStatus?.host_ram?.total_gb);
+  return Number.isFinite(hostRamGb) && hostRamGb > 0
+    ? Math.max(1, Math.min(32, Math.floor(hostRamGb)))
+    : 32;
+}
+
+function vmSetupRamOverHalfHost() {
+  const hostRamGb = Number(vmStatus?.host_ram?.total_gb);
+  return Number.isFinite(hostRamGb) && hostRamGb > 0 && vmSetupRamGb > hostRamGb / 2;
+}
+
+function setVmSetupAgent(agent, enabled) {
+  if (enabled) vmSetupAgents.add(agent);
+  else vmSetupAgents.delete(agent);
+}
 
 function maybeStartVmOnboarding() {
   if (!vmStatus?.state) return;
@@ -9116,6 +9165,9 @@ function updateVmOnboarding() {
   const busyState = ['building', 'booting', 'provisioning', 'stopping'].includes(s?.state);
   const canBuild = !baseReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
   const canStart = baseReady && !vmReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
+  const ramMaxGb = vmSetupRamMax();
+  vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
+  const ramOverHalfHost = vmSetupRamOverHalfHost();
   const ghLoginPending = vmLogin?.provider === 'gh'
     && ['starting', 'waiting_user', 'success'].includes(vmLogin.state);
   const step = (number, title, detail, done, control) => `
@@ -9127,6 +9179,23 @@ function updateVmOnboarding() {
   const buildControl = baseReady
     ? '<span class="vm-state-ready pill">Ready</span>'
     : `<button type="button" class="approve" onclick="runVmAction('build')" ${canBuild ? '' : 'disabled'}>${s?.state === 'building' ? 'Building…' : 'Build VM'}</button>`;
+  const setupOptions = baseReady ? '' : `
+    <div class="setup-options">
+      <label class="setup-ram-label" for="setup-ram">
+        <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
+      </label>
+      <input id="setup-ram" class="setup-ram-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
+        value="${vmSetupRamGb}" oninput="setVmSetupRam(this.value)">
+      <fieldset class="setup-agent-options">
+        <legend>Install coding agents</legend>
+        ${VM_SETUP_AGENTS.map(agent => `
+          <label class="setup-agent-option">
+            <input type="checkbox" ${vmSetupAgents.has(agent.id) ? 'checked' : ''}
+              onchange="setVmSetupAgent('${agent.id}', this.checked)">
+            ${agent.label}
+          </label>`).join('')}
+      </fieldset>
+    </div>`;
   const startControl = vmReady
     ? '<span class="vm-state-ready pill">Ready</span>'
     : !baseReady
@@ -9150,6 +9219,7 @@ function updateVmOnboarding() {
     </div>
     <p class="meta">Create your isolated VM and authorize GitHub for Git and Copilot.</p>
     ${s?.kvm_available === false ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>' : ''}
+    ${setupOptions}
     <div class="setup-steps">
       ${step(1, 'Build the VM', 'Download and prepare the VM image. This may take a few minutes.', baseReady, buildControl)}
       ${step(2, 'Start the VM', 'Boot the isolated environment.', vmReady, startControl)}
@@ -9898,10 +9968,15 @@ async function runVmAction(action) {
   vmMessageError = false;
   updateActiveVmUi();
   try {
+    const payload = { name: 'default' };
+    if (action === 'build' && activeTab === 'setup' && vmOnboardingState === 'active') {
+      payload.ram_gb = vmSetupRamGb;
+      payload.install_agents = [...vmSetupAgents];
+    }
     const res = await fetch('/api/ui/vm/' + action, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'default' }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -11638,7 +11713,13 @@ def make_handler(
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     action = path.rsplit("/", 1)[-1]
                     if action == "build":
-                        vm.build_base()
+                        if "ram_gb" in payload or "install_agents" in payload:
+                            vm.build_base(
+                                ram_gb=payload.get("ram_gb"),
+                                install_agents=payload.get("install_agents"),
+                            )
+                        else:
+                            vm.build_base()
                     elif action == "start":
                         vm.start()
                     elif action == "stop":

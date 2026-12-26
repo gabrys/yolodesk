@@ -871,6 +871,14 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
                 self.assertIn("Build the VM", page_html)
+                self.assertIn('type="range" min="1" max="${ramMaxGb}" step="1"', page_html)
+                self.assertIn("Math.min(32, Math.floor(hostRamGb))", page_html)
+                self.assertIn("vmSetupRamGb > hostRamGb / 2", page_html)
+                self.assertIn(">50% host RAM", page_html)
+                self.assertIn("let vmSetupRamGb = 6;", page_html)
+                self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.map(agent => agent.id));", page_html)
+                for agent in ("copilot", "codex", "antigravity", "claude"):
+                    self.assertIn(f"{{ id: '{agent}'", page_html)
                 self.assertIn("Authorize GitHub", page_html)
                 self.assertIn("setup: '/setup'", page_html)
                 self.assertIn('id="setup-aap-token"', page_html)
@@ -959,6 +967,31 @@ class HolodeckTest(unittest.TestCase):
                 self.assertEqual(json.load(response), {"token": "vm-aap-token"})
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
             vm_manager.get.assert_called_once_with("default")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+    def test_vm_build_passes_first_use_options(self) -> None:
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.status.return_value = {"state": "building"}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/build",
+                data=json.dumps({
+                    "ram_gb": 8,
+                    "install_agents": ["copilot", "claude"],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                self.assertEqual(response.status, 202)
+            vm.build_base.assert_called_once_with(ram_gb=8, install_agents=["copilot", "claude"])
         finally:
             server.shutdown()
             server.server_close()
@@ -1139,6 +1172,11 @@ class HolodeckTest(unittest.TestCase):
         # A provider error or an unknown provider: no groups.
         self.assertEqual(holodeck.quota_groups({"providers": {"codex": {"error": "boom"}}}, "codex", None), [])
         self.assertEqual(holodeck.quota_groups(None, "agy", "gemini-4-neon"), [])
+        free = {"providers": {"agy": {"error": None, "groups": [
+            {"name": "Gemini Models", "models": ["gemini-helium", "gemini-hydrogen"]}]}}}
+        self.assertTrue(holodeck.model_offered(free, "agy", "gemini-4-hydrogen-low"))
+        self.assertFalse(holodeck.model_offered(free, "agy", "gemini-4-neon-low"))
+        self.assertFalse(holodeck.model_offered(free, "agy", "claude-sonnet-5-5-medium"))
         # Groups from an agent too old to list models count as provider-wide.
         old = [{"name": "Gemini Models"}, {"name": "Claude and GPT models"}]
         self.assertEqual(holodeck.groups_for_model(old, "gemini-4-hydrogen-medium"), old)

@@ -61,6 +61,49 @@ class CreateRepoTests(unittest.TestCase):
             self.vm.create_repo("me/demo")
 
 
+class FirstUseSetupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.vm = vm_manager.ManagedVM(
+            "default", data_dir=base / "data", runtime_dir=base / "run",
+            guest_agent_dir=base / "agent", internal_port=0,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ram_and_agent_selection_are_saved_and_applied(self):
+        self.vm._save_first_use_options(8, ["copilot", "claude"])
+        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
+        self.assertEqual(config["resources"]["ram_gb"], 8)
+        self.assertEqual(
+            [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
+            ["copilot", "claude-code"],
+        )
+
+    def test_default_agent_steps_remain_when_no_first_use_options_exist(self):
+        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
+        self.assertEqual(
+            self.vm._selected_boot_steps(config["boot"]["steps"]),
+            config["boot"]["steps"],
+        )
+
+    def test_invalid_first_use_options_do_not_change_vm_config(self):
+        original = self.vm.get_config_toml()
+        for ram_gb, agents in (
+            (0, ["copilot"]),
+            (33, ["copilot"]),
+            (True, ["copilot"]),
+            (6, ["unknown"]),
+            (6, ["copilot", "copilot"]),
+        ):
+            with self.subTest(ram_gb=ram_gb, agents=agents), self.assertRaises(ValueError):
+                self.vm._save_first_use_options(ram_gb, agents)
+            self.assertEqual(self.vm.get_config_toml(), original)
+            self.assertFalse(self.vm.setup_options_path.exists())
+
+
 class AuthStatusTests(unittest.TestCase):
     def test_gh_login_and_agy_email_are_parsed_from_auth_status(self):
         with tempfile.TemporaryDirectory() as tmp:

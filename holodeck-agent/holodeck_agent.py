@@ -796,11 +796,21 @@ def work_session_directories(base_url, credentials):
             time.sleep(5)
 
 
+_unmatched_ping_models = set()
+
+
 def _agy_needs_ping(usage, model):
     """Whether the agy quota `model` draws on has an unstarted window to start."""
     if usage.error:
         return False
-    windows = [w for group in ai_usage.groups_for_model(usage.groups, model) for w in group.windows
+    groups = ai_usage.groups_for_model(usage.groups, model)
+    if groups:
+        _unmatched_ping_models.discard(model)
+    elif model not in _unmatched_ping_models:
+        _unmatched_ping_models.add(model)
+        logging.warning("Ping skipped: no agy quota covers %s (agy lists: %s)", model,
+                        ", ".join(m for group in usage.groups for m in group.models) or "no models")
+    windows = [w for group in groups for w in group.windows
                if w.duration in (ai_usage.FIVE_HOURS, ai_usage.ONE_WEEK)]
     if any(w.used is not None and w.used >= 99 for w in windows):
         return False

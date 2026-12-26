@@ -130,6 +130,30 @@ sys.stdin.read()
             self.run_server("import sys; sys.stdin.readline()")
 
 
+class ClaudeResetTests(unittest.TestCase):
+    def parse(self, raw, now):
+        class FakeDatetime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+
+        with patch.object(ai_usage.dt, "datetime", FakeDatetime):
+            return ai_usage.parse_claude_reset(raw)
+
+    def test_reset_with_and_without_year(self):
+        utc = datetime.timezone.utc
+        now = datetime.datetime(2026, 12, 26, 9, 0, tzinfo=utc)
+        for raw, expected in (
+            ("Jan 1, 2027, 10am (UTC)", datetime.datetime(2027, 1, 1, 10, tzinfo=utc)),
+            ("Jan 1, 2027, 10:30pm (UTC)", datetime.datetime(2027, 1, 1, 22, 30, tzinfo=utc)),
+            ("Jan 1, 10am (UTC)", datetime.datetime(2027, 1, 1, 10, tzinfo=utc)),
+            ("Dec 31, 10am (UTC)", datetime.datetime(2026, 12, 31, 10, tzinfo=utc)),
+            ("Jan 1, 2026, 10am (UTC)", datetime.datetime(2026, 1, 1, 10, tzinfo=utc)),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.parse(raw, now), expected)
+
+
 class GroupsForModelTests(unittest.TestCase):
     def setUp(self):
         self.gemini = ai_usage.UsageGroup("Gemini Models", models=["gemini-4-neon", "gemini-4-hydrogen"])
@@ -144,6 +168,13 @@ class GroupsForModelTests(unittest.TestCase):
     def test_matches_whole_words_only(self):
         self.assertEqual(ai_usage.groups_for_model(self.groups, "claude-sonnet-5-50"), [])
         self.assertEqual(ai_usage.groups_for_model(self.groups, "gemini-4"), [])
+
+    def test_listed_name_without_version_covers_every_version(self):
+        gemini = ai_usage.UsageGroup("Gemini Models", models=["gemini-helium", "gemini-hydrogen"])
+        self.assertEqual(ai_usage.groups_for_model([gemini], "gemini-4-hydrogen-low"), [gemini])
+        self.assertEqual(ai_usage.groups_for_model([gemini], "gemini-helium-low"), [gemini])
+        self.assertEqual(ai_usage.groups_for_model([gemini], "gemini-4-neon-low"), [])
+        self.assertEqual(ai_usage.groups_for_model(self.groups, "claude-sonnet-6-medium"), [])
 
     def test_wide_and_model_specific_limits_both_apply(self):
         everything = ai_usage.UsageGroup("All models", models=["*"])
