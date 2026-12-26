@@ -917,10 +917,13 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("fetch('/api/ui/vm/onboarding'", page_html)
                 self.assertNotIn("yolodesk-first-use", page_html)
                 self.assertIn("Saved for VM", page_html)
+                self.assertIn("if (activeTab === 'vm') {\n    updateVmView();\n    updateVmAuthCard();", page_html)
                 self.assertIn("Build &amp; start VM", page_html)
-                self.assertIn("if (!ghReady)", page_html)
-                self.assertIn("Authorize GitHub first.", page_html)
-                self.assertLess(page_html.index("if (!ghReady)"), page_html.index("const setupOptions ="))
+                # The VM is built and started first; GitHub is authorized once it is ready.
+                self.assertIn("if (vmReady && !ghReady) {", page_html)
+                self.assertNotIn("if (!ghReady) {", page_html)
+                self.assertIn(", then you connect GitHub", page_html)
+                self.assertNotIn("host_gh", page_html)
                 self.assertNotIn("baseReady && ghReady", page_html)
                 self.assertIn("setup-log-panel", page_html)
                 self.assertIn("Waiting for log output…", page_html)
@@ -935,7 +938,7 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.map(agent => agent.id));", page_html)
                 for agent in ("copilot", "codex", "antigravity", "claude"):
                     self.assertIn(f"{{ id: '{agent}'", page_html)
-                self.assertIn("Authorize GitHub", page_html)
+                self.assertIn("Authorize GitHub in it", page_html)
                 self.assertIn("setup: '/setup'", page_html)
                 self.assertIn('id="setup-aap-token"', page_html)
                 self.assertIn("function loadVmAapToken()", page_html)
@@ -1032,7 +1035,8 @@ class HolodeckTest(unittest.TestCase):
     def test_vm_build_passes_first_use_options(self) -> None:
         vm_manager = mock.Mock()
         vm = vm_manager.get.return_value
-        vm.has_saved_github_auth.return_value = True
+        # The first-use build and start comes before the GitHub login.
+        vm.has_saved_github_auth.return_value = False
         vm.status.return_value = {"state": "building"}
         server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1060,37 +1064,6 @@ class HolodeckTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
-    def test_onboarding_build_and_start_requires_github_auth(self) -> None:
-        vm_manager = mock.Mock()
-        vm = vm_manager.get.return_value
-        vm.has_saved_github_auth.return_value = False
-        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            request = urllib.request.Request(
-                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/build",
-                data=json.dumps({
-                    "ram_gb": 8,
-                    "install_agents": ["copilot"],
-                    "start_after_build": True,
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(request, timeout=5.0)
-            self.assertEqual(ctx.exception.code, 400)
-            self.assertEqual(
-                json.load(ctx.exception),
-                {"error": "Authorize GitHub before building and starting the VM."},
-            )
-            vm.build_base.assert_not_called()
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5.0)
-
     def test_onboarding_state_is_saved_on_server(self) -> None:
         vm_manager = mock.Mock()
         vm_manager.get.return_value.status.return_value = {"state": "ready", "onboarding_state": "complete"}
@@ -1112,7 +1085,7 @@ class HolodeckTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
-    def test_vm_host_github_login_is_requested_explicitly(self) -> None:
+    def test_vm_login_start_passes_provider(self) -> None:
         vm_manager = mock.Mock()
         vm_manager.get.return_value.start_login.return_value = {"state": "waiting_user"}
         server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
@@ -1121,37 +1094,36 @@ class HolodeckTest(unittest.TestCase):
         try:
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/login/start",
-                data=json.dumps({"provider": "gh", "host_gh": True}).encode("utf-8"),
+                data=json.dumps({"provider": "gh"}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(request, timeout=5.0) as response:
                 self.assertEqual(response.status, 202)
-            vm_manager.get.return_value.start_login.assert_called_once_with("gh", host_gh=True)
+            vm_manager.get.return_value.start_login.assert_called_once_with("gh")
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=5.0)
 
-    def test_onboarding_cannot_start_vm_before_github_auth(self) -> None:
+    def test_vm_starts_before_github_auth(self) -> None:
         vm_manager = mock.Mock()
         vm = vm_manager.get.return_value
         vm.has_saved_github_auth.return_value = False
+        vm.status.return_value = {"state": "booting"}
         server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/start",
-                data=json.dumps({"onboarding": True}).encode("utf-8"),
+                data=json.dumps({}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(request, timeout=5.0)
-            self.assertEqual(ctx.exception.code, 400)
-            self.assertEqual(json.load(ctx.exception), {"error": "Authorize GitHub before starting the VM."})
-            vm.start.assert_not_called()
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                self.assertEqual(response.status, 202)
+            vm.start.assert_called_once_with()
         finally:
             server.shutdown()
             server.server_close()

@@ -173,11 +173,15 @@ class HostGitHubAuthTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_saves_host_gh_login_to_private_per_vm_vault(self):
-        with tempfile.TemporaryDirectory() as config_dir:
-            hosts = Path(config_dir) / "hosts.yml"
-            hosts.write_text("github.com:\n    user: octo\n    oauth_token: ghp_private\n")
-            self.vm.save_host_github_credentials(Path(config_dir))
+    def test_backs_up_guest_gh_login_to_private_per_vm_vault(self):
+        self.assertFalse(self.vm.has_saved_github_auth())
+        hosts = b"github.com:\n    user: octo\n    oauth_token: ghp_private\n"
+        pulled = {"files": {".config/gh/hosts.yml": base64.b64encode(hosts).decode("ascii")}, "claude_meta": {}}
+        self.vm._state = "ready"
+        self.vm._ssh_port = 2222
+        done = subprocess.CompletedProcess([], 0, json.dumps(pulled).encode(), b"")
+        with patch.object(self.vm, "_remote", return_value=done):
+            self.vm.backup_agent_credentials()
 
         self.assertTrue(self.vm.has_saved_github_auth())
         self.assertEqual(self.vm.auth_vault_path.stat().st_mode & 0o777, 0o600)
@@ -191,18 +195,6 @@ class HostGitHubAuthTests(unittest.TestCase):
             self.vm.restore_agent_credentials()
         restore_payload = json.loads(remote.call_args.kwargs["input_data"])
         self.assertEqual(restore_payload["files"][".config/gh/hosts.yml"], encoded)
-
-    def test_rejects_host_login_without_a_github_token(self):
-        with tempfile.TemporaryDirectory() as config_dir:
-            (Path(config_dir) / "hosts.yml").write_text("github.com:\n    user: octo\n")
-            with self.assertRaisesRegex(ValueError, "did not save authenticated"):
-                self.vm.save_host_github_credentials(Path(config_dir))
-        self.assertFalse(self.vm.auth_vault_path.exists())
-
-    def test_host_login_must_be_started_before_the_vm_boots(self):
-        self.vm._state = "ready"
-        with self.assertRaisesRegex(ValueError, "before the VM boots"):
-            self.vm.start_login("gh", host_gh=True)
 
 
 class AuthStatusTests(unittest.TestCase):
@@ -367,29 +359,13 @@ class LoginSessionTests(unittest.TestCase):
         self.assertEqual((down["ok"], down["reachable"]), (False, False))
         self.assertIn("Failed to connect", down["message"])
 
-    def test_host_github_login_uses_isolated_config_and_device_flow(self):
-        session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)
-        with patch.object(vm_manager.subprocess, "Popen") as popen, \
-                patch.object(vm_manager.threading, "Thread"):
-            session.start()
-        cmd = popen.call_args.args[0]
-        env = popen.call_args.kwargs["env"]
-        self.assertEqual(cmd, [
-            "gh", "auth", "login", "--hostname", "github.com",
-            "--git-protocol", "https", "--web", "--insecure-storage",
-        ])
-        self.assertTrue(env["GH_CONFIG_DIR"].startswith(str(self.vm.secrets_dir)))
-        self.assertEqual(env["BROWSER"], "echo")
-        self.assertEqual(env["NO_BROWSER"], "1")
-        session._cleanup_process()
-
     def test_guest_github_login_uses_file_credential_storage(self):
         command = self.vm.ssh_pty_command("gh", wide_login=True)
 
         self.assertIn("gh auth login -h github.com -p https -w --insecure-storage", command[-1])
 
-    def test_host_github_login_skips_git_credential_helper_prompt(self):
-        session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)
+    def test_github_login_skips_git_credential_helper_prompt(self):
+        session = vm_manager.LoginSession(self.vm, "gh")
         session.send_raw = self.sent.append
 
         session._handle_line("> Set up gh as your Git credential helper (recommended)")
@@ -397,26 +373,18 @@ class LoginSessionTests(unittest.TestCase):
 
         self.assertEqual(self.sent, ["\x1b[B\r"])
 
-    def test_host_github_login_syncs_saved_credentials_to_running_vm(self):
-        session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)
-        with tempfile.TemporaryDirectory(dir=self.vm.secrets_dir) as config_dir:
-            Path(config_dir, "hosts.yml").write_text(
-                "github.com:\n    user: octo\n    oauth_token: ghp_private\n"
-            )
-            session._host_gh_config_dir = Path(config_dir)
-            with (
-                patch.object(self.vm, "restore_agent_credentials") as restore,
-                patch.object(self.vm, "setup_gh_git") as setup_git,
-                patch.object(self.vm, "sync_copilot_login", return_value=None) as copilot,
-                patch.object(self.vm, "fill_git_identity") as fill_identity,
-            ):
-                session._finish_login()
+    def test_github_login_sets_up_git_and_copilot_and_backs_up(self):
+        session = vm_manager.LoginSession(self.vm, "gh")
+        with (
+            patch.object(self.vm, "setup_gh_git") as setup_git,
+            patch.object(self.vm, "sync_copilot_login", return_value=None) as copilot,
+            patch.object(self.vm, "fill_git_identity") as fill_identity,
+            patch.object(self.vm, "backup_agent_credentials") as backup,
+        ):
+            session._finish_login()
 
-        restore.assert_called_once_with()
-        setup_git.assert_called_once_with()
-        copilot.assert_called_once_with()
-        fill_identity.assert_called_once_with()
-        self.assertIn("GitHub credentials saved for the VM.", session.status()["logs"])
+        for step in (setup_git, copilot, fill_identity, backup):
+            step.assert_called_once_with()
 
     def test_rejected_callback_is_shown_as_error_and_not_pasted(self):
         res = self.submit_with(0, STATE_MISMATCH)

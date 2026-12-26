@@ -9153,8 +9153,7 @@ function returnToSessions() {
 }
 
 async function startVmOnboardingGithubLogin() {
-  const hostLogin = ['stopped', 'error', 'building'].includes(vmStatus?.state);
-  await startVmLogin('gh', hostLogin);
+  await startVmLogin('gh');
   const box = document.getElementById('vm-login-box');
   if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
@@ -9213,18 +9212,35 @@ function updateVmOnboarding() {
   const kvmError = s.kvm_available === false
     ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>'
     : '';
+  const ramMaxGb = vmSetupRamMax();
+  vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
+  const ramOverHalfHost = vmSetupRamOverHalfHost();
+  const setupOptions = `
+    <div class="setup-options">
+      <label class="setup-ram-label" for="setup-ram">
+        <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
+      </label>
+      <input id="setup-ram" class="setup-ram-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
+        value="${vmSetupRamGb}" oninput="setVmSetupRam(this.value)">
+      <fieldset class="setup-agent-options">
+        <legend>Install coding agents</legend>
+        ${VM_SETUP_AGENTS.map(agent => `
+          <label class="setup-agent-option">
+            <input type="checkbox" ${vmSetupAgents.has(agent.id) ? 'checked' : ''}
+              onchange="setVmSetupAgent('${agent.id}', this.checked)">
+            ${agent.label}
+          </label>`).join('')}
+      </fieldset>
+    </div>`;
 
-  if (!ghReady) {
-    const canStartHostLogin = ['stopped', 'error', 'building'].includes(s.state);
+  if (vmReady && !ghReady) {
     const authControl = ghLoginPending
       ? `<p class="meta">${vmLogin.state === 'success' ? 'Finishing GitHub authorization…' : 'Complete sign-in in the GitHub page.'}</p>`
-      : canStartHostLogin || vmReady
-      ? `<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">${vmReady ? 'Authorize GitHub in VM' : 'Connect GitHub'}</button>`
-      : '<p class="meta">Wait for the current VM operation to finish.</p>';
+      : '<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">Connect GitHub</button>';
     renderCard(`
       ${header}
       <h2>Connect GitHub</h2>
-      <p class="meta">Authorize GitHub first. Yolodesk will securely pass the credentials to your VM when it starts.</p>
+      <p class="meta">Your VM is running. Authorize GitHub in it for gh, Git and Copilot.</p>
       ${authControl}
       ${error}
       ${logs}`);
@@ -9261,7 +9277,7 @@ function updateVmOnboarding() {
     renderCard(`
       ${header}
       <h2>Start your VM</h2>
-      <p class="meta">GitHub is connected and the VM image is ready.</p>
+      <p class="meta">The VM image is ready.${ghReady ? '' : ' You will connect GitHub once the VM is running.'}</p>
       ${kvmError}
       ${error}
       <button type="button" class="approve" onclick="runVmAction('start')" ${s.kvm_available && !vmBusy ? '' : 'disabled'}>Start VM</button>
@@ -9270,30 +9286,10 @@ function updateVmOnboarding() {
   }
 
   const canBuild = !busyState && Boolean(s.kvm_available) && !vmBusy;
-  const ramMaxGb = vmSetupRamMax();
-  vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
-  const ramOverHalfHost = vmSetupRamOverHalfHost();
-  const setupOptions = `
-    <div class="setup-options">
-      <label class="setup-ram-label" for="setup-ram">
-        <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
-      </label>
-      <input id="setup-ram" class="setup-ram-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
-        value="${vmSetupRamGb}" oninput="setVmSetupRam(this.value)">
-      <fieldset class="setup-agent-options">
-        <legend>Install coding agents</legend>
-        ${VM_SETUP_AGENTS.map(agent => `
-          <label class="setup-agent-option">
-            <input type="checkbox" ${vmSetupAgents.has(agent.id) ? 'checked' : ''}
-              onchange="setVmSetupAgent('${agent.id}', this.checked)">
-            ${agent.label}
-          </label>`).join('')}
-      </fieldset>
-    </div>`;
   renderCard(`
     ${header}
     <h2>Configure your VM</h2>
-    <p class="meta">Choose the resources and coding tools. After you continue, Yolodesk builds and starts the VM.</p>
+    <p class="meta">Choose the resources and coding tools. Yolodesk builds and starts the VM${ghReady ? '' : ', then you connect GitHub'}.</p>
     ${kvmError}
     ${setupOptions}
     <button type="button" class="approve" onclick="runVmAction('build')" ${canBuild ? '' : 'disabled'}>Build &amp; start VM</button>
@@ -9447,12 +9443,12 @@ async function fetchVmLoginStatus() {
   if (activeTab === 'setup') updateVmOnboarding();
 }
 
-async function startVmLogin(provider, hostGh = false) {
+async function startVmLogin(provider) {
   try {
     const res = await fetch('/api/ui/vm/login/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'default', provider, host_gh: hostGh }),
+      body: JSON.stringify({ name: 'default', provider }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -9967,7 +9963,10 @@ async function fetchVmStatus() {
     vmStatus = { error: String(e) };
   }
   maybeStartVmOnboarding();
-  if (activeTab === 'vm') updateVmView();
+  if (activeTab === 'vm') {
+    updateVmView();
+    updateVmAuthCard();
+  }
   else if (activeTab === 'setup') updateVmOnboarding();
 }
 
@@ -10057,9 +10056,6 @@ async function runVmAction(action) {
       payload.ram_gb = vmSetupRamGb;
       payload.install_agents = [...vmSetupAgents];
       payload.start_after_build = true;
-    }
-    if (action === 'start' && activeTab === 'setup' && vmOnboardingState === 'active') {
-      payload.onboarding = true;
     }
     const res = await fetch('/api/ui/vm/' + action, {
       method: 'POST',
@@ -11782,10 +11778,7 @@ def make_handler(
                     payload = self._read_json()
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     if path == "/api/ui/vm/login/start":
-                        self._send_json(HTTPStatus.ACCEPTED, vm.start_login(
-                            str(payload.get("provider") or ""),
-                            host_gh=payload.get("host_gh") is True,
-                        ))
+                        self._send_json(HTTPStatus.ACCEPTED, vm.start_login(str(payload.get("provider") or "")))
                     elif path == "/api/ui/vm/login/submit":
                         self._send_json(HTTPStatus.OK, vm.submit_login(str(payload.get("value") or "")))
                     else:
@@ -11832,8 +11825,6 @@ def make_handler(
                     action = path.rsplit("/", 1)[-1]
                     if action == "build":
                         start_after_build = payload.get("start_after_build") is True
-                        if start_after_build and not vm.has_saved_github_auth():
-                            raise ValueError("Authorize GitHub before building and starting the VM.")
                         if start_after_build:
                             vm.build_base(
                                 ram_gb=payload.get("ram_gb"),
@@ -11848,8 +11839,6 @@ def make_handler(
                         else:
                             vm.build_base()
                     elif action == "start":
-                        if payload.get("onboarding") is True and not vm.has_saved_github_auth():
-                            raise ValueError("Authorize GitHub before starting the VM.")
                         vm.start()
                     elif action == "stop":
                         threading.Thread(target=vm.stop, daemon=True).start()

@@ -83,8 +83,6 @@ jobs:
         with:
           context: .
           file: holodeck/Dockerfile
-          build-args: |
-            GH_CLI_CACHE_BUST=${{ github.run_id }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
