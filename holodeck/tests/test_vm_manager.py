@@ -338,12 +338,17 @@ class LoginSessionTests(unittest.TestCase):
         env = popen.call_args.kwargs["env"]
         self.assertEqual(cmd, [
             "gh", "auth", "login", "--hostname", "github.com",
-            "--git-protocol", "https", "--web",
+            "--git-protocol", "https", "--web", "--insecure-storage",
         ])
         self.assertTrue(env["GH_CONFIG_DIR"].startswith(str(self.vm.secrets_dir)))
         self.assertEqual(env["BROWSER"], "echo")
         self.assertEqual(env["NO_BROWSER"], "1")
         session._cleanup_process()
+
+    def test_guest_github_login_uses_file_credential_storage(self):
+        command = self.vm.ssh_pty_command("gh", wide_login=True)
+
+        self.assertIn("gh auth login -h github.com -p https -w --insecure-storage", command[-1])
 
     def test_host_github_login_skips_git_credential_helper_prompt(self):
         session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)

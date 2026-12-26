@@ -538,9 +538,10 @@ class LoginSession:
                 prefix="gh-login-", dir=self.vm.secrets_dir,
             )
             self._host_gh_config_dir = Path(self._host_gh_config.name)
+            # The headless service has no Secret Service; vault the hosts.yml token instead.
             cmd = [
                 "gh", "auth", "login", "--hostname", "github.com",
-                "--git-protocol", "https", "--web",
+                "--git-protocol", "https", "--web", "--insecure-storage",
             ]
         else:
             cmd = self.vm.ssh_pty_command(self.provider, wide_login=True)
@@ -1641,7 +1642,7 @@ class ManagedVM:
         elif mode == "codex":
             remote_cmd = env_prefix + "exec codex login --device-auth"
         elif mode == "gh":
-            remote_cmd = env_prefix + "exec gh auth login -h github.com -p https -w"
+            remote_cmd = env_prefix + "exec gh auth login -h github.com -p https -w --insecure-storage"
         else:
             raise ValueError("Unsupported terminal mode.")
         return [
