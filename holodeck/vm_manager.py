@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import base64
 import fcntl
 import hashlib
 import io
@@ -492,11 +493,14 @@ def _callback_result(returncode: int, stdout: str, stderr: str) -> dict[str, Any
 class LoginSession:
     """Backend wide-PTY login runner that extracts clean URLs, device codes, and logs."""
 
-    def __init__(self, vm: "ManagedVM", provider: str) -> None:
+    def __init__(self, vm: "ManagedVM", provider: str, *, host_gh: bool = False) -> None:
         if provider not in AUTH_PROVIDERS:
             raise ValueError("Unsupported login provider.")
+        if host_gh and provider != "gh":
+            raise ValueError("Host login is only supported for GitHub.")
         self.vm = vm
         self.provider = provider
+        self.host_gh = host_gh
         self._lock = threading.RLock()
         self._state = "starting"
         self._url: str | None = None
@@ -512,6 +516,8 @@ class LoginSession:
         self._gh_enter_sent = False
         self._agy_enter_sent = False
         self._started_at = time.monotonic()
+        self._host_gh_config: tempfile.TemporaryDirectory[str] | None = None
+        self._host_gh_config_dir: Path | None = None
         # Whether the provider was signed in before this login; None until checked. If it was,
         # "signed in" says nothing about this login: only the CLI's exit code ends it.
         self._was_authenticated: bool | None = None
@@ -526,7 +532,17 @@ class LoginSession:
             self._logs.append(clean)
 
     def start(self) -> None:
-        cmd = self.vm.ssh_pty_command(self.provider, wide_login=True)
+        if self.host_gh:
+            self._host_gh_config = tempfile.TemporaryDirectory(
+                prefix="gh-login-", dir=self.vm.secrets_dir,
+            )
+            self._host_gh_config_dir = Path(self._host_gh_config.name)
+            cmd = [
+                "gh", "auth", "login", "--hostname", "github.com",
+                "--git-protocol", "https", "--web",
+            ]
+        else:
+            cmd = self.vm.ssh_pty_command(self.provider, wide_login=True)
         master_fd, slave_fd = pty.openpty()
         try:
             # Wide PTY (1000 cols) so long OAuth URLs never wrap across lines.
@@ -534,15 +550,31 @@ class LoginSession:
         except OSError:
             pass
         env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
-        proc = subprocess.Popen(
-            cmd,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
+        if self.host_gh:
+            assert self._host_gh_config_dir is not None
+            env.update({
+                "GH_CONFIG_DIR": str(self._host_gh_config_dir),
+                "BROWSER": "echo",
+                "NO_BROWSER": "1",
+            })
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError:
+            os.close(slave_fd)
+            os.close(master_fd)
+            if self._host_gh_config is not None:
+                self._host_gh_config.cleanup()
+                self._host_gh_config = None
+                self._host_gh_config_dir = None
+            raise
         os.close(slave_fd)
         with self._lock:
             self._master_fd = master_fd
@@ -634,7 +666,12 @@ class LoginSession:
                 except subprocess.TimeoutExpired:
                     rc = None
             if rc == 0 and not self._stop.is_set():
-                self._finish_login()
+                try:
+                    self._finish_login()
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    with self._lock:
+                        self._state = "failed"
+                        self._error = str(exc)
             with self._lock:
                 if self._state in ("starting", "waiting_user"):
                     if rc == 0:
@@ -669,15 +706,22 @@ class LoginSession:
                 return
             self._finished = True
             if self.provider == "gh":
-                self.vm.setup_gh_git()
-                self._log("Signing in to Copilot with the GitHub CLI token...")
-                error = self.vm.sync_copilot_login()
-                self._log(f"Copilot sign-in failed: {error}" if error else "Copilot is signed in.")
-                self.vm.fill_git_identity()
-            try:
-                self.vm.backup_agent_credentials()
-            except Exception:
-                pass
+                if self.host_gh:
+                    if self._host_gh_config_dir is None:
+                        raise ValueError("GitHub login configuration is unavailable.")
+                    self.vm.save_host_github_credentials(self._host_gh_config_dir)
+                    self._log("GitHub credentials saved for the VM.")
+                else:
+                    self.vm.setup_gh_git()
+                    self._log("Signing in to Copilot with the GitHub CLI token...")
+                    error = self.vm.sync_copilot_login()
+                    self._log(f"Copilot sign-in failed: {error}" if error else "Copilot is signed in.")
+                    self.vm.fill_git_identity()
+            if not self.host_gh:
+                try:
+                    self.vm.backup_agent_credentials()
+                except Exception:
+                    pass
 
     def _auth_watch_loop(self) -> None:
         while not self._stop.is_set():
@@ -695,6 +739,8 @@ class LoginSession:
                 self._stop.set()
                 self._cleanup_process()
                 return
+            if self.host_gh:
+                continue
             if self._was_authenticated:
                 continue
             try:
@@ -760,6 +806,9 @@ class LoginSession:
             proc = self._proc
             self._master_fd = None
             self._proc = None
+            gh_config = self._host_gh_config
+            self._host_gh_config = None
+            self._host_gh_config_dir = None
         if fd is not None:
             try:
                 os.close(fd)
@@ -772,6 +821,8 @@ class LoginSession:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        if gh_config is not None:
+            gh_config.cleanup()
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -867,6 +918,42 @@ class ManagedVM:
         _atomic_write(self.config_path, raw)
         self.log("Saved config.toml.")
         return parsed
+
+    def has_saved_github_auth(self) -> bool:
+        try:
+            vault = json.loads(self.auth_vault_path.read_text(encoding="utf-8"))
+            files = vault.get("files") if isinstance(vault, dict) else None
+            encoded = files.get(".config/gh/hosts.yml") if isinstance(files, dict) else None
+            if not isinstance(encoded, str):
+                return False
+            credentials = base64.b64decode(encoded, validate=True)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return False
+        return b"github.com:" in credentials and b"oauth_token:" in credentials
+
+    def save_host_github_credentials(self, gh_config_dir: Path) -> None:
+        """Store the isolated host-side gh login in this VM's credential vault."""
+        hosts_path = Path(gh_config_dir) / "hosts.yml"
+        credentials = hosts_path.read_bytes()
+        if not credentials or b"github.com:" not in credentials or b"oauth_token:" not in credentials:
+            raise ValueError("GitHub CLI did not save authenticated github.com credentials.")
+        if len(credentials) > 1024 * 1024:
+            raise ValueError("GitHub CLI credentials file is unexpectedly large.")
+        try:
+            vault = json.loads(self.auth_vault_path.read_text(encoding="utf-8")) \
+                if self.auth_vault_path.exists() else {}
+        except json.JSONDecodeError as exc:
+            raise ValueError("The VM credential vault contains invalid JSON.") from exc
+        if (not isinstance(vault, dict)
+                or not isinstance(vault.get("files", {}), dict)
+                or not isinstance(vault.get("claude_meta", {}), dict)):
+            raise ValueError("The VM credential vault has an invalid format.")
+        files = dict(vault.get("files") or {})
+        files[".config/gh/hosts.yml"] = base64.b64encode(credentials).decode("ascii")
+        vault["files"] = files
+        vault.setdefault("claude_meta", {})
+        _atomic_write(self.auth_vault_path, json.dumps(vault) + "\n", mode=0o600)
+        self.log("Saved GitHub CLI credentials to the VM vault.")
 
     def _save_first_use_options(self, ram_gb: Any, install_agents: Any) -> None:
         if type(ram_gb) is not int or not (1 <= ram_gb <= 32):
@@ -1007,6 +1094,7 @@ class ManagedVM:
                 "autostart": self.get_autostart(),
                 "kvm_available": Path("/dev/kvm").exists(),
                 "base_exists": base.is_file(),
+                "github_auth_saved": self.has_saved_github_auth(),
                 "system_disk_exists": self.system_disk.is_file(),
                 "data_disk_exists": self.data_disk.is_file(),
                 "resources": resources,
@@ -1564,13 +1652,23 @@ class ManagedVM:
             remote_cmd,
         ]
 
-    def start_login(self, provider: str) -> dict[str, Any]:
+    def start_login(self, provider: str, *, host_gh: bool = False) -> dict[str, Any]:
+        if host_gh and provider != "gh":
+            raise ValueError("Host login is only supported for GitHub.")
         with self._lock:
+            if host_gh and self._state not in ("stopped", "error", "building"):
+                raise ValueError("Host GitHub login must start before the VM boots.")
             if self._login is not None:
                 self._login.cancel()
-            session = LoginSession(self, provider)
+            session = LoginSession(self, provider, host_gh=host_gh)
             self._login = session
-        session.start()
+        try:
+            session.start()
+        except (OSError, ValueError):
+            with self._lock:
+                if self._login is session:
+                    self._login = None
+            raise
         return session.status()
 
     def login_status(self) -> dict[str, Any]:
@@ -1816,6 +1914,7 @@ class ManagedVM:
                 self.sync_user_identity()
                 self.restore_agent_credentials()
                 self.setup_gh_git()
+                self.fill_git_identity()
                 self._remote("sudo bash -s", input_data=_tmux_setup_script().encode(), timeout=60)
 
                 apt_script = _boot_apt_script(config)
@@ -1833,6 +1932,10 @@ class ManagedVM:
                             self._remote("sudo bash -s", input_data=script.encode(), timeout=300)
 
                     run_steps_ordered(boot_steps, _exec_step, phase="boot", log=self.log)
+
+                copilot_error = self.sync_copilot_login()
+                if copilot_error:
+                    self.log(f"WARNING: Copilot sign-in failed: {copilot_error}")
 
                 self._upload_guest_agent()
                 self._remote("sudo bash -s", input_data=_agent_defaults_script().encode(), timeout=60)

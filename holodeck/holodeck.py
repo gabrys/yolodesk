@@ -9135,7 +9135,8 @@ function returnToSessions() {
 }
 
 async function startVmOnboardingGithubLogin() {
-  await startVmLogin('gh');
+  const hostLogin = ['stopped', 'error', 'building'].includes(vmStatus?.state);
+  await startVmLogin('gh', hostLogin);
   const box = document.getElementById('vm-login-box');
   if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
@@ -9161,7 +9162,7 @@ function updateVmOnboarding() {
   const s = vmStatus;
   const baseReady = Boolean(s?.base_exists);
   const vmReady = s?.state === 'ready';
-  const ghReady = Boolean(vmAuth?.gh?.authenticated);
+  const ghReady = Boolean(s?.github_auth_saved || vmAuth?.gh?.authenticated);
   const busyState = ['building', 'booting', 'provisioning', 'stopping'].includes(s?.state);
   const canBuild = !baseReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
   const canStart = baseReady && !vmReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
@@ -9202,12 +9203,12 @@ function updateVmOnboarding() {
     ? '<span class="meta">Build the VM first</span>'
     : `<button type="button" class="approve" onclick="runVmAction('start')" ${canStart ? '' : 'disabled'}>${busyState ? 'Starting…' : 'Start VM'}</button>`;
   const authControl = ghReady
-    ? `<span class="vm-state-ready pill">Signed in${vmAuth?.gh?.login ? ` as ${esc(vmAuth.gh.login)}` : ''}</span>`
-    : !vmReady
-    ? '<span class="meta">Start the VM first</span>'
+    ? `<span class="vm-state-ready pill">${vmAuth?.gh?.login ? `Signed in as ${esc(vmAuth.gh.login)}` : 'GitHub authorized'}</span>`
+    : busyState
+    ? '<span class="meta">Wait for the VM operation to finish</span>'
     : ghLoginPending
     ? `<span class="meta">${vmLogin.state === 'success' ? 'Checking GitHub sign-in…' : 'Complete sign-in in the GitHub page'}</span>`
-    : '<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">Authorize GitHub</button>';
+    : `<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">${vmReady ? 'Authorize GitHub in VM' : 'Authorize GitHub before VM starts'}</button>`;
   const allDone = baseReady && vmReady && ghReady;
   const logs = Array.isArray(s?.logs) && s.logs.length
     ? `<details><summary>VM setup log</summary><pre class="setup-logs">${esc(s.logs.join(String.fromCharCode(10)))}</pre></details>`
@@ -9221,9 +9222,9 @@ function updateVmOnboarding() {
     ${s?.kvm_available === false ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>' : ''}
     ${setupOptions}
     <div class="setup-steps">
-      ${step(1, 'Build the VM', 'Download and prepare the VM image. This may take a few minutes.', baseReady, buildControl)}
-      ${step(2, 'Start the VM', 'Boot the isolated environment.', vmReady, startControl)}
-      ${step(3, 'Authorize GitHub', 'Sign in with GitHub Device Login. The VM uses this for gh, Git and Copilot.', ghReady, authControl)}
+      ${step(1, 'Authorize GitHub', 'Sign in with GitHub Device Login before the VM starts.', ghReady, authControl)}
+      ${step(2, 'Build the VM', 'Download and prepare the VM image. This may take a few minutes.', baseReady, buildControl)}
+      ${step(3, 'Start the VM', 'Boot the isolated environment with your GitHub credentials.', vmReady, startControl)}
     </div>
     <p class="meta">VM state: <strong>${esc(s?.state || 'Loading…')}</strong>${s?.error ? ` · <span class="vm-msg err">${esc(s.error)}</span>` : ''}</p>
     ${vmAuthMessage ? `<p class="vm-msg${vmAuthMessageError ? ' err' : ''}">${esc(vmAuthMessage)}</p>` : ''}
@@ -9375,12 +9376,12 @@ async function fetchVmLoginStatus() {
   if (activeTab === 'setup') updateVmOnboarding();
 }
 
-async function startVmLogin(provider) {
+async function startVmLogin(provider, hostGh = false) {
   try {
     const res = await fetch('/api/ui/vm/login/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'default', provider }),
+      body: JSON.stringify({ name: 'default', provider, host_gh: hostGh }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -11682,11 +11683,16 @@ def make_handler(
                     payload = self._read_json()
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     if path == "/api/ui/vm/login/start":
-                        self._send_json(HTTPStatus.ACCEPTED, vm.start_login(str(payload.get("provider") or "")))
+                        self._send_json(HTTPStatus.ACCEPTED, vm.start_login(
+                            str(payload.get("provider") or ""),
+                            host_gh=payload.get("host_gh") is True,
+                        ))
                     elif path == "/api/ui/vm/login/submit":
                         self._send_json(HTTPStatus.OK, vm.submit_login(str(payload.get("value") or "")))
                     else:
                         self._send_json(HTTPStatus.OK, vm.cancel_login())
+                except OSError as exc:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
                 except (ValueError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return

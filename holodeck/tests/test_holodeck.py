@@ -997,6 +997,27 @@ class HolodeckTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
+    def test_vm_host_github_login_is_requested_explicitly(self) -> None:
+        vm_manager = mock.Mock()
+        vm_manager.get.return_value.start_login.return_value = {"state": "waiting_user"}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/login/start",
+                data=json.dumps({"provider": "gh", "host_gh": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                self.assertEqual(response.status, 202)
+            vm_manager.get.return_value.start_login.assert_called_once_with("gh", host_gh=True)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
     def test_command_rules_apply_across_shell_tools(self) -> None:
         bash_git = holodeck.Rule(id="r1", kind="command_prefix", tool="Bash", action="allow", prefix="git *")
         agy_ls = holodeck.Rule(id="r2", kind="command_prefix", tool="run_command", action="allow", prefix="ls *")

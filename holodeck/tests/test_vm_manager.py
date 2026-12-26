@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -102,6 +103,50 @@ class FirstUseSetupTests(unittest.TestCase):
                 self.vm._save_first_use_options(ram_gb, agents)
             self.assertEqual(self.vm.get_config_toml(), original)
             self.assertFalse(self.vm.setup_options_path.exists())
+
+
+class HostGitHubAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.vm = vm_manager.ManagedVM(
+            "default", data_dir=base / "data", runtime_dir=base / "run",
+            guest_agent_dir=base / "agent", internal_port=0,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_saves_host_gh_login_to_private_per_vm_vault(self):
+        with tempfile.TemporaryDirectory() as config_dir:
+            hosts = Path(config_dir) / "hosts.yml"
+            hosts.write_text("github.com:\n    user: octo\n    oauth_token: ghp_private\n")
+            self.vm.save_host_github_credentials(Path(config_dir))
+
+        self.assertTrue(self.vm.has_saved_github_auth())
+        self.assertEqual(self.vm.auth_vault_path.stat().st_mode & 0o777, 0o600)
+        vault = json.loads(self.vm.auth_vault_path.read_text())
+        encoded = vault["files"][".config/gh/hosts.yml"]
+        self.assertIn(b"ghp_private", base64.b64decode(encoded))
+        status = self.vm.status()
+        self.assertTrue(status["github_auth_saved"])
+        self.assertNotIn("ghp_private", json.dumps(status))
+        with patch.object(self.vm, "_remote") as remote:
+            self.vm.restore_agent_credentials()
+        restore_payload = json.loads(remote.call_args.kwargs["input_data"])
+        self.assertEqual(restore_payload["files"][".config/gh/hosts.yml"], encoded)
+
+    def test_rejects_host_login_without_a_github_token(self):
+        with tempfile.TemporaryDirectory() as config_dir:
+            (Path(config_dir) / "hosts.yml").write_text("github.com:\n    user: octo\n")
+            with self.assertRaisesRegex(ValueError, "did not save authenticated"):
+                self.vm.save_host_github_credentials(Path(config_dir))
+        self.assertFalse(self.vm.auth_vault_path.exists())
+
+    def test_host_login_must_be_started_before_the_vm_boots(self):
+        self.vm._state = "ready"
+        with self.assertRaisesRegex(ValueError, "before the VM boots"):
+            self.vm.start_login("gh", host_gh=True)
 
 
 class AuthStatusTests(unittest.TestCase):
@@ -265,6 +310,22 @@ class LoginSessionTests(unittest.TestCase):
         down = vm_manager._callback_result(7, "", "curl: (7) Failed to connect to 127.0.0.1 port 1455\n")
         self.assertEqual((down["ok"], down["reachable"]), (False, False))
         self.assertIn("Failed to connect", down["message"])
+
+    def test_host_github_login_uses_isolated_config_and_device_flow(self):
+        session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)
+        with patch.object(vm_manager.subprocess, "Popen") as popen, \
+                patch.object(vm_manager.threading, "Thread"):
+            session.start()
+        cmd = popen.call_args.args[0]
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(cmd, [
+            "gh", "auth", "login", "--hostname", "github.com",
+            "--git-protocol", "https", "--web",
+        ])
+        self.assertTrue(env["GH_CONFIG_DIR"].startswith(str(self.vm.secrets_dir)))
+        self.assertEqual(env["BROWSER"], "echo")
+        self.assertEqual(env["NO_BROWSER"], "1")
+        session._cleanup_process()
 
     def test_rejected_callback_is_shown_as_error_and_not_pasted(self):
         res = self.submit_with(0, STATE_MISMATCH)
