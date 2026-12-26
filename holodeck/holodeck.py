@@ -4266,7 +4266,7 @@ UI_HTML = """<!doctype html>
   .setup-page { display: grid; gap: 16px; }
   .setup-intro h2 { margin: 4px 0 6px; font-size: 24px; line-height: 1.25; }
   .setup-intro p { margin: 0; color: var(--muted); }
-  .setup-page > .card { margin: 0; padding: 16px; }
+  .setup-page > .card, #setup-project .card { margin: 0; padding: 16px; }
   .setup-onboarding-card { border-color: var(--accent, #1f6feb); }
   .setup-onboarding-card h2 { margin: 0 0 6px; font-size: 18px; line-height: 1.3; }
   .setup-onboarding-card > p.meta { margin: 0 0 12px; font-size: 13px; }
@@ -4346,6 +4346,9 @@ UI_HTML = """<!doctype html>
   .vm-state-ready { background: rgba(46, 160, 67, 0.2); color: #3fb950; }
   .vm-state-building, .vm-state-booting, .vm-state-provisioning, .vm-state-stopping { background: rgba(210, 153, 34, 0.2); color: var(--amber); }
   .vm-state-error { background: rgba(248, 81, 73, 0.2); color: var(--red-h); }
+  #vm-config-details > summary { justify-content: space-between; min-height: 0; border-top: 0; }
+  #vm-config-details[open] > summary { margin-bottom: 12px; }
+  #vm-msg:empty { display: none; }
   .vm-config-editor { width: 100%; min-height: 280px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.45; background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; resize: vertical; }
   .vm-logs { margin: 0; max-height: 320px; overflow: auto; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; color: #c9d1d9; }
   .vm-pane-toggle { display: inline-flex; }
@@ -4463,6 +4466,10 @@ function tabFromPath() {
 // already says where we are (page load, back/forward).
 function setTab(tab, push = true) {
   if (activeTab === 'sessions' && tab !== 'sessions') rememberOpenSession();
+  if (activeTab === 'setup' && tab !== 'setup') {
+    vmSetupStep = 'repos';
+    if (projectFormOpen) closeProjectForm();
+  }
   clearSessionSelection();
   stopSessionsGrid();
   if (tab !== 'projects') clearProjectDirectorySuggestions();
@@ -8837,16 +8844,17 @@ async function fetchKnownHosts() {
 
 function renderProjectFormMarkup(project = null) {
   const title = project ? 'Edit project' : 'New project';
+  const inSetup = !project && activeTab === 'setup';
   const nameValue = project ? project.name : '';
   const hostValue = project?.hostname || (!project ? defaultKnownHost : '') || '';
   const projectAttr = project ? ` data-project-id="${esc(project.id)}"` : '';
   return `
     <div class="card project-card-editing">
       <form id="project-form" class="project-form"${projectAttr} onsubmit="submitProjectForm(event)">
-        <div class="project-card-head">
+        ${inSetup ? '' : `<div class="project-card-head">
           <span>${esc(title)}</span>
           <button type="button" class="ghost" onclick="closeProjectForm()" aria-label="Close project form">×</button>
-        </div>
+        </div>`}
         <label>
           <span>Project name</span>
           <input id="project-name-input" type="text" name="name" value="${esc(nameValue)}"
@@ -8888,8 +8896,11 @@ function renderProjectFormMarkup(project = null) {
         </div>
         <p id="project-form-error" class="project-form-error" role="status"></p>
         <div class="project-form-actions">
-          <button id="project-save-btn" type="submit" class="approve" ${projectFormSaving ? 'disabled' : ''}>Save</button>
-          <button type="button" class="ghost" onclick="closeProjectForm()">Cancel</button>
+          <button id="project-save-btn" type="submit" class="approve" ${projectFormSaving ? 'disabled' : ''}>${inSetup ? 'Create project' : 'Save'}</button>
+          ${inSetup
+            ? `<button type="button" class="ghost" onclick="backToSetupRepos()">Back</button>
+          <button type="button" class="ghost" onclick="completeVmOnboarding()">Finish without a project</button>`
+            : '<button type="button" class="ghost" onclick="closeProjectForm()">Cancel</button>'}
         </div>
       </form>
     </div>`;
@@ -8996,7 +9007,13 @@ async function submitProjectForm(event) {
       return;
     }
     closeProjectForm();
-    await refresh();
+    await fetchState();
+    if (activeTab === 'setup') {
+      // Sessions then opens on the new project, with its New session form.
+      sessionProjectFilter = normalizeProjectKey(name);
+      prefSet(SESSION_PROJECT_FILTER_KEY, sessionProjectFilter);
+      completeVmOnboarding();
+    }
   } catch (error) {
     if (errEl) errEl.textContent = String(error);
   } finally {
@@ -9016,7 +9033,7 @@ async function deleteProject(id) {
     } else if (projectFormOpen && editingProjectId) {
       document.querySelector(`.project-card[data-project-id="${CSS.escape(id)}"]`)?.remove();
     }
-    await refresh();
+    await fetchState();
   }
 }
 
@@ -9224,9 +9241,67 @@ async function startVmOnboardingGithubLogin() {
   if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+// Once the VM runs and GitHub is connected: 'repos', then 'project' unless there is a project already.
+let vmSetupStep = 'repos';
+
+// The repository and project forms are cards of their own: the setup card is redrawn on every
+// poll, which would wipe what is being typed.
+function updateSetupStepCards(ready) {
+  const reposCard = document.getElementById('vm-repos-card');
+  const projectCard = document.getElementById('setup-project');
+  if (!reposCard || !projectCard) return;
+  const hasProjects = Boolean(state.projects?.length);
+  if (hasProjects && !projectFormOpen) vmSetupStep = 'repos';
+  const showRepos = ready && vmSetupStep === 'repos';
+  const reposOpened = showRepos && reposCard.hidden;
+  reposCard.hidden = !showRepos;
+  projectCard.hidden = !ready || vmSetupStep !== 'project';
+  document.getElementById('setup-next-btn').textContent = hasProjects ? 'Finish setup' : 'Next';
+  if (reposOpened) {
+    fetchVmRepos();
+    ensureGithubReposLoaded();
+    prefillVmNewRepoOwner();
+  }
+  // The VM's agent may report its host only after the form is opened.
+  if (!projectCard.hidden && !knownHosts.length) fetchKnownHosts();
+}
+
+async function leaveSetupRepos() {
+  const input = document.getElementById('vm-repo-input');
+  const typed = String(input?.value || '').trim();
+  if (typed) {
+    // Typed but not added yet.
+    await saveVmReposList([...(vmRepos?.repos || []).map(r => r.repo), typed]);
+    if (vmReposMsgError) return;
+    input.value = '';
+  }
+  if (state.projects?.length) {
+    completeVmOnboarding();
+    return;
+  }
+  vmSetupStep = 'project';
+  updateVmOnboarding();
+  openProjectForm();
+  // With a single repository the first project is most likely that one.
+  const repos = vmRepos?.repos || [];
+  if (repos.length === 1) {
+    document.getElementById('project-name-input').value = repos[0].dir;
+    projectFormDirectories = [`~/git/${repos[0].dir}`];
+    renderProjectFormDirectories();
+  }
+}
+
+function backToSetupRepos() {
+  closeProjectForm();
+  vmSetupStep = 'repos';
+  updateVmOnboarding();
+}
+
 function updateVmOnboarding() {
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
+  updateSetupStepCards(vmOnboardingState === 'active' && vmStatus?.state === 'ready'
+    && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated));
   const renderCard = content => {
     card.innerHTML = content;
     const logOutput = card.querySelector('.setup-logs');
@@ -9315,11 +9390,11 @@ function updateVmOnboarding() {
   if (vmReady) {
     renderCard(`
       ${header}
-      <h2>Your VM is ready</h2>
-      <p class="meta">GitHub is connected and the VM is running.</p>
-      ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}
-      <div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>
-      ${logs}`);
+      ${vmSetupStep === 'project' ? `<h2>Create your first project</h2>
+      <p class="meta">Sessions are started in a project. Choose its name and the working directories in the VM.</p>`
+      : `<h2>Add GitHub repositories</h2>
+      <p class="meta">The VM is running and GitHub is connected. Choose repositories to clone into the VM; you can add more later on the VM tab.</p>`}
+      ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`);
     return;
   }
 
@@ -9527,12 +9602,9 @@ function updateVmLoginBox() {
   if (!box) return;
   const l = vmLogin;
   const setupGithubComplete = activeTab === 'setup' && l?.provider === 'gh'
-    && (l.state === 'success' || vmStatus?.github_auth_saved || vmAuth?.gh?.authenticated);
-  if (setupGithubComplete) {
-    box.hidden = true;
-    return;
-  }
-  if (!l || l.state === 'idle') {
+    && (vmStatus?.github_auth_saved || vmAuth?.gh?.authenticated);
+  // After a successful login the account list shows the result; the code and link are used up.
+  if (!l || l.state === 'idle' || l.state === 'success' || setupGithubComplete) {
     box.hidden = true;
     return;
   }
@@ -9555,11 +9627,11 @@ function updateVmLoginBox() {
   }
   if (actionsEl) {
     const parts = [];
-    if (l.code) {
+    if (l.active && l.code) {
       parts.push(`<span class="vm-login-code">${esc(l.code)}</span>`);
       parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.code))}, 'Device code')">Copy code</button>`);
     }
-    if (l.url) {
+    if (l.active && l.url) {
       parts.push(`<a class="vm-login-link" href="${esc(l.url)}" target="_blank" rel="noopener">Open Login Page ↗</a>`);
       parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.url))}, 'Login URL')">Copy URL</button>`);
     } else if (l.active) {
@@ -9707,7 +9779,7 @@ async function fetchVmRepos() {
     const res = await fetch('/api/ui/vm/repos?name=default', { cache: 'no-store' });
     if (res.ok) vmRepos = await res.json();
   } catch (e) { /* ignore */ }
-  if (activeTab === 'vm') updateVmReposCard();
+  updateVmReposCard();
 }
 
 async function ensureGithubReposLoaded() {
@@ -10281,6 +10353,40 @@ function updateVmView() {
   }
 }
 
+// Used by the VM tab and by the setup page; only one of them is in the document at a time.
+function renderVmReposCardBody() {
+  return `
+          <div class="vm-head"><strong>Repositories (~/git/)</strong></div>
+          <div class="project-field">
+            <div id="vm-repos-list" class="project-dir-list"></div>
+            <div class="project-dir-add-row">
+              <div class="session-directory-custom">
+                <input id="vm-repo-input" type="text"
+                  aria-label="Repository" aria-autocomplete="list"
+                  aria-controls="vm-repo-suggestions" aria-expanded="false"
+                  placeholder="owner/repo" maxlength="200"
+                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                  oninput="handleVmRepoInput()" onkeydown="handleVmRepoKey(event)"
+                  onfocus="handleVmRepoFocus()" onblur="handleVmRepoBlur()">
+                <ul id="vm-repo-suggestions" class="session-dir-suggestions" role="listbox" hidden></ul>
+              </div>
+              <button type="button" class="ghost" onclick="addVmRepoFromInput()" title="Add repository" aria-label="Add repository">+</button>
+            </div>
+            <div class="project-dir-add-row">
+              <div class="session-directory-custom">
+                <input id="vm-new-repo-input" type="text"
+                  aria-label="New private repository name"
+                  placeholder="new private repo: owner/name" maxlength="200"
+                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                  onkeydown="if (event.key === 'Enter') { event.preventDefault(); createVmRepo(); }">
+              </div>
+              <button type="button" id="vm-new-repo-btn" class="ghost" onclick="createVmRepo()"
+                title="Create a private GitHub repo with a README and clone it to ~/git">Create</button>
+            </div>
+          </div>
+          <p id="vm-repos-msg" class="vm-msg" role="status"></p>`;
+}
+
 function renderSetupView(app) {
   let root = document.getElementById('setup-page');
   if (!root || root.parentElement !== app) {
@@ -10303,6 +10409,11 @@ function renderSetupView(app) {
           <div class="meta" style="margin-top:10px; margin-bottom:4px">Login log:</div>
           <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
         </div>
+        <div id="vm-repos-card" class="card" hidden>
+          ${renderVmReposCardBody()}
+          <div class="setup-actions"><button id="setup-next-btn" type="button" class="approve" onclick="leaveSetupRepos()">Next</button></div>
+        </div>
+        <div id="setup-project" hidden><div id="projects-form-host"></div></div>
       </section>`;
     fetchVmStatus();
     fetchVmAuth();
@@ -10362,43 +10473,15 @@ function renderVmView(app) {
           <p id="vm-auth-msg" class="vm-msg" role="status"></p>
         </div>
         <div id="vm-repos-card" class="card">
-          <div class="vm-head"><strong>Repositories (~/git/)</strong></div>
-          <div class="project-field">
-            <div id="vm-repos-list" class="project-dir-list"></div>
-            <div class="project-dir-add-row">
-              <div class="session-directory-custom">
-                <input id="vm-repo-input" type="text"
-                  aria-label="Repository" aria-autocomplete="list"
-                  aria-controls="vm-repo-suggestions" aria-expanded="false"
-                  placeholder="owner/repo" maxlength="200"
-                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                  oninput="handleVmRepoInput()" onkeydown="handleVmRepoKey(event)"
-                  onfocus="handleVmRepoFocus()" onblur="handleVmRepoBlur()">
-                <ul id="vm-repo-suggestions" class="session-dir-suggestions" role="listbox" hidden></ul>
-              </div>
-              <button type="button" class="ghost" onclick="addVmRepoFromInput()" title="Add repository" aria-label="Add repository">+</button>
-            </div>
-            <div class="project-dir-add-row">
-              <div class="session-directory-custom">
-                <input id="vm-new-repo-input" type="text"
-                  aria-label="New private repository name"
-                  placeholder="new private repo: owner/name" maxlength="200"
-                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                  onkeydown="if (event.key === 'Enter') { event.preventDefault(); createVmRepo(); }">
-              </div>
-              <button type="button" id="vm-new-repo-btn" class="ghost" onclick="createVmRepo()"
-                title="Create a private GitHub repo with a README and clone it to ~/git">Create</button>
-            </div>
-          </div>
-          <p id="vm-repos-msg" class="vm-msg" role="status"></p>
+          ${renderVmReposCardBody()}
         </div>
         <div class="card">
-          <div class="vm-head">
-            <strong>Configuration (config.toml)</strong>
-            <button type="button" class="approve" onclick="saveVmConfig()">Save config</button>
-          </div>
-          <textarea id="vm-config-editor" class="vm-config-editor" spellcheck="false"
-            oninput="vmConfigDirty = true"></textarea>
+          <details id="vm-config-details">
+            <summary class="vm-auth-row"><strong>Configuration (config.toml)</strong></summary>
+            <textarea id="vm-config-editor" class="vm-config-editor" spellcheck="false"
+              aria-label="config.toml" oninput="vmConfigDirty = true"></textarea>
+            <div class="vm-actions"><button type="button" class="approve" onclick="saveVmConfig()">Save config</button></div>
+          </details>
           <p id="vm-msg" class="vm-msg" role="status"></p>
         </div>
       </div>`;

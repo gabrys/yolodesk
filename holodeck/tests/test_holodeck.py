@@ -911,6 +911,11 @@ class HolodeckTest(unittest.TestCase):
                     page_html,
                 )
                 self.assertIn('id="setup-onboarding"', page_html)
+                self.assertIn("|| l.state === 'success' || setupGithubComplete) {", page_html)
+                self.assertIn("<h2>Add GitHub repositories</h2>", page_html)
+                self.assertIn('<details id="vm-config-details">', page_html)
+                self.assertIn("<h2>Create your first project</h2>", page_html)
+                self.assertEqual(page_html.count("${renderVmReposCardBody()}"), 2)
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
                 self.assertIn("vmStatus.onboarding_state", page_html)
