@@ -871,6 +871,8 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
                 self.assertIn("Build the VM", page_html)
+                self.assertIn("baseReady && ghReady", page_html)
+                self.assertIn("Authorize GitHub before starting the VM", page_html)
                 self.assertIn('type="range" min="1" max="${ramMaxGb}" step="1"', page_html)
                 self.assertIn("Math.min(32, Math.floor(hostRamGb))", page_html)
                 self.assertIn("vmSetupRamGb > hostRamGb / 2", page_html)
@@ -1013,6 +1015,30 @@ class HolodeckTest(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=5.0) as response:
                 self.assertEqual(response.status, 202)
             vm_manager.get.return_value.start_login.assert_called_once_with("gh", host_gh=True)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+    def test_onboarding_cannot_start_vm_before_github_auth(self) -> None:
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.has_saved_github_auth.return_value = False
+        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/start",
+                data=json.dumps({"onboarding": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5.0)
+            self.assertEqual(ctx.exception.code, 400)
+            self.assertEqual(json.load(ctx.exception), {"error": "Authorize GitHub before starting the VM."})
+            vm.start.assert_not_called()
         finally:
             server.shutdown()
             server.server_close()

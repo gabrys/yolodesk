@@ -9165,7 +9165,7 @@ function updateVmOnboarding() {
   const ghReady = Boolean(s?.github_auth_saved || vmAuth?.gh?.authenticated);
   const busyState = ['building', 'booting', 'provisioning', 'stopping'].includes(s?.state);
   const canBuild = !baseReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
-  const canStart = baseReady && !vmReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
+  const canStart = baseReady && ghReady && !vmReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
   const ramMaxGb = vmSetupRamMax();
   vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
   const ramOverHalfHost = vmSetupRamOverHalfHost();
@@ -9201,6 +9201,8 @@ function updateVmOnboarding() {
     ? '<span class="vm-state-ready pill">Ready</span>'
     : !baseReady
     ? '<span class="meta">Build the VM first</span>'
+    : !ghReady
+    ? '<span class="meta">Authorize GitHub before starting the VM</span>'
     : `<button type="button" class="approve" onclick="runVmAction('start')" ${canStart ? '' : 'disabled'}>${busyState ? 'Starting…' : 'Start VM'}</button>`;
   const authControl = ghReady
     ? `<span class="vm-state-ready pill">${vmAuth?.gh?.login ? `Signed in as ${esc(vmAuth.gh.login)}` : 'GitHub authorized'}</span>`
@@ -9973,6 +9975,9 @@ async function runVmAction(action) {
     if (action === 'build' && activeTab === 'setup' && vmOnboardingState === 'active') {
       payload.ram_gb = vmSetupRamGb;
       payload.install_agents = [...vmSetupAgents];
+    }
+    if (action === 'start' && activeTab === 'setup' && vmOnboardingState === 'active') {
+      payload.onboarding = true;
     }
     const res = await fetch('/api/ui/vm/' + action, {
       method: 'POST',
@@ -11727,6 +11732,8 @@ def make_handler(
                         else:
                             vm.build_base()
                     elif action == "start":
+                        if payload.get("onboarding") is True and not vm.has_saved_github_auth():
+                            raise ValueError("Authorize GitHub before starting the VM.")
                         vm.start()
                     elif action == "stop":
                         threading.Thread(target=vm.stop, daemon=True).start()
