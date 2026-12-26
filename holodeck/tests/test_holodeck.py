@@ -853,7 +853,7 @@ class HolodeckTest(unittest.TestCase):
             urllib.request.urlopen(f"{self.base_url}/sessions/grid", timeout=5.0)
         self.assertEqual(ctx.exception.code, 404)
         expected_host = holodeck.html.escape(holodeck.ui_host_label())
-        for path in ("/", "/rules", "/history", "/ai-usage", "/sessions", "/projects"):
+        for path in ("/", "/rules", "/history", "/ai-usage", "/sessions", "/projects", "/setup"):
             with urllib.request.urlopen(f"{self.base_url}{path}", timeout=5.0) as resp:
                 self.assertEqual(resp.status, 200)
                 page_html = resp.read().decode("utf-8")
@@ -867,6 +867,14 @@ class HolodeckTest(unittest.TestCase):
                     '      <button class="tab" data-tab="history">Log</button>',
                     page_html,
                 )
+                self.assertIn('id="setup-onboarding"', page_html)
+                self.assertIn("function renderSetupView(app)", page_html)
+                self.assertIn("function maybeStartVmOnboarding()", page_html)
+                self.assertIn("Build the VM", page_html)
+                self.assertIn("Authorize GitHub", page_html)
+                self.assertIn("setup: '/setup'", page_html)
+                self.assertIn('id="setup-aap-token"', page_html)
+                self.assertIn("function loadVmAapToken()", page_html)
                 self.assertIn('id="auto-decide-toggle"', page_html)
                 self.assertIn("return !IN_APP;", page_html)
                 self.assertIn("setRuleSort(", page_html)
@@ -928,6 +936,7 @@ class HolodeckTest(unittest.TestCase):
             with urllib.request.urlopen(f"{self.base_url}/", timeout=5.0) as resp:
                 page_html = resp.read().decode("utf-8")
                 self.assertIn("<title>workstation-01</title>", page_html)
+
                 self.assertIn('<span class="host-name">workstation-01</span></h1>', page_html)
         with mock.patch("holodeck.socket.gethostname", return_value=""):
             with urllib.request.urlopen(f"{self.base_url}/", timeout=5.0) as resp:
@@ -937,6 +946,23 @@ class HolodeckTest(unittest.TestCase):
         for path in ("/nope", "/test"):
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(f"{self.base_url}{path}", timeout=5.0)
+
+    def test_aap_vm_token_endpoint_returns_private_uncached_token(self) -> None:
+        vm_manager = mock.Mock()
+        vm_manager.get.return_value.internal_token = "vm-aap-token"
+        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/aap-token?name=default"
+            with urllib.request.urlopen(url, timeout=5.0) as response:
+                self.assertEqual(json.load(response), {"token": "vm-aap-token"})
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+            vm_manager.get.assert_called_once_with("default")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
 
     def test_command_rules_apply_across_shell_tools(self) -> None:
         bash_git = holodeck.Rule(id="r1", kind="command_prefix", tool="Bash", action="allow", prefix="git *")

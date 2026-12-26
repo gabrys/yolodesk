@@ -4251,6 +4251,35 @@ UI_HTML = """<!doctype html>
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .project-card-dirs-empty { margin-top: 12px; font-size: 12px; color: var(--muted); }
+  body.setup-onboarding header { justify-content: center; }
+  body.setup-onboarding header .tabs,
+  body.setup-onboarding #header-usage,
+  body.setup-onboarding #header-usage-fallback,
+  body.setup-onboarding #hu-pop,
+  body.setup-onboarding #queue-panel { display: none !important; }
+  body.setup-onboarding .head-main { width: min(760px, 100%); }
+  body.setup-onboarding #app { max-width: 760px; margin: clamp(24px, 8vh, 80px) auto; padding: 0 20px; }
+  .setup-page { display: grid; gap: 16px; }
+  .setup-intro { padding: 8px 2px; }
+  .setup-intro h2 { margin: 0 0 8px; font-size: 26px; }
+  .setup-intro p { margin: 0; color: var(--muted); }
+  .setup-onboarding-card { border-color: var(--accent, #1f6feb); }
+  .setup-steps { display: grid; gap: 10px; margin: 14px 0; }
+  .setup-step { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+  .setup-step.is-done { border-color: rgba(63, 185, 80, 0.5); }
+  .setup-step-number { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #30363d; font-weight: 700; }
+  .setup-step.is-done .setup-step-number { background: #238636; }
+  .setup-step strong { display: block; }
+  .setup-step .meta { display: block; margin-top: 3px; }
+  .setup-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .setup-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+  .setup-token-row code, .setup-token { overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: var(--text); }
+  .setup-token { display: block; margin: 8px 0; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .setup-logs { max-height: 220px; overflow: auto; margin: 10px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: #c9d1d9; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+  @media (max-width: 600px) {
+    .setup-step { grid-template-columns: 28px 1fr; }
+    .setup-step > :last-child { grid-column: 2; justify-self: start; }
+  }
   .vm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
   .vm-gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px 18px; margin: 14px 0 2px; }
   .vm-gauge { min-width: 0; }
@@ -4393,7 +4422,7 @@ document.getElementById('queue-content').addEventListener('keydown', event => {
   event.target.closest('.actions').querySelector('button.deny').click();
 });
 
-const TAB_PATHS = { live: '/rules', history: '/history', usage: '/ai-usage', sessions: '/sessions', projects: '/projects', vm: '/vm' };
+const TAB_PATHS = { live: '/rules', history: '/history', usage: '/ai-usage', sessions: '/sessions', projects: '/projects', vm: '/vm', setup: '/setup' };
 
 // Verdict box for the queue's Review button.
 function renderVerdict(decision, reason, stage, extra = '', explanation = '', headExtra = '') {
@@ -4419,6 +4448,10 @@ function tabFromPath() {
 function setTab(tab, push = true) {
   clearSessionSelection();
   stopSessionsGrid();
+  if (tab !== 'setup') {
+    vmAapToken = null;
+    vmAapTokenVisible = false;
+  }
   if (tab !== 'projects') clearProjectDirectorySuggestions();
   if (tab !== 'sessions') closeSessionOverflow();
   if (tab !== 'vm') { closeVmTerminal(); clearVmRepoSuggestions(); }
@@ -4430,7 +4463,7 @@ function setTab(tab, push = true) {
   render();
   if (tab === 'usage') fetchUsage();
   if (tab === 'sessions') fetchSessions();
-  if (tab === 'vm') fetchVmStatus();
+  if (tab === 'vm' || tab === 'setup') fetchVmStatus();
 }
 
 document.querySelectorAll('.tab').forEach(btn => {
@@ -9006,6 +9039,184 @@ let vmAuthMessageError = false;
 let vmTerm = null;
 let vmTermWs = null;
 let vmTermMode = null;
+let vmAapToken = null;
+let vmAapTokenVisible = false;
+let vmAapTokenLoading = false;
+const VM_ONBOARDING_PREF_KEY = 'yolodesk-first-use';
+let vmOnboardingState = prefGet(VM_ONBOARDING_PREF_KEY) || '';
+
+function maybeStartVmOnboarding() {
+  if (!vmStatus?.state) return;
+  if (!vmOnboardingState && !vmStatus.base_exists) {
+    vmOnboardingState = 'active';
+    prefSet(VM_ONBOARDING_PREF_KEY, vmOnboardingState);
+  }
+  if (vmOnboardingState === 'active' && activeTab !== 'setup') {
+    setTab('setup');
+  }
+}
+
+function finishVmOnboarding(state) {
+  vmOnboardingState = state;
+  prefSet(VM_ONBOARDING_PREF_KEY, state);
+  setTab('sessions');
+}
+
+function updateActiveVmUi() {
+  if (activeTab === 'vm') updateVmView();
+  else if (activeTab === 'setup') {
+    updateVmOnboarding();
+    updateVmLoginBox();
+  }
+}
+
+function completeVmOnboarding() {
+  finishVmOnboarding('complete');
+}
+
+function resumeVmOnboarding() {
+  vmOnboardingState = 'active';
+  prefSet(VM_ONBOARDING_PREF_KEY, vmOnboardingState);
+  if (activeTab !== 'setup') setTab('setup');
+  else updateVmOnboarding();
+}
+
+function returnToSessions() {
+  setTab('sessions');
+}
+
+async function startVmOnboardingGithubLogin() {
+  await startVmLogin('gh');
+  const box = document.getElementById('vm-login-box');
+  if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function updateVmOnboarding() {
+  updateSetupAapPanel();
+  const card = document.getElementById('setup-onboarding');
+  if (!card) return;
+  if (vmOnboardingState !== 'active') {
+    const title = vmOnboardingState === 'complete' ? 'Setup complete' : 'Setup not started';
+    const detail = vmOnboardingState === 'complete'
+      ? 'Your Yolodesk VM and GitHub authorization are ready.'
+      : 'Start the guided setup to build the VM and authorize GitHub.';
+    card.innerHTML = `
+      <h2>${title}</h2>
+      <p class="meta">${detail}</p>
+      <div class="setup-actions">
+        ${vmOnboardingState === 'complete' ? '' : '<button type="button" class="approve" onclick="resumeVmOnboarding()">Start setup</button>'}
+        <button type="button" class="ghost" onclick="returnToSessions()">Go to Sessions</button>
+      </div>`;
+    return;
+  }
+  const s = vmStatus;
+  const baseReady = Boolean(s?.base_exists);
+  const vmReady = s?.state === 'ready';
+  const ghReady = Boolean(vmAuth?.gh?.authenticated);
+  const busyState = ['building', 'booting', 'provisioning', 'stopping'].includes(s?.state);
+  const canBuild = !baseReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
+  const canStart = baseReady && !vmReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
+  const ghLoginPending = vmLogin?.provider === 'gh'
+    && ['starting', 'waiting_user', 'success'].includes(vmLogin.state);
+  const step = (number, title, detail, done, control) => `
+    <div class="setup-step${done ? ' is-done' : ''}">
+      <span class="setup-step-number" aria-hidden="true">${done ? '✓' : number}</span>
+      <div><strong>${title}</strong><span class="meta">${detail}</span></div>
+      <div>${control}</div>
+    </div>`;
+  const buildControl = baseReady
+    ? '<span class="vm-state-ready pill">Ready</span>'
+    : `<button type="button" class="approve" onclick="runVmAction('build')" ${canBuild ? '' : 'disabled'}>${s?.state === 'building' ? 'Building…' : 'Build VM'}</button>`;
+  const startControl = vmReady
+    ? '<span class="vm-state-ready pill">Ready</span>'
+    : !baseReady
+    ? '<span class="meta">Build the VM first</span>'
+    : `<button type="button" class="approve" onclick="runVmAction('start')" ${canStart ? '' : 'disabled'}>${busyState ? 'Starting…' : 'Start VM'}</button>`;
+  const authControl = ghReady
+    ? `<span class="vm-state-ready pill">Signed in${vmAuth?.gh?.login ? ` as ${esc(vmAuth.gh.login)}` : ''}</span>`
+    : !vmReady
+    ? '<span class="meta">Start the VM first</span>'
+    : ghLoginPending
+    ? `<span class="meta">${vmLogin.state === 'success' ? 'Checking GitHub sign-in…' : 'Complete sign-in in the GitHub page'}</span>`
+    : '<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">Authorize GitHub</button>';
+  const allDone = baseReady && vmReady && ghReady;
+  const logs = Array.isArray(s?.logs) && s.logs.length
+    ? `<details><summary>VM setup log</summary><pre class="setup-logs">${esc(s.logs.join(String.fromCharCode(10)))}</pre></details>`
+    : '';
+  card.innerHTML = `
+    <div class="vm-head">
+      <strong>First-use setup</strong>
+      <button type="button" class="ghost" onclick="finishVmOnboarding('dismissed')">Skip for now</button>
+    </div>
+    <p class="meta">Create your isolated VM and authorize GitHub for Git and Copilot.</p>
+    ${s?.kvm_available === false ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>' : ''}
+    <div class="setup-steps">
+      ${step(1, 'Build the VM', 'Download and prepare the VM image. This may take a few minutes.', baseReady, buildControl)}
+      ${step(2, 'Start the VM', 'Boot the isolated environment.', vmReady, startControl)}
+      ${step(3, 'Authorize GitHub', 'Sign in with GitHub Device Login. The VM uses this for gh, Git and Copilot.', ghReady, authControl)}
+    </div>
+    <p class="meta">VM state: <strong>${esc(s?.state || 'Loading…')}</strong>${s?.error ? ` · <span class="vm-msg err">${esc(s.error)}</span>` : ''}</p>
+    ${vmAuthMessage ? `<p class="vm-msg${vmAuthMessageError ? ' err' : ''}">${esc(vmAuthMessage)}</p>` : ''}
+    ${logs}
+    ${allDone ? '<div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>' : ''}
+  `;
+}
+
+function updateSetupAapPanel() {
+  const panel = document.getElementById('setup-aap-token');
+  if (!panel) return;
+  if (!vmStatus?.base_exists) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const baseUrl = `${location.origin}/api/aap`;
+  const tokenValue = vmAapTokenVisible && vmAapToken
+    ? `<code class="setup-token">${esc(vmAapToken)}</code>`
+    : '';
+  const tokenAction = vmAapTokenLoading
+    ? '<button type="button" class="ghost" disabled>Loading…</button>'
+    : vmAapToken
+    ? `<button type="button" class="ghost" onclick="vmAapTokenVisible = !vmAapTokenVisible; updateSetupAapPanel()">${vmAapTokenVisible ? 'Hide token' : 'Show token'}</button>`
+    : '<button type="button" class="ghost" onclick="loadVmAapToken()">Show token</button>';
+  panel.innerHTML = `
+    <div class="vm-head"><strong>Connect AAP agents</strong></div>
+    <p class="meta">Use this AAP URL and the VM's Bearer token when installing an AAP adapter.</p>
+    <div class="setup-token-row"><code>${esc(baseUrl)}</code><button type="button" class="ghost" onclick="copySetupAapUrl()">Copy URL</button></div>
+    ${tokenValue}
+    <div class="setup-actions">${tokenAction}${vmAapTokenVisible && vmAapToken ? '<button type="button" class="ghost" onclick="copySetupAapToken()">Copy token</button>' : ''}</div>
+    ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`;
+}
+
+async function loadVmAapToken() {
+  if (vmAapTokenLoading || vmAapToken) return;
+  vmAapTokenLoading = true;
+  updateSetupAapPanel();
+  try {
+    const res = await fetch('/api/ui/vm/aap-token?name=default', { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not load the AAP token.');
+    if (typeof data.token !== 'string' || !data.token) throw new Error('The server returned an invalid AAP token.');
+    vmAapToken = data.token;
+    vmAapTokenVisible = true;
+    vmAuthMessage = '';
+    vmAuthMessageError = false;
+  } catch (e) {
+    vmAuthMessage = String(e);
+    vmAuthMessageError = true;
+  } finally {
+    vmAapTokenLoading = false;
+    updateVmOnboarding();
+  }
+}
+
+function copySetupAapUrl() {
+  copyVmText(`${location.origin}/api/aap`, 'AAP URL');
+}
+
+function copySetupAapToken() {
+  if (vmAapTokenVisible && vmAapToken) copyVmText(vmAapToken, 'AAP token');
+}
 
 function closeVmTerminal() {
   if (vmTermWs) {
@@ -9023,7 +9234,7 @@ function closeVmTerminal() {
     host.hidden = true;
     host.replaceChildren();
   }
-  if (activeTab === 'vm') updateVmView();
+  updateActiveVmUi();
 }
 
 function openVmTerminal(mode = 'shell') {
@@ -9055,7 +9266,7 @@ function openVmTerminal(mode = 'shell') {
   const qs = new URLSearchParams({ name: 'default', mode, cols: String(cols), rows: String(rows) });
   const ws = new WebSocket(`${proto}//${location.host}/api/ui/vm/terminal?${qs}`);
   vmTermWs = ws;
-  if (activeTab === 'vm') updateVmView();
+  updateActiveVmUi();
 
   ws.onopen = () => {
     term.focus();
@@ -9090,7 +9301,8 @@ async function fetchVmLoginStatus() {
       }
     }
   } catch (e) { /* ignore */ }
-  if (activeTab === 'vm') updateVmLoginBox();
+  if (activeTab === 'vm' || activeTab === 'setup') updateVmLoginBox();
+  if (activeTab === 'setup') updateVmOnboarding();
 }
 
 async function startVmLogin(provider) {
@@ -9105,14 +9317,17 @@ async function startVmLogin(provider) {
       vmAuthMessage = data.error || 'Could not start login.';
       vmAuthMessageError = true;
       updateVmAuthCard();
+      updateVmOnboarding();
       return;
     }
     vmLogin = data;
     updateVmLoginBox();
+    updateVmOnboarding();
   } catch (e) {
     vmAuthMessage = String(e);
     vmAuthMessageError = true;
     updateVmAuthCard();
+    updateVmOnboarding();
   }
 }
 
@@ -9130,6 +9345,7 @@ async function submitVmLogin(overrideValue = null) {
       vmLogin = data;
       if (overrideValue === null && input) input.value = '';
       updateVmLoginBox();
+      updateVmOnboarding();
       setTimeout(fetchVmAuth, 1500);
     }
   } catch (e) { /* ignore */ }
@@ -9145,6 +9361,7 @@ async function cancelVmLogin() {
     if (res.ok) {
       vmLogin = await res.json();
       updateVmLoginBox();
+      updateVmOnboarding();
     }
   } catch (e) { /* ignore */ }
 }
@@ -9155,6 +9372,7 @@ function copyVmText(text, label) {
     vmAuthMessage = label + ' copied.';
     vmAuthMessageError = false;
     updateVmAuthCard();
+    updateVmOnboarding();
   });
 }
 
@@ -9219,6 +9437,7 @@ async function fetchVmAuth() {
     }
   } catch (e) { /* ignore */ }
   if (activeTab === 'vm') updateVmAuthCard();
+  updateVmOnboarding();
   prefillVmNewRepoOwner();
 }
 
@@ -9593,7 +9812,9 @@ async function fetchVmStatus() {
   } catch (e) {
     vmStatus = { error: String(e) };
   }
+  maybeStartVmOnboarding();
   if (activeTab === 'vm') updateVmView();
+  else if (activeTab === 'setup') updateVmOnboarding();
 }
 
 async function saveVmConfig() {
@@ -9602,7 +9823,7 @@ async function saveVmConfig() {
   vmBusy = true;
   vmMessage = '';
   vmMessageError = false;
-  updateVmView();
+  updateActiveVmUi();
   try {
     const res = await fetch('/api/ui/vm/config', {
       method: 'PUT',
@@ -9675,7 +9896,7 @@ async function runVmAction(action) {
   vmPane = 'log';
   vmMessage = '';
   vmMessageError = false;
-  updateVmView();
+  updateActiveVmUi();
   try {
     const res = await fetch('/api/ui/vm/' + action, {
       method: 'POST',
@@ -9701,11 +9922,11 @@ async function runVmAction(action) {
       } else {
         setTimeout(() => {
           vmPowerPending = null;
-          if (activeTab === 'vm') updateVmView();
+          updateActiveVmUi();
         }, Math.max(0, VM_POWER_PENDING_MS - (Date.now() - clickedAt)));
       }
     }
-    if (activeTab === 'vm') updateVmView();
+    updateActiveVmUi();
   }
 }
 
@@ -9893,6 +10114,38 @@ function updateVmView() {
   }
 }
 
+function renderSetupView(app) {
+  let root = document.getElementById('setup-page');
+  if (!root || root.parentElement !== app) {
+    app.innerHTML = `
+      <section id="setup-page" class="setup-page">
+        <div class="setup-intro">
+          <div class="meta">YOLODESK · FIRST USE</div>
+          <h2>Welcome to Yolodesk</h2>
+          <p>Prepare your isolated coding environment and connect it to GitHub.</p>
+        </div>
+        <div id="setup-onboarding" class="card setup-onboarding-card"></div>
+        <div id="setup-aap-token" class="card setup-onboarding-card" hidden></div>
+        <div id="vm-login-box" class="card vm-login-box" hidden>
+          <div id="vm-login-head" class="vm-head"></div>
+          <div id="vm-login-actions" class="vm-actions" style="margin-top:0; align-items:center"></div>
+          <div id="vm-login-input-row" class="vm-row">
+            <input id="vm-login-input" type="text" placeholder="Paste authorization code from browser" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();submitVmLogin();}">
+            <button type="button" class="approve" onclick="submitVmLogin()">Submit</button>
+            <button type="button" class="ghost" onclick="submitVmLogin('')">Send Enter</button>
+          </div>
+          <div class="meta" style="margin-top:10px; margin-bottom:4px">Login log:</div>
+          <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
+        </div>
+      </section>`;
+    fetchVmStatus();
+    fetchVmAuth();
+    fetchVmLoginStatus();
+  }
+  updateVmOnboarding();
+  updateVmLoginBox();
+}
+
 function renderVmView(app) {
   let root = document.getElementById('vm-view');
   if (!root || root.parentElement !== app) {
@@ -9997,6 +10250,7 @@ function renderVmView(app) {
 
 function render() {
   document.body.classList.toggle('session-terminal-open', activeTab === 'sessions' && Boolean(selectedSession));
+  document.body.classList.toggle('setup-onboarding', activeTab === 'setup');
   const pendingCount = state.pending.reduce((acc, req) => {
     const subs = (req.subcommands || []).filter(sc => sc.status === 'pending');
     return acc + (subs.length ? subs.length : 1);
@@ -10019,6 +10273,8 @@ function render() {
     renderProjectsView(app);
   } else if (activeTab === 'vm') {
     renderVmView(app);
+  } else if (activeTab === 'setup') {
+    renderSetupView(app);
   } else {
     const hasFilter = Boolean(
       historyRuleFilter
@@ -10104,6 +10360,7 @@ function render() {
 }
 
 setTab(tabFromPath(), false);
+if (activeTab !== 'vm' && activeTab !== 'setup') fetchVmStatus();
 fetchState();
 // Header dot: green while GET /api/status answers OK, red otherwise.
 let statusChecking = false;
@@ -10139,7 +10396,12 @@ let usageTick = 0;
 setInterval(() => { if (activeTab === 'usage' || ++usageTick % 5 === 0) fetchUsage(); }, 3000);
 fetchUsage();
 setInterval(() => { if (activeTab === 'sessions') fetchSessions(); }, 10000);
-setInterval(() => { if (activeTab === 'vm') { fetchVmStatus(); if (vmLogin?.active) fetchVmLoginStatus(); } }, 2000);
+setInterval(() => {
+  if (activeTab === 'vm' || activeTab === 'setup') {
+    fetchVmStatus();
+    if (vmLogin?.active) fetchVmLoginStatus();
+  }
+}, 2000);
 
 new ResizeObserver(([entry]) => {
   document.body.style.setProperty('--header-height', entry.target.offsetHeight + 'px');
@@ -11070,7 +11332,7 @@ def make_handler(
                 self._get_session_directories(qs.get("path", [""])[0], qs.get("hostname", [None])[0])
                 return
 
-            if (path in ("/", "/rules", "/history", "/ai-usage", "/sessions", "/projects", "/vm")
+            if (path in ("/", "/rules", "/history", "/ai-usage", "/sessions", "/projects", "/vm", "/setup")
                     or re.fullmatch(rf"/sessions/(?:{'|'.join(SESSION_RUNTIMES)})/{SESSION_ID_PATTERN}", path)):
                 body = render_ui_html().encode("utf-8")
                 self.send_response(HTTPStatus.OK)
@@ -11140,6 +11402,18 @@ def make_handler(
                 vm_name = qs.get("name", ["default"])[0]
                 try:
                     self._send_json(HTTPStatus.OK, vm_manager.get(vm_name).auth_status())
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if path == "/api/ui/vm/aap-token":
+                if vm_manager is None:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "VM manager unavailable."})
+                    return
+                vm_name = qs.get("name", ["default"])[0]
+                try:
+                    token = vm_manager.get(vm_name).internal_token
+                    self._send_json(HTTPStatus.OK, {"token": token})
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
