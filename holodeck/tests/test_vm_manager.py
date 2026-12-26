@@ -345,6 +345,15 @@ class LoginSessionTests(unittest.TestCase):
         self.assertEqual(env["NO_BROWSER"], "1")
         session._cleanup_process()
 
+    def test_host_github_login_skips_git_credential_helper_prompt(self):
+        session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)
+        session.send_raw = self.sent.append
+
+        session._handle_line("> Set up gh as your Git credential helper (recommended)")
+        session._handle_line("Continue without it (you manage Git credentials yourself)")
+
+        self.assertEqual(self.sent, ["\x1b[B\r"])
+
     def test_rejected_callback_is_shown_as_error_and_not_pasted(self):
         res = self.submit_with(0, STATE_MISMATCH)
         self.assertFalse(res["ok"])

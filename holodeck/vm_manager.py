@@ -513,6 +513,7 @@ class LoginSession:
         self._finish_lock = threading.Lock()
         self._finished = False
         self._gh_git_answered = False
+        self._gh_git_helper_answered = False
         self._gh_enter_sent = False
         self._agy_enter_sent = False
         self._started_at = time.monotonic()
@@ -610,6 +611,9 @@ class LoginSession:
             if "authenticate git with your github credentials" in low and not self._gh_git_answered:
                 self._gh_git_answered = True
                 self.send_raw("\r")
+            elif "set up gh as your git credential helper" in low and not self._gh_git_helper_answered:
+                self._gh_git_helper_answered = True
+                self.send_raw("\x1b[B\r")
             elif "press enter" in low and not self._gh_enter_sent:
                 self._gh_enter_sent = True
                 self.send_raw("\r")
