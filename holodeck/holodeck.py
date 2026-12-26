@@ -4262,12 +4262,18 @@ UI_HTML = """<!doctype html>
   body.setup-onboarding #hu-pop,
   body.setup-onboarding #queue-panel { display: none !important; }
   body.setup-onboarding .head-main { width: min(760px, 100%); }
-  body.setup-onboarding #app { max-width: 760px; margin: clamp(24px, 8vh, 80px) auto; padding: 0 20px; }
+  body.setup-onboarding #app { max-width: 760px; margin: clamp(24px, 6vh, 56px) auto; padding: 0 16px; }
   .setup-page { display: grid; gap: 16px; }
-  .setup-intro { padding: 8px 2px; }
-  .setup-intro h2 { margin: 0 0 8px; font-size: 26px; }
+  .setup-intro h2 { margin: 4px 0 6px; font-size: 24px; line-height: 1.25; }
   .setup-intro p { margin: 0; color: var(--muted); }
+  .setup-page > .card { margin: 0; padding: 16px; }
   .setup-onboarding-card { border-color: var(--accent, #1f6feb); }
+  .setup-onboarding-card h2 { margin: 0 0 6px; font-size: 18px; line-height: 1.3; }
+  .setup-onboarding-card > p.meta { margin: 0 0 12px; font-size: 13px; }
+  .setup-onboarding-card > :last-child { margin-bottom: 0; }
+  @media (max-width: 640px) {
+    body.setup-onboarding #app { margin-top: 16px; }
+  }
   .setup-options { display: grid; gap: 14px; margin: 14px 0; padding: 14px; border: 1px solid var(--border); border-radius: 6px; }
   .setup-ram-label { display: flex; justify-content: space-between; gap: 12px; }
   .setup-ram-slider { width: 100%; accent-color: var(--blue-h); }
@@ -4287,8 +4293,8 @@ UI_HTML = """<!doctype html>
   .setup-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
   .setup-token-row code, .setup-token { overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: var(--text); }
   .setup-token { display: block; margin: 8px 0; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .setup-log-panel { margin-top: 12px; }
-  .setup-logs { max-height: 220px; overflow: auto; margin: 10px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: #c9d1d9; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+  .setup-log-panel { margin-top: 16px; font-size: 13px; }
+  .setup-logs { max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: #c9d1d9; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
   @media (max-width: 600px) {
     .setup-step { grid-template-columns: 28px 1fr; }
     .setup-step > :last-child { grid-column: 2; justify-self: start; }
