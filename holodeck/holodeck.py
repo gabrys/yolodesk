@@ -4254,6 +4254,9 @@ UI_HTML = """<!doctype html>
     font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text);
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  #vm-repos-list { margin: 0 0 8px; }
+  #vm-repos-list:empty { display: none; }
+  #vm-repos-list .pill { padding: 2px 7px; border: 0; border-radius: 4px; }
   .project-card-dirs-empty { margin-top: 12px; font-size: 12px; color: var(--muted); }
   body.setup-onboarding header { justify-content: center; }
   body.setup-onboarding header .tabs,
@@ -10013,7 +10016,7 @@ function updateVmReposCard() {
   const items = (vmRepos?.repos || []).slice()
     .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
   listEl.innerHTML = items.map(item => `
-    <span class="project-dir-chip" title="~/git/${esc(item.dir)} (${item.cloned ? 'cloned' : 'cloning…'})">
+    <span class="pill project-dir-chip" title="~/git/${esc(item.dir)} (${item.cloned ? 'cloned' : 'cloning…'})">
       <span>${esc(item.repo)}</span>
       <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove repository" aria-label="Remove ${esc(item.repo)}">×</button>
     </span>`).join('');
@@ -10358,7 +10361,7 @@ function renderVmReposCardBody() {
   return `
           <div class="vm-head"><strong>Repositories (~/git/)</strong></div>
           <div class="project-field">
-            <div id="vm-repos-list" class="project-dir-list"></div>
+            <div id="vm-repos-list" class="project-card-dirs"></div>
             <div class="project-dir-add-row">
               <div class="session-directory-custom">
                 <input id="vm-repo-input" type="text"
