@@ -4462,6 +4462,7 @@ function tabFromPath() {
 // Switches tabs and keeps the URL in sync; `push` is false when the URL
 // already says where we are (page load, back/forward).
 function setTab(tab, push = true) {
+  if (activeTab === 'sessions' && tab !== 'sessions') rememberOpenSession();
   clearSessionSelection();
   stopSessionsGrid();
   if (tab !== 'projects') clearProjectDirectorySuggestions();
@@ -4481,7 +4482,11 @@ function setTab(tab, push = true) {
 document.querySelectorAll('.tab').forEach(btn => {
   btn.onclick = () => {
     historyRuleFilter = null;
+    // Coming back from another tab reopens the session left open; a click while
+    // already on Sessions still leads to the list.
+    const returning = btn.dataset.tab === 'sessions' && activeTab !== 'sessions';
     setTab(btn.dataset.tab);
+    if (returning) reopenRememberedSession();
   };
 });
 
@@ -6562,10 +6567,65 @@ function stopSessionPreview(selection) {
   selection.terminal = undefined;
 }
 
+// Unsent terminal input per session, kept until the page reloads.
+const sessionDrafts = new Map();
+
+// A session just started has no ID yet, so its draft may be filed under its pane.
+function sessionDraftKeys({ runtime, sessionId, hostname, pane }) {
+  return [sessionId && `${runtime}/${sessionId}`, pane && `${runtime}/${hostname || ''}/${pane}`].filter(Boolean);
+}
+
+function saveSessionDraft(selection) {
+  // The field belongs to the selection only once its view has been rendered.
+  if (!selection || document.getElementById('session-terminal')?.sessionSelection !== selection) return;
+  const text = document.getElementById('session-input')?.value;
+  const [key] = sessionDraftKeys(selection);
+  // Text already on its way must not come back as a draft and get sent twice.
+  if (text && key && !selection.submittingText) sessionDrafts.set(key, text);
+}
+
+function takeSessionDraft(selection) {
+  let draft = '';
+  for (const key of sessionDraftKeys(selection)) {
+    draft ||= sessionDrafts.get(key) || '';
+    sessionDrafts.delete(key);
+  }
+  return draft;
+}
+
 function clearSessionSelection() {
+  saveSessionDraft(selectedSession);
   stopSessionPreview(selectedSession);
   selectedSession = undefined;
   syncQueueCollapsed();
+}
+
+// The session open when the Sessions tab was last left, or null if the list was showing.
+let rememberedSession = null;
+
+function rememberOpenSession() {
+  if (!selectedSession) {
+    rememberedSession = null;
+    return;
+  }
+  const { runtime, pane, hostname, sessionId, returnToGrid, openedAt } = selectedSession;
+  rememberedSession = { runtime, pane, hostname, sessionId, returnToGrid, openedAt };
+}
+
+// Reopens the remembered session if it is still active or reopening; otherwise the list stays.
+function reopenRememberedSession() {
+  const left = rememberedSession;
+  rememberedSession = null;
+  if (!left) return;
+  const session = sessionReport?.sessions?.find(s => s.runtime === left.runtime && s.tmux_pane && !closingSessionFor(s)
+      && (left.sessionId ? s.session_id === left.sessionId
+        : s.tmux_pane === left.pane && (!left.hostname || s.hostname === left.hostname)))
+    || (left.sessionId && pendingSessions.find(p =>
+      p.action === 'resume' && p.runtime === left.runtime && p.session_id === left.sessionId));
+  if (!session) return;
+  openSessionPane(session, true, { returnToGrid: left.returnToGrid });
+  // Same pane as before: keep its age, so a session that ended meanwhile shows as closed at once.
+  if (left.pane && selectedSession.pane === left.pane) selectedSession.openedAt = left.openedAt;
 }
 
 // Cards carry only some fields; the reported session adds the hostname, so a pane opened
@@ -7291,10 +7351,12 @@ async function reopenClosedSession(text) {
   if (status) status.textContent = '';
   render();
   const prompt = text.trim() ? text : '';
+  selection.submittingText = Boolean(prompt);
   await launchSession(
     { action: 'resume', runtime: selection.runtime, session_id: selection.sessionId, ...(prompt ? { prompt } : {}) },
     { selection },
   );
+  selection.submittingText = false;
 }
 
 // The reopened session attaches to this view in place, keeping its last screen until the new one paints.
@@ -7357,6 +7419,7 @@ async function sendSessionInput(action) {
     return;
   }
   selection.sending = true;
+  selection.submittingText = Boolean(action.text);
   selection.inputRevision = (selection.inputRevision || 0) + 1;
   field.readOnly = true;
   try {
@@ -7388,6 +7451,7 @@ async function sendSessionInput(action) {
     if (selectedSession === selection) status.textContent = error.message;
   } finally {
     selection.sending = false;
+    selection.submittingText = false;
     field.readOnly = false;
     if (selectedSession === selection && selection.pendingKeys.length) {
       sendSessionInput({ key: selection.pendingKeys.shift() });
@@ -8124,6 +8188,12 @@ function renderSessionsView(app) {
             <button type="button" class="ghost" onclick="toggleSessionCopyMode()" title="Leave copy mode">Done</button>
           </div>
         </form>`;
+    const draft = takeSessionDraft(selectedSession);
+    if (draft) {
+      const field = document.getElementById('session-input');
+      field.value = draft;
+      resizeSessionInput(field);
+    }
     document.getElementById('session-terminal-close').focus({ preventScroll: true });
   }
 }

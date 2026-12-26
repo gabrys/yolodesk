@@ -968,6 +968,12 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("SESSION_GRID_PREF_KEY", page_html)
                 self.assertIn("selectGridSession(", page_html)
                 self.assertIn("returnToGrid", page_html)
+                # Returning to Sessions from another tab reopens the session left open there.
+                self.assertIn("if (activeTab === 'sessions' && tab !== 'sessions') rememberOpenSession();", page_html)
+                self.assertIn("if (returning) reopenRememberedSession();", page_html)
+                # Unsent terminal input survives leaving the session's view.
+                self.assertIn("  saveSessionDraft(selectedSession);\n  stopSessionPreview(selectedSession);", page_html)
+                self.assertIn("const draft = takeSessionDraft(selectedSession);", page_html)
                 # Starting/reopening sessions show as greyed terminal tiles in the grid, not as cards.
                 self.assertIn("const activeSection = gridOpen ? '' :", page_html)
                 self.assertIn("session-grid-tile--pending", page_html)
