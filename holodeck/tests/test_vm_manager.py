@@ -104,6 +104,24 @@ class FirstUseSetupTests(unittest.TestCase):
             self.assertEqual(self.vm.get_config_toml(), original)
             self.assertFalse(self.vm.setup_options_path.exists())
 
+    def test_build_can_start_vm_when_image_is_ready(self):
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with (
+            patch.object(vm_manager.Path, "exists", return_value=True),
+            patch.object(vm_manager, "build_base_image"),
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+            patch.object(self.vm, "start") as start_vm,
+        ):
+            self.vm.build_base(start_after_build=True)
+
+        start_vm.assert_called_once_with(after_build=True)
+
 
 class HostGitHubAuthTests(unittest.TestCase):
     def setUp(self):

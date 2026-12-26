@@ -1810,6 +1810,7 @@ class ManagedVM:
         *,
         ram_gb: int | None = None,
         install_agents: list[str] | None = None,
+        start_after_build: bool = False,
     ) -> None:
         if (ram_gb is None) != (install_agents is None):
             raise ValueError("ram_gb and install_agents must be provided together")
@@ -1834,8 +1835,12 @@ class ManagedVM:
                     log=self.log,
                     stop_event=self._stop_event,
                 )
-                with self._lock:
-                    self._state = "stopped"
+                if start_after_build:
+                    self.log("VM image build complete; starting the VM.")
+                    self.start(after_build=True)
+                else:
+                    with self._lock:
+                        self._state = "stopped"
             except Exception as exc:
                 self.log(f"ERROR: {exc}")
                 with self._lock:
@@ -1845,9 +1850,9 @@ class ManagedVM:
         self._worker = threading.Thread(target=_run, name=f"vm-build-{self.name}", daemon=True)
         self._worker.start()
 
-    def start(self) -> None:
+    def start(self, *, after_build: bool = False) -> None:
         with self._lock:
-            if self._state not in ("stopped", "error"):
+            if self._state not in ("stopped", "error") and not (after_build and self._state == "building"):
                 raise ValueError(f"Cannot start VM while state is {self._state}")
             if not Path("/dev/kvm").exists():
                 raise ValueError("/dev/kvm is not available in this container")

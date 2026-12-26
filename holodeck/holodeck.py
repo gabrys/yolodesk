@@ -4286,6 +4286,7 @@ UI_HTML = """<!doctype html>
   .setup-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
   .setup-token-row code, .setup-token { overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: var(--text); }
   .setup-token { display: block; margin: 8px 0; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .setup-log-panel { margin-top: 12px; }
   .setup-logs { max-height: 220px; overflow: auto; margin: 10px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: #0d1117; color: #c9d1d9; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
   @media (max-width: 600px) {
     .setup-step { grid-template-columns: 28px 1fr; }
@@ -9145,42 +9146,117 @@ function updateVmOnboarding() {
   updateSetupAapPanel();
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
+  const renderCard = content => {
+    card.innerHTML = content;
+    const logOutput = card.querySelector('.setup-logs');
+    if (logOutput) logOutput.scrollTop = logOutput.scrollHeight;
+  };
   if (vmOnboardingState !== 'active') {
     const title = vmOnboardingState === 'complete' ? 'Setup complete' : 'Setup not started';
     const detail = vmOnboardingState === 'complete'
       ? 'Your Yolodesk VM and GitHub authorization are ready.'
       : 'Start the guided setup to build the VM and authorize GitHub.';
-    card.innerHTML = `
+    renderCard(`
       <h2>${title}</h2>
       <p class="meta">${detail}</p>
       <div class="setup-actions">
         ${vmOnboardingState === 'complete' ? '' : '<button type="button" class="approve" onclick="resumeVmOnboarding()">Start setup</button>'}
         <button type="button" class="ghost" onclick="returnToSessions()">Go to Sessions</button>
-      </div>`;
+      </div>`);
     return;
   }
   const s = vmStatus;
-  const baseReady = Boolean(s?.base_exists);
+  if (!s?.state) {
+    renderCard('<h2>Preparing setup…</h2><p class="meta">Checking the Yolodesk VM.</p>');
+    return;
+  }
+  const baseReady = Boolean(s.base_exists);
   const vmReady = s?.state === 'ready';
   const ghReady = Boolean(s?.github_auth_saved || vmAuth?.gh?.authenticated);
   const busyState = ['building', 'booting', 'provisioning', 'stopping'].includes(s?.state);
-  const canBuild = !baseReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
-  const canStart = baseReady && ghReady && !vmReady && !busyState && Boolean(s?.kvm_available) && !vmBusy;
+  const ghLoginPending = vmLogin?.provider === 'gh'
+    && ['starting', 'waiting_user', 'success'].includes(vmLogin.state);
+  const header = `
+    <div class="vm-head">
+      <strong>First-use setup</strong>
+      <button type="button" class="ghost" onclick="finishVmOnboarding('dismissed')">Skip for now</button>
+    </div>`;
+  const logText = Array.isArray(s.logs) && s.logs.length
+    ? esc(s.logs.join(String.fromCharCode(10)))
+    : '';
+  const logs = logText
+    ? `<section class="setup-log-panel"><strong>VM setup log</strong><pre class="setup-logs">${logText}</pre></section>`
+    : '';
+  const progressLogs = logs || '<section class="setup-log-panel"><strong>VM setup log</strong><pre class="setup-logs">Waiting for log output…</pre></section>';
+  const error = s.error
+    ? `<p class="vm-msg err">${esc(s.error)}</p>`
+    : vmAuthMessage
+    ? `<p class="vm-msg${vmAuthMessageError ? ' err' : ''}">${esc(vmAuthMessage)}</p>`
+    : '';
+  const kvmError = s.kvm_available === false
+    ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>'
+    : '';
+
+  if (!ghReady) {
+    const canStartHostLogin = ['stopped', 'error', 'building'].includes(s.state);
+    const authControl = ghLoginPending
+      ? `<p class="meta">${vmLogin.state === 'success' ? 'Finishing GitHub authorization…' : 'Complete sign-in in the GitHub page.'}</p>`
+      : canStartHostLogin || vmReady
+      ? `<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">${vmReady ? 'Authorize GitHub in VM' : 'Connect GitHub'}</button>`
+      : '<p class="meta">Wait for the current VM operation to finish.</p>';
+    renderCard(`
+      ${header}
+      <h2>Connect GitHub</h2>
+      <p class="meta">Authorize GitHub first. Yolodesk will securely pass the credentials to your VM when it starts.</p>
+      ${authControl}
+      ${error}
+      ${logs}`);
+    return;
+  }
+
+  if (vmReady) {
+    renderCard(`
+      ${header}
+      <h2>Your VM is ready</h2>
+      <p class="meta">GitHub is connected and the VM is running.</p>
+      ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}
+      <div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>
+      ${logs}`);
+    return;
+  }
+
+  if (busyState) {
+    const progress = s.state === 'building'
+      ? 'Building the VM image… It will start automatically when the build finishes.'
+      : s.state === 'provisioning'
+      ? 'Installing the selected tools and preparing the VM…'
+      : 'Starting the VM…';
+    renderCard(`
+      ${header}
+      <h2>Preparing your VM</h2>
+      <p class="meta">${progress}</p>
+      ${error}
+      ${progressLogs}`);
+    return;
+  }
+
+  if (baseReady) {
+    renderCard(`
+      ${header}
+      <h2>Start your VM</h2>
+      <p class="meta">GitHub is connected and the VM image is ready.</p>
+      ${kvmError}
+      ${error}
+      <button type="button" class="approve" onclick="runVmAction('start')" ${s.kvm_available && !vmBusy ? '' : 'disabled'}>Start VM</button>
+      ${logs}`);
+    return;
+  }
+
+  const canBuild = !busyState && Boolean(s.kvm_available) && !vmBusy;
   const ramMaxGb = vmSetupRamMax();
   vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
   const ramOverHalfHost = vmSetupRamOverHalfHost();
-  const ghLoginPending = vmLogin?.provider === 'gh'
-    && ['starting', 'waiting_user', 'success'].includes(vmLogin.state);
-  const step = (number, title, detail, done, control) => `
-    <div class="setup-step${done ? ' is-done' : ''}">
-      <span class="setup-step-number" aria-hidden="true">${done ? '✓' : number}</span>
-      <div><strong>${title}</strong><span class="meta">${detail}</span></div>
-      <div>${control}</div>
-    </div>`;
-  const buildControl = baseReady
-    ? '<span class="vm-state-ready pill">Ready</span>'
-    : `<button type="button" class="approve" onclick="runVmAction('build')" ${canBuild ? '' : 'disabled'}>${s?.state === 'building' ? 'Building…' : 'Build VM'}</button>`;
-  const setupOptions = baseReady ? '' : `
+  const setupOptions = `
     <div class="setup-options">
       <label class="setup-ram-label" for="setup-ram">
         <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
@@ -9197,42 +9273,16 @@ function updateVmOnboarding() {
           </label>`).join('')}
       </fieldset>
     </div>`;
-  const startControl = vmReady
-    ? '<span class="vm-state-ready pill">Ready</span>'
-    : !baseReady
-    ? '<span class="meta">Build the VM first</span>'
-    : !ghReady
-    ? '<span class="meta">Authorize GitHub before starting the VM</span>'
-    : `<button type="button" class="approve" onclick="runVmAction('start')" ${canStart ? '' : 'disabled'}>${busyState ? 'Starting…' : 'Start VM'}</button>`;
-  const authControl = ghReady
-    ? `<span class="vm-state-ready pill">${vmAuth?.gh?.login ? `Signed in as ${esc(vmAuth.gh.login)}` : 'GitHub authorized'}</span>`
-    : busyState
-    ? '<span class="meta">Wait for the VM operation to finish</span>'
-    : ghLoginPending
-    ? `<span class="meta">${vmLogin.state === 'success' ? 'Checking GitHub sign-in…' : 'Complete sign-in in the GitHub page'}</span>`
-    : `<button type="button" class="approve" onclick="startVmOnboardingGithubLogin()">${vmReady ? 'Authorize GitHub in VM' : 'Authorize GitHub before VM starts'}</button>`;
-  const allDone = baseReady && vmReady && ghReady;
-  const logs = Array.isArray(s?.logs) && s.logs.length
-    ? `<details><summary>VM setup log</summary><pre class="setup-logs">${esc(s.logs.join(String.fromCharCode(10)))}</pre></details>`
-    : '';
-  card.innerHTML = `
-    <div class="vm-head">
-      <strong>First-use setup</strong>
-      <button type="button" class="ghost" onclick="finishVmOnboarding('dismissed')">Skip for now</button>
-    </div>
-    <p class="meta">Create your isolated VM and authorize GitHub for Git and Copilot.</p>
-    ${s?.kvm_available === false ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>' : ''}
+  renderCard(`
+    ${header}
+    <h2>Configure your VM</h2>
+    <p class="meta">Choose the resources and coding tools. After you continue, Yolodesk builds and starts the VM.</p>
+    ${kvmError}
     ${setupOptions}
-    <div class="setup-steps">
-      ${step(1, 'Authorize GitHub', 'Sign in with GitHub Device Login before the VM starts.', ghReady, authControl)}
-      ${step(2, 'Build the VM', 'Download and prepare the VM image. This may take a few minutes.', baseReady, buildControl)}
-      ${step(3, 'Start the VM', 'Boot the isolated environment with your GitHub credentials.', vmReady, startControl)}
-    </div>
-    <p class="meta">VM state: <strong>${esc(s?.state || 'Loading…')}</strong>${s?.error ? ` · <span class="vm-msg err">${esc(s.error)}</span>` : ''}</p>
-    ${vmAuthMessage ? `<p class="vm-msg${vmAuthMessageError ? ' err' : ''}">${esc(vmAuthMessage)}</p>` : ''}
+    <button type="button" class="approve" onclick="runVmAction('build')" ${canBuild ? '' : 'disabled'}>Build &amp; start VM</button>
+    ${error}
     ${logs}
-    ${allDone ? '<div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>' : ''}
-  `;
+  `);
 }
 
 function updateSetupAapPanel() {
@@ -9975,6 +10025,7 @@ async function runVmAction(action) {
     if (action === 'build' && activeTab === 'setup' && vmOnboardingState === 'active') {
       payload.ram_gb = vmSetupRamGb;
       payload.install_agents = [...vmSetupAgents];
+      payload.start_after_build = true;
     }
     if (action === 'start' && activeTab === 'setup' && vmOnboardingState === 'active') {
       payload.onboarding = true;
@@ -11724,7 +11775,16 @@ def make_handler(
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     action = path.rsplit("/", 1)[-1]
                     if action == "build":
-                        if "ram_gb" in payload or "install_agents" in payload:
+                        start_after_build = payload.get("start_after_build") is True
+                        if start_after_build and not vm.has_saved_github_auth():
+                            raise ValueError("Authorize GitHub before building and starting the VM.")
+                        if start_after_build:
+                            vm.build_base(
+                                ram_gb=payload.get("ram_gb"),
+                                install_agents=payload.get("install_agents"),
+                                start_after_build=True,
+                            )
+                        elif "ram_gb" in payload or "install_agents" in payload:
                             vm.build_base(
                                 ram_gb=payload.get("ram_gb"),
                                 install_agents=payload.get("install_agents"),
