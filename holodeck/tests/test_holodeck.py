@@ -913,6 +913,9 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn('id="setup-onboarding"', page_html)
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
+                self.assertIn("vmStatus.onboarding_state", page_html)
+                self.assertIn("fetch('/api/ui/vm/onboarding'", page_html)
+                self.assertNotIn("yolodesk-first-use", page_html)
                 self.assertIn("Build &amp; start VM", page_html)
                 self.assertIn("if (!ghReady)", page_html)
                 self.assertIn("Authorize GitHub first.", page_html)
@@ -1082,6 +1085,27 @@ class HolodeckTest(unittest.TestCase):
                 {"error": "Authorize GitHub before building and starting the VM."},
             )
             vm.build_base.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+    def test_onboarding_state_is_saved_on_server(self) -> None:
+        vm_manager = mock.Mock()
+        vm_manager.get.return_value.status.return_value = {"state": "ready", "onboarding_state": "complete"}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), holodeck.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/onboarding",
+                data=json.dumps({"name": "default", "state": "complete"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                self.assertEqual(json.load(response)["onboarding_state"], "complete")
+            vm_manager.get.return_value.set_onboarding_state.assert_called_once_with("complete")
         finally:
             server.shutdown()
             server.server_close()

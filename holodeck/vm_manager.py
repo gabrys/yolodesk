@@ -1038,6 +1038,14 @@ class ManagedVM:
         self.log(f"Auto-start {'enabled' if val else 'disabled'}.")
         return val
 
+    def set_onboarding_state(self, state: str) -> None:
+        if not isinstance(state, str) or state not in {"active", "dismissed", "complete"}:
+            raise ValueError("Invalid onboarding state")
+        with self._lock:
+            if state == "complete" and (self._state != "ready" or not self.base_image_path().is_file()):
+                raise ValueError("The VM must be ready before completing setup")
+            self._write_state({"onboarding_state": state})
+
     def _host_disk_usage(self) -> dict[str, Any] | None:
         """Usage of the host filesystem holding the qcow2 images."""
         try:
@@ -1085,6 +1093,12 @@ class ManagedVM:
 
     def status(self) -> dict[str, Any]:
         base = self.base_image_path()
+        state = self._read_state()
+        onboarding_state = state.get("onboarding_state")
+        if not isinstance(onboarding_state, str) or onboarding_state not in {"active", "dismissed", "complete"}:
+            onboarding_state = ""
+        if onboarding_state == "complete" and not base.is_file():
+            onboarding_state = "active"
         try:
             cfg = parse_vm_config(self.get_config_toml())
             resources = cfg["resources"]
@@ -1096,7 +1110,8 @@ class ManagedVM:
                 "hostname": self.hostname,
                 "state": self._state,
                 "error": self._error,
-                "autostart": self.get_autostart(),
+                "autostart": bool(state.get("autostart", False)),
+                "onboarding_state": onboarding_state,
                 "kvm_available": Path("/dev/kvm").exists(),
                 "base_exists": base.is_file(),
                 "github_auth_saved": self.has_saved_github_auth(),
@@ -1826,6 +1841,7 @@ class ManagedVM:
                 raise ValueError("/dev/kvm is not available in this container")
             if ram_gb is not None:
                 self._save_first_use_options(ram_gb, install_agents)
+            self._write_state({"onboarding_state": "active"})
             self._state = "building"
             self._error = None
             self._stop_event.clear()

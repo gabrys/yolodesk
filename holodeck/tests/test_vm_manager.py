@@ -104,6 +104,21 @@ class FirstUseSetupTests(unittest.TestCase):
             self.assertEqual(self.vm.get_config_toml(), original)
             self.assertFalse(self.vm.setup_options_path.exists())
 
+    def test_onboarding_completion_is_persisted_in_vm_state(self):
+        self.vm.images_dir.mkdir(parents=True, exist_ok=True)
+        self.vm.base_image_path().touch()
+        self.vm._state = "ready"
+
+        self.vm.set_onboarding_state("complete")
+
+        self.assertEqual(self.vm.status()["onboarding_state"], "complete")
+        self.vm.base_image_path().unlink()
+        self.assertEqual(self.vm.status()["onboarding_state"], "active")
+
+    def test_onboarding_completion_requires_ready_vm(self):
+        with self.assertRaisesRegex(ValueError, "VM must be ready"):
+            self.vm.set_onboarding_state("complete")
+
     def test_build_can_start_vm_when_image_is_ready(self):
         class ImmediateThread:
             def __init__(self, *, target, **_kwargs):
@@ -121,6 +136,7 @@ class FirstUseSetupTests(unittest.TestCase):
             self.vm.build_base(start_after_build=True)
 
         start_vm.assert_called_once_with(after_build=True)
+        self.assertEqual(self.vm.status()["onboarding_state"], "active")
 
 
 class HostGitHubAuthTests(unittest.TestCase):

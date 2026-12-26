@@ -9057,7 +9057,6 @@ let vmTermMode = null;
 let vmAapToken = null;
 let vmAapTokenVisible = false;
 let vmAapTokenLoading = false;
-const VM_ONBOARDING_PREF_KEY = 'yolodesk-first-use';
 const VM_SETUP_AGENTS = [
   { id: 'copilot', label: 'Copilot' },
   { id: 'codex', label: 'Codex' },
@@ -9066,7 +9065,7 @@ const VM_SETUP_AGENTS = [
 ];
 let vmSetupRamGb = 6;
 let vmSetupAgents = new Set(VM_SETUP_AGENTS.map(agent => agent.id));
-let vmOnboardingState = prefGet(VM_ONBOARDING_PREF_KEY) || '';
+let vmOnboardingState = '';
 
 function setVmSetupRam(value) {
   vmSetupRamGb = Number(value);
@@ -9098,19 +9097,39 @@ function setVmSetupAgent(agent, enabled) {
 
 function maybeStartVmOnboarding() {
   if (!vmStatus?.state) return;
-  if (!vmOnboardingState && !vmStatus.base_exists) {
-    vmOnboardingState = 'active';
-    prefSet(VM_ONBOARDING_PREF_KEY, vmOnboardingState);
-  }
+  vmOnboardingState = ['active', 'dismissed', 'complete'].includes(vmStatus.onboarding_state)
+    ? vmStatus.onboarding_state
+    : '';
+  if (!vmOnboardingState && !vmStatus.base_exists) vmOnboardingState = 'active';
   if (vmOnboardingState === 'active' && activeTab !== 'setup') {
     setTab('setup');
   }
 }
 
-function finishVmOnboarding(state) {
-  vmOnboardingState = state;
-  prefSet(VM_ONBOARDING_PREF_KEY, state);
-  setTab('sessions');
+async function finishVmOnboarding(state) {
+  if (state === 'active' && activeTab !== 'setup') setTab('setup');
+  try {
+    const res = await fetch('/api/ui/vm/onboarding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'default', state }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      vmAuthMessage = data.error || 'Could not save setup status.';
+      vmAuthMessageError = true;
+      updateVmOnboarding();
+      return;
+    }
+    vmStatus = data;
+    vmOnboardingState = data.onboarding_state || '';
+    if (state === 'active') updateVmOnboarding();
+    else setTab('sessions');
+  } catch (e) {
+    vmAuthMessage = `Could not save setup status: ${e}`;
+    vmAuthMessageError = true;
+    updateVmOnboarding();
+  }
 }
 
 function updateActiveVmUi() {
@@ -9126,10 +9145,7 @@ function completeVmOnboarding() {
 }
 
 function resumeVmOnboarding() {
-  vmOnboardingState = 'active';
-  prefSet(VM_ONBOARDING_PREF_KEY, vmOnboardingState);
-  if (activeTab !== 'setup') setTab('setup');
-  else updateVmOnboarding();
+  finishVmOnboarding('active');
 }
 
 function returnToSessions() {
@@ -11781,6 +11797,19 @@ def make_handler(
                     payload = self._read_json()
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     self._send_json(HTTPStatus.OK, vm.forward_localhost_callback(payload.get("url", "")))
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if path == "/api/ui/vm/onboarding":
+                if vm_manager is None:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "VM manager unavailable."})
+                    return
+                try:
+                    payload = self._read_json()
+                    vm = vm_manager.get(str(payload.get("name") or "default"))
+                    vm.set_onboarding_state(payload.get("state"))
+                    self._send_json(HTTPStatus.OK, vm.status())
                 except (ValueError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
