@@ -1,0 +1,14 @@
+[Unit]
+Description=Yolodesk AI usage agent
+After=network.target
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/yolodesk-agent/agent.env
+ExecStart=/usr/bin/python3 %h/.local/share/yolodesk-agent/yolodesk_agent.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

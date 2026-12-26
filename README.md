@@ -11,7 +11,7 @@ start the stack. Compose builds the server image from the local source; no GHCR
 login is needed:
 
 ```sh
-cd holodeck-apk
+cd yolodesk-apk
 ./build.sh
 cd ..
 docker compose -f deploy/compose.yaml up -d --build
@@ -35,21 +35,21 @@ repository that deploys Yolodesk.
 Run the server tests:
 
 ```sh
-cd holodeck
+cd yolodesk
 python3 -m unittest discover -s tests -v
 ```
 
 Build the Android app with Docker:
 
 ```sh
-cd holodeck-apk
+cd yolodesk-apk
 ./build.sh
 ```
 
 Build the server image locally after building the APK:
 
 ```sh
-docker build -t yolodesk:local -f holodeck/Dockerfile .
+docker build -t yolodesk:local -f yolodesk/Dockerfile .
 ```
 
 Pushes to `main` publish the `main`, `latest`, and commit-SHA image tags to

@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+def releaseKeystore = System.getenv('YOLODESK_SIGNING_KEYSTORE')
+def releaseVersionCode = (System.getenv('YOLODESK_VERSION_CODE') ?: '1').toInteger()
+def releaseVersionName = System.getenv('YOLODESK_VERSION_NAME') ?: '1.0'
+
+android {
+    namespace 'pl.lastlook.yolodesk'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.github.gabrys.yolodesk'
+        minSdk 24
+        targetSdk 34
+        versionCode releaseVersionCode
+        versionName releaseVersionName
+    }
+
+    if (releaseKeystore) {
+        signingConfigs {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('YOLODESK_SIGNING_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('YOLODESK_SIGNING_KEY_ALIAS')
+                keyPassword System.getenv('YOLODESK_SIGNING_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

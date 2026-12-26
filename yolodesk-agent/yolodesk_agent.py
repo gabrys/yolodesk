@@ -1,0 +1,1244 @@
+#!/usr/bin/env python3
+"""Report local AI usage and run review jobs for Yolodesk."""
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import selectors
+import shutil
+import signal
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import uuid
+
+import ai_usage
+import local_sessions
+import review_python
+
+
+INTERVAL = 15
+SHARE_SECONDS = 600
+PREVIEW_IDLE_SECONDS = 15
+PREVIEW_SIZE = ("100", "160")
+DIRECTORY_SUGGESTION_LIMIT = 40
+DIRECTORY_SCAN_LIMIT = 5000
+PING_INTERVAL = 30 * 60
+CLEANUP_INTERVAL = 6 * 60 * 60
+CLEANUP_INITIAL_DELAY = 5 * 60
+# Agent -> (CLI, cheap model on the agent's quota). agy targets are pinged
+# only while their quota (found by model) has a window to start.
+PING_TARGETS = {
+    "claude-code": ("claude", "haiku"),
+    "gemini": ("agy", "gemini-4-hydrogen-low"),
+    "agy-claude": ("agy", "claude-sonnet-5-5-low"),
+}
+LAUNCHER = """import base64, json, os, sys
+cwd, argv = json.loads(base64.urlsafe_b64decode(sys.argv[1]))
+os.chdir(cwd)
+os.execv(argv[0], argv)
+"""
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def collect():
+    measured_at = time.time()
+    data = ai_usage.usage_data(use_history=False)
+    return {
+        "measured_at": measured_at,
+        "providers": data["providers"],
+        "sessions": local_sessions.collect(),
+    }
+
+
+def agent_hostname():
+    override = os.environ.get("YOLODESK_HOSTNAME", "").strip()
+    if override:
+        return override
+    return socket.gethostname().strip() or "unknown"
+
+
+def request_json(opener, url, credentials, payload, *, method="PUT", timeout=10):
+    body = {"hostname": agent_hostname(), **payload} if isinstance(payload, dict) else payload
+    request = Request(
+        url, data=json.dumps(body, allow_nan=False, separators=(",", ":")).encode(), method=method,
+        headers={**credentials, "Content-Type": "application/json"},
+    )
+    with opener.open(request, timeout=timeout) as response:
+        return json.load(response)
+
+
+def review_job(job):
+    lease = {"lease": job["lease"]}
+    try:
+        if job["type"] != "review_python":
+            raise ValueError("Unsupported job type")
+        result = review_python.review(
+            job["code"], agent=job["agent"], cwd=job["cwd"], raise_on_failure=True,
+        )
+        return {**lease, "result": result}
+    except Exception as exc:
+        logging.exception("Review job failed")
+        return {**lease, "failed": True, "error": (str(exc) or type(exc).__name__)[:500]}
+
+
+def submit_result(opener, url, credentials, result):
+    until = time.monotonic() + 15
+    while True:
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        try:
+            request_json(opener, url, credentials, result, timeout=min(5, remaining))
+            return
+        except HTTPError as exc:
+            exc.close()
+            logging.warning("Review result upload failed: HTTP %s", exc.code)
+            if exc.code < 500 and exc.code != 429:
+                return
+        except (OSError, ValueError) as exc:
+            logging.warning("Review result upload failed: %s", exc)
+        time.sleep(min(2, max(0, until - time.monotonic())))
+
+
+def work_reviews(base_url, credentials):
+    opener = build_opener(NoRedirect())
+    jobs_url = base_url + "/api/agent/v1/jobs"
+    retry_delay = 2
+    while True:
+        try:
+            response = request_json(
+                opener, jobs_url + "/claim", credentials, {}, method="POST", timeout=35,
+            )
+            job = response["job"]
+            if job is not None and not re.fullmatch(r"[0-9a-f]{32}", job["id"]):
+                raise ValueError("Invalid review job ID")
+            if job is not None and not isinstance(job["lease"], str):
+                raise ValueError("Invalid review lease")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            logging.warning("Review job poll failed: %s", exc)
+            time.sleep(retry_delay)
+            retry_delay = min(30, retry_delay * 2)
+            continue
+        retry_delay = 2
+        if job is not None:
+            result = review_job(job)
+            submit_result(opener, f"{jobs_url}/{job['id']}/result", credentials, result)
+
+
+def active_tmux_target(pane):
+    target = local_sessions.tmux_target(pane)
+    if not any(p.address == pane for panes in local_sessions.tmux_panes().values() for p in panes):
+        raise ValueError("The pane no longer has an active session")
+    return target
+
+
+def start_tmux_share(pane, expected_target=None):
+    target = subprocess.check_output(
+        ["tmux", "-L", "persistent", "display-message", "-p", "-t", active_tmux_target(pane),
+         "#{socket_path},#{pid},0\t#{window_id}\t#{pid}:#{pane_id}"],
+        text=True, timeout=5,
+    ).strip()
+    tmux_env, window, identity = target.split("\t")
+    if not re.fullmatch(r"@[0-9]+", window) or expected_target not in (None, identity):
+        raise ValueError("Invalid tmux window")
+    base_path = "/" + secrets.token_urlsafe(24)
+    env = {**os.environ, "TMUX": tmux_env}
+    env.pop("TTYD_CREDENTIAL", None)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    process = subprocess.Popen(
+        ["uvx", "cf-share-tmux==0.1.1", window, "--port", str(port), "--cf-tunnel",
+         "--base-path", base_path, "--json", "--foreground"],
+        env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, start_new_session=True,
+    )
+    try:
+        with selectors.DefaultSelector() as ready:
+            ready.register(process.stdout, selectors.EVENT_READ)
+            if not ready.select(timeout=45):
+                raise TimeoutError("Timed out starting the terminal")
+        url = json.loads(process.stdout.readline())["url"]
+        if not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com" + re.escape(base_path) + r"/?", url):
+            raise ValueError("Invalid terminal URL")
+        return process, {"url": url}
+    except (OSError, ValueError, KeyError, TypeError):
+        stop_tmux_share(process)
+        raise
+    finally:
+        process.stdout.close()
+
+
+def preview_tmux(*args):
+    return subprocess.check_output(
+        ["tmux", "-L", "persistent", *args],
+        encoding="utf-8", errors="replace", stderr=subprocess.PIPE, timeout=5,
+    )
+
+
+def launched_pane(pane):
+    identity = preview_tmux("display-message", "-p", "-t", local_sessions.tmux_target(pane),
+                            "#{session_name} #{pid}:#{pane_id}").strip()
+    if identity != f"main {pane}":
+        raise ValueError("Could not identify the launched tmux pane.")
+    return {"pane": pane, "target": pane}
+
+
+def normalize_custom_directory(path):
+    if (not isinstance(path, str) or not path or len(path) > 4096
+            or any(char in path for char in ("\0", "\r", "\n"))):
+        return None
+    collapsed = re.sub(r"/+", "/", path.strip())
+    parts = collapsed.split("/")
+    if not collapsed or ".." in parts or "." in parts:
+        return None
+    if collapsed in ("~", "~/"):
+        return "~"
+    if collapsed in ("/tmp", "/tmp/"):
+        return "/tmp"
+    if collapsed.startswith(("~/", "/tmp/")):
+        return collapsed.rstrip("/")
+    return None
+
+
+def allowed_directory_roots():
+    return (os.path.realpath(os.path.expanduser("~")), os.path.realpath("/tmp"))
+
+
+def within_allowed_roots(path, roots):
+    real = os.path.realpath(path)
+    return any(os.path.commonpath([real, root]) == root for root in roots)
+
+
+def list_subdirectories(prefix, *, limit=DIRECTORY_SUGGESTION_LIMIT):
+    if (not isinstance(prefix, str) or len(prefix) > 4096
+            or any(char in prefix for char in ("\0", "\r", "\n"))):
+        return []
+    text = re.sub(r"/+", "/", prefix.lstrip())
+    if ".." in text.split("/"):
+        return []
+    if text == "":
+        return ["~", "/tmp"]
+    if text == "~":
+        return ["~"]
+    if text in ("/", "/t", "/tm", "/tmp"):
+        return ["/tmp"]
+    if not text.startswith(("~/", "/tmp/")):
+        return []
+    if text.endswith("/"):
+        parent_display = text[:-1]
+        needle = ""
+    else:
+        parent_display, _, needle = text.rpartition("/")
+    if not parent_display or "." in parent_display.split("/"):
+        return []
+    home = os.path.expanduser("~")
+    if parent_display == "~":
+        parent_path = home
+    elif parent_display.startswith("~/"):
+        parent_path = os.path.join(home, parent_display[2:])
+    elif parent_display == "/tmp" or parent_display.startswith("/tmp/"):
+        parent_path = parent_display
+    else:
+        return []
+    roots = allowed_directory_roots()
+    if not within_allowed_roots(parent_path, roots) or not os.path.isdir(parent_path):
+        return []
+    needle_lower = needle.lower()
+    include_hidden = needle.startswith(".")
+    matches = []
+    try:
+        with os.scandir(parent_path) as entries:
+            for index, entry in enumerate(entries):
+                if index >= DIRECTORY_SCAN_LIMIT:
+                    break
+                name = entry.name
+                if not include_hidden and name.startswith("."):
+                    continue
+                if needle and not name.lower().startswith(needle_lower):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=True):
+                        continue
+                    if entry.is_symlink() and not within_allowed_roots(entry.path, roots):
+                        continue
+                except OSError:
+                    continue
+                matches.append(name)
+    except OSError:
+        return []
+    matches.sort(key=lambda name: (not name.startswith(needle), name.lower(), name))
+    return [f"{parent_display}/{name}" for name in matches[:limit]]
+
+
+def _write_text_atomic(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def _trust_codex_directory(target):
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    config_path = codex_home / "config.toml"
+    existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+    parsed = tomllib.loads(existing) if existing.strip() else {}
+    projects = parsed.get("projects")
+    if isinstance(projects, dict) and target in projects:
+        return
+    section = f'[projects.{json.dumps(target)}]\ntrust_level = "trusted"\n'
+    if not existing:
+        updated = section
+    elif existing.endswith("\n\n"):
+        updated = existing + section
+    elif existing.endswith("\n"):
+        updated = existing + "\n" + section
+    else:
+        updated = existing + "\n\n" + section
+    tomllib.loads(updated)
+    _write_text_atomic(config_path, updated)
+
+
+def _trust_claude_directory(target):
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    config_path = Path(config_dir) / ".claude.json" if config_dir else Path.home() / ".claude.json"
+    if config_path.exists():
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+    else:
+        data = {}
+    projects = data.get("projects")
+    if projects is None:
+        projects = {}
+        data["projects"] = projects
+    if not isinstance(projects, dict):
+        return
+    entry = projects.get(target)
+    if entry is None:
+        projects[target] = {"hasTrustDialogAccepted": True}
+    elif isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is not True:
+        entry["hasTrustDialogAccepted"] = True
+    else:
+        return
+    _write_text_atomic(config_path, json.dumps(data, indent=2) + "\n")
+
+
+def _trust_antigravity_directory(target):
+    config_path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    if config_path.exists():
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+    else:
+        data = {}
+    trusted = data.get("trustedWorkspaces")
+    if trusted is None:
+        data["trustedWorkspaces"] = [target]
+    elif isinstance(trusted, list):
+        if target in trusted:
+            return
+        trusted.append(target)
+    else:
+        return
+    _write_text_atomic(config_path, json.dumps(data, indent=2) + "\n")
+
+
+def _trust_copilot_directory(target):
+    """Add target to trustedFolders in Copilot CLI's config.json; subfolders of a trusted folder count."""
+    config_path = local_sessions.copilot_root() / "config.json"
+    header = ""
+    if config_path.exists():
+        text = config_path.read_text(encoding="utf-8")
+        # Copilot writes // comment lines above the JSON; keep them.
+        header = re.match(r"(?:\s*//[^\n]*\n)*", text).group()
+        data = json.loads(text[len(header):])
+        if not isinstance(data, dict):
+            return
+    else:
+        data = {}
+    trusted = data.get("trustedFolders")
+    if trusted is None:
+        trusted = data["trustedFolders"] = []
+    elif not isinstance(trusted, list):
+        return
+    for folder in trusted:
+        if isinstance(folder, str) and (target == folder or target.startswith(folder.rstrip("/") + "/")):
+            return
+    trusted.append(target)
+    _write_text_atomic(config_path, header + json.dumps(data, indent=2) + "\n")
+
+
+def trust_session_directory(runtime, cwd):
+    target = os.path.realpath(cwd)
+    if runtime == "codex":
+        _trust_codex_directory(target)
+    elif runtime == "claude":
+        _trust_claude_directory(target)
+    elif runtime == "antigravity":
+        _trust_antigravity_directory(target)
+    elif runtime == "copilot":
+        _trust_copilot_directory(target)
+
+
+def validate_session_metadata(metadata):
+    if metadata is None:
+        return None, None
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid session metadata.")
+    try:
+        encoded = json.dumps(metadata, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        encoded.encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid session metadata.") from exc
+    if len(encoded) > 4000 or "\0" in encoded:
+        raise ValueError("Invalid session metadata.")
+    if not metadata:
+        return None, None
+    return metadata, encoded
+
+
+def launch_model(job):
+    """Model chosen for a new agy session, or None."""
+    model = job.get("model") if job.get("action") == "start" else None
+    if model is not None and (
+            job.get("runtime") != "antigravity"
+            or model not in ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium")):
+        raise ValueError("Unknown session model.")
+    return model
+
+
+def save_launch_model(identifier, model):
+    """Record the chosen model in the session metadata; Yolodesk picks reviewers from it."""
+    existing = local_sessions.read_session_metadata(identifier)
+    if existing.get("model") == model:
+        return
+    metadata, _ = validate_session_metadata({**existing, "model": model})
+    _write_text_atomic(
+        local_sessions.session_metadata_path(identifier),
+        json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+    )
+
+
+def format_initial_prompt(prompt, metadata, metadata_path=None, self_save_metadata_dir=None):
+    parsed, encoded = validate_session_metadata(metadata)
+    if not parsed:
+        return prompt
+    parts = [encoded]
+    if prompt:
+        parts.append(prompt)
+    if metadata_path is not None:
+        parts.append(f"Session metadata file: {metadata_path}")
+    elif self_save_metadata_dir is not None:
+        target = f"{self_save_metadata_dir}/<Conversation ID>.json"
+        if prompt:
+            instruction = (
+                "Before responding, save the exact JSON object from the first line above "
+                "to this session's metadata file, replacing <Conversation ID> with your "
+                "Conversation ID from user_information. You can also read this file later "
+                "to check updated session metadata."
+            )
+        else:
+            instruction = (
+                "Save the exact JSON object from the first line above to this session's "
+                "metadata file, replacing <Conversation ID> with your Conversation ID from "
+                "user_information, then reply briefly that you are ready. You can also read "
+                "this file later to check updated session metadata."
+            )
+        parts.append(f"Session metadata file: {target}\n{instruction}")
+    return "\n\n".join(parts)
+
+
+def start_codex_session(cwd):
+    response = ai_usage.codex_app_request("thread/start", {"cwd": cwd, "ephemeral": False})
+    thread = response.get("thread") if isinstance(response, dict) else None
+    thread_id = thread.get("id") if isinstance(thread, dict) else None
+    if not isinstance(thread_id, str) or not re.fullmatch(local_sessions.UUID, thread_id, re.I):
+        raise ValueError("Codex did not return a valid session ID.")
+    return thread_id.lower()
+
+
+COPILOT_AAP_HOOK = "yolodesk-aap.json"
+
+
+def copilot_permission_args():
+    """Yolodesk's AAP hook is copilot's approval gate, as approval_policy=never makes it Codex's.
+    Without the hook installed, copilot keeps asking for each tool itself."""
+    hook = local_sessions.copilot_root() / "hooks" / COPILOT_AAP_HOOK
+    return ["--allow-all"] if hook.is_file() else []
+
+
+def launch_session(job):
+    action, runtime, job_id = (job.get(key) for key in ("action", "runtime", "id"))
+    commands = {"codex": "codex", "claude": "claude", "antigravity": "agy", "copilot": "copilot"}
+    if runtime not in commands or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise ValueError("Invalid session launch.")
+    executable = shutil.which(commands[runtime])
+    bundled = os.path.join(os.path.expanduser("~"), ".codex/packages/app-server-daemon/current/bin/codex")
+    if runtime == "codex" and not executable and os.access(bundled, os.X_OK):
+        executable = bundled
+    if not executable:
+        raise ValueError(f"{commands[runtime]} is unavailable on the agent.")
+    sessions = local_sessions.collect()
+    metadata_path = None
+    metadata = None
+    if action == "resume":
+        identifier = job.get("session_id")
+        if not isinstance(identifier, str) or not re.fullmatch(local_sessions.UUID, identifier):
+            raise ValueError("Invalid session ID.")
+        session = next((row for row in sessions if row["runtime"] == runtime
+                        and row.get("session_id") == identifier), None)
+        if session is None:
+            raise ValueError("This session is no longer in the recent list.")
+        if session.get("tmux_pane"):
+            return launched_pane(session["tmux_pane"])
+        if local_sessions.is_running(runtime, identifier):
+            raise ValueError("This session is already running outside the Yolodesk tmux session.")
+        # Always resume from ~ (like start); project directories are only metadata.
+        cwd = os.path.abspath(os.path.expanduser("~"))
+        try:
+            trust_session_directory(runtime, cwd)
+        except (OSError, ValueError) as exc:
+            logging.warning("Could not pre-trust %s for %s: %s", cwd, runtime, exc)
+        args = {
+            "codex": ["resume", "--no-daemon", identifier],
+            "claude": ["--resume", identifier],
+            "antigravity": ["--conversation", identifier],
+            "copilot": [*copilot_permission_args(), f"--resume={identifier}"],
+        }[runtime]
+        # A message typed into a closed session's view is its first prompt after reopening.
+        prompt = job.get("prompt")
+        if prompt not in (None, ""):
+            if not isinstance(prompt, str) or len(prompt) > 8000 or "\0" in prompt:
+                raise ValueError("Invalid initial prompt.")
+            args.extend({
+                "codex": ["--", prompt],
+                "claude": ["--", prompt],
+                "antigravity": [f"--prompt-interactive={prompt}"],
+                "copilot": [f"--interactive={prompt}"],
+            }[runtime])
+    elif action == "start":
+        prompt = job.get("prompt")
+        model = launch_model(job)
+        if not isinstance(prompt, str) or len(prompt) > 8000 or "\0" in prompt:
+            raise ValueError("Invalid initial prompt.")
+        metadata, _ = validate_session_metadata(job.get("metadata"))
+        if metadata and model is not None:
+            # agy saves this JSON itself, so it must carry the model too.
+            metadata, _ = validate_session_metadata({**metadata, "model": model})
+        cwd = os.path.abspath(os.path.expanduser("~"))
+        claude_session_id = None
+        codex_session_id = None
+        self_save_metadata_dir = None
+        if runtime == "copilot":
+            # Always name the session: its ID on the command line maps the pane before
+            # copilot has opened any file of the session.
+            claude_session_id = str(uuid.uuid4())
+            if metadata:
+                metadata_path = local_sessions.session_metadata_path(claude_session_id)
+        elif runtime == "claude" and metadata:
+            claude_session_id = str(uuid.uuid4())
+            metadata_path = local_sessions.session_metadata_path(claude_session_id)
+        elif runtime == "codex" and metadata:
+            codex_session_id = start_codex_session(cwd)
+            metadata_path = local_sessions.session_metadata_path(codex_session_id)
+        elif runtime == "antigravity" and metadata:
+            self_save_metadata_dir = local_sessions.metadata_dir()
+        prompt = format_initial_prompt(
+            prompt, metadata,
+            metadata_path=metadata_path,
+            self_save_metadata_dir=self_save_metadata_dir,
+        )
+        try:
+            trust_session_directory(runtime, cwd)
+        except (OSError, ValueError) as exc:
+            logging.warning("Could not pre-trust %s for %s: %s", cwd, runtime, exc)
+        if runtime == "codex":
+            args = ["resume", "--no-daemon", codex_session_id] if codex_session_id else ["--no-daemon"]
+        elif runtime == "copilot":
+            args = copilot_permission_args()
+        else:
+            args = []
+        if claude_session_id is not None:
+            args.extend(["--session-id", claude_session_id])
+        if model is not None:
+            args.extend(["--model", model])
+        if prompt:
+            if runtime == "antigravity":
+                args.append(f"--prompt-interactive={prompt}")
+            elif runtime == "copilot":
+                args.append(f"--interactive={prompt}")
+            else:
+                args.extend(["--", prompt])
+    else:
+        raise ValueError("Invalid session launch action.")
+    # Pass only fixed arguments and an encoded payload through the tmux parser.
+    payload = base64.urlsafe_b64encode(json.dumps([cwd, [executable, *args]]).encode()).decode()
+    command = (sys.executable, "-c", LAUNCHER, payload)
+    options = ("-d", "-P", "-F", "#{pid}:#{pane_id}",
+               "-n", f"{runtime}-{job_id[:8]}")
+    if metadata_path is not None:
+        _write_text_atomic(
+            metadata_path,
+            json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        )
+    try:
+        if subprocess.run(["tmux", "-L", "persistent", "has-session", "-t", "=main"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
+            pane = preview_tmux("new-window", "-t", "main:", *options, *command).strip()
+        else:
+            pane = preview_tmux("new-session", "-s", "main", *options, *command).strip()
+        if not re.fullmatch(local_sessions.PANE_ADDRESS, pane):
+            raise ValueError("tmux did not report the new pane.")
+    except BaseException:
+        if metadata_path is not None:
+            try:
+                metadata_path.unlink()
+            except OSError:
+                pass
+        raise
+    return {"pane": pane, "target": pane}
+
+
+def close_session(job):
+    runtime, identifier, address = (job.get(key) for key in ("runtime", "session_id", "pane"))
+    if (runtime not in local_sessions.SESSION_RUNTIMES or not isinstance(identifier, str)
+            or not re.fullmatch(local_sessions.UUID, identifier) or not isinstance(address, str)
+            or not re.fullmatch(local_sessions.PANE_ADDRESS, address)):
+        raise ValueError("Invalid session close request.")
+    identity = preview_tmux("display-message", "-p", "-t", local_sessions.tmux_target(address),
+                            "#{pid}:#{pane_id} #{pane_dead} #{pane_in_mode} #{pane_tty}").strip()
+    match = re.fullmatch(r"[0-9]+:(%[0-9]+) 0 0 /dev/(\S+)", identity)
+    pane = local_sessions.find_session_pane(runtime, identifier, address)
+    if not match or not identity.startswith(f"{address} ") or pane is None:
+        raise ValueError("This session is no longer accepting input in the selected pane.")
+    groups = subprocess.check_output(["ps", "-p", str(pane.pid), "-o", "pgid=,tpgid=,tty="],
+                                     text=True, timeout=5).split()
+    if len(groups) != 3 or groups[0] != groups[1] or int(groups[0]) <= 0 or groups[2] != match[2]:
+        raise ValueError("Bring the session to the foreground before closing it.")
+    # SIGTERM works regardless of a typed draft or open dialog, and every supported CLI
+    # keeps its conversation resumable after it. Ctrl-D only exits from an empty prompt
+    # and needs a second press in Claude Code and Antigravity.
+    try:
+        os.killpg(int(groups[0]), signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        if local_sessions.find_session_pane(runtime, identifier, address) is None:
+            return {"closed": True}
+    raise ValueError("The session did not exit after SIGTERM.")
+
+
+def report_launched_session(endpoint, credentials, job, result):
+    opener = build_opener(NoRedirect())
+    try:
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            if launched_pane(result["pane"]) != result:
+                return
+            row = local_sessions.session_at_pane(job["runtime"], result["pane"])
+            if row and launched_pane(result["pane"]) == result:
+                metadata, _ = validate_session_metadata(job.get("metadata"))
+                model = launch_model(job)
+                identifier = row.get("session_id")
+                if job.get("action") == "start" and (metadata or model) and identifier:
+                    meta_path = local_sessions.session_metadata_path(identifier)
+                    if metadata and not meta_path.exists():
+                        _write_text_atomic(
+                            meta_path,
+                            json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+                        )
+                    if model is not None:
+                        save_launch_model(identifier, model)
+                    meta = local_sessions.read_session_metadata(identifier)
+                    row = {**row, "metadata": meta, "name": local_sessions.metadata_title(meta) or row.get("name", "")}
+                request_json(opener, endpoint, credentials, {"id": job["id"], "session": row},
+                             method="POST")
+                return
+            time.sleep(1)
+    except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error):
+        logging.debug("Could not publish metadata for the new session", exc_info=True)
+
+
+def delete_recent_session(job):
+    runtime, identifier = job.get("runtime"), job.get("session_id")
+    if (runtime not in local_sessions.SESSION_RUNTIMES or not isinstance(identifier, str)
+            or not re.fullmatch(local_sessions.UUID, identifier)):
+        raise ValueError("Invalid session deletion request.")
+    if local_sessions.is_running(runtime, identifier):
+        raise ValueError("Close the running session before deleting it.")
+    existing = local_sessions.read_session_metadata(identifier)
+    if existing.get("hidden") is True:
+        return {"removed": True}
+    metadata, _ = validate_session_metadata({**existing, "hidden": True})
+    _write_text_atomic(
+        local_sessions.session_metadata_path(identifier),
+        json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+    )
+    return {"removed": True}
+
+
+def delete_recent_sessions(job):
+    sessions = job.get("sessions")
+    if not isinstance(sessions, list):
+        raise ValueError("Invalid session deletion request.")
+    removed = []
+    for item in sessions:
+        try:
+            delete_recent_session(item if isinstance(item, dict) else {})
+        except (ValueError, OSError):
+            logging.warning("Could not delete session %s", item, exc_info=True)
+            continue
+        removed.append({"runtime": item["runtime"], "session_id": item["session_id"]})
+    return {"removed": removed}
+
+
+def work_session_launches(base_url, credentials):
+    opener = build_opener(NoRedirect())
+    endpoint = base_url + "/api/agent/v1/sessions/launch"
+    while True:
+        try:
+            job = request_json(opener, endpoint, credentials, {
+                "accept_close": True, "accept_delete_recent": True, "accept_delete_recent_many": True,
+            },
+                               method="POST", timeout=30)["job"]
+            if job is None:
+                continue
+            try:
+                if job["action"] == "delete_recent":
+                    result = delete_recent_session(job)
+                elif job["action"] == "delete_recent_many":
+                    result = delete_recent_sessions(job)
+                elif job["action"] == "close":
+                    result = close_session(job)
+                else:
+                    result = launch_session(job)
+            except ValueError as exc:
+                result = {"error": str(exc)}
+            except (OSError, RuntimeError, subprocess.SubprocessError, sqlite3.Error):
+                result = {"error": {
+                    "delete_recent": "Could not delete the saved session.",
+                    "delete_recent_many": "Could not delete the saved sessions.",
+                    "close": "Could not close the session.",
+                }.get(job["action"], "Could not start the CLI in tmux.")}
+                logging.exception("Session action failed")
+            request_json(opener, endpoint, credentials, {"id": job["id"], **result}, method="POST")
+            if job["action"] == "start" and "target" in result:
+                threading.Thread(target=report_launched_session,
+                                 args=(endpoint, credentials, job, result), daemon=True).start()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            time.sleep(5)
+
+
+def work_session_directories(base_url, credentials):
+    opener = build_opener(NoRedirect())
+    endpoint = base_url + "/api/agent/v1/sessions/directories"
+    while True:
+        try:
+            job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
+            if job is None:
+                continue
+            job_id = job["id"]
+            if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+                raise ValueError("Invalid directory lookup job ID")
+            try:
+                result = {"id": job_id, "directories": list_subdirectories(job.get("path", ""))}
+            except (OSError, ValueError, TypeError):
+                result = {"id": job_id, "failed": True}
+            request_json(opener, endpoint, credentials, result, method="POST")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            time.sleep(5)
+
+
+_unmatched_ping_models = set()
+
+
+def _agy_needs_ping(usage, model):
+    """Whether the agy quota `model` draws on has an unstarted window to start."""
+    if usage.error:
+        return False
+    groups = ai_usage.groups_for_model(usage.groups, model)
+    if groups:
+        _unmatched_ping_models.discard(model)
+    elif model not in _unmatched_ping_models:
+        _unmatched_ping_models.add(model)
+        logging.warning("Ping skipped: no agy quota covers %s (agy lists: %s)", model,
+                        ", ".join(m for group in usage.groups for m in group.models) or "no models")
+    windows = [w for group in groups for w in group.windows
+               if w.duration in (ai_usage.FIVE_HOURS, ai_usage.ONE_WEEK)]
+    if any(w.used is not None and w.used >= 99 for w in windows):
+        return False
+    return any(not w.disabled and w.used == 0 for w in windows)
+
+
+def ping_agent(runtime, model):
+    binary = review_python._find_bin(runtime)
+    if not binary:
+        logging.warning("Ping skipped: %s CLI not found", runtime)
+        return False
+    if runtime == "claude":
+        cmd = [
+            binary, "--print", "--safe-mode", "--tools", "", "--strict-mcp-config",
+            "--disable-slash-commands", "--no-session-persistence",
+            "--model", model, "--effort", "low", "Reply with ok.",
+        ]
+    else:
+        cmd = [
+            binary, "--sandbox", "--disable-slash-commands",
+            "--settings", '{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false}',
+            "--model", model, "--output-format", "json", "--print", "Reply with ok.",
+        ]
+    with tempfile.TemporaryDirectory(prefix="yolodesk-ping-") as run_dir:
+        proc = subprocess.run(
+            cmd, cwd=run_dir, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=45,
+        )
+    if runtime == "agy":
+        try:
+            conv_id = json.loads(proc.stdout).get("conversation_id")
+        except (ValueError, AttributeError):
+            conv_id = None
+        if isinstance(conv_id, str) and re.fullmatch(local_sessions.UUID, conv_id, re.I):
+            subprocess.run(
+                [binary, "conversations", "clean", "--yes", conv_id],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+            )
+    if proc.returncode != 0:
+        logging.warning("Ping %s (%s) failed: %s", runtime, model, (proc.stderr or proc.stdout).strip()[:200])
+        return False
+    return True
+
+
+def run_usage_ping():
+    agy_usage = ai_usage.fetch_agy()
+    for name, (runtime, model) in PING_TARGETS.items():
+        if runtime == "agy" and not _agy_needs_ping(agy_usage, model):
+            continue
+        try:
+            if ping_agent(runtime, model):
+                logging.info("Pinged %s (%s)", name, model)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logging.warning("Ping %s failed: %s", name, exc)
+
+
+def cleanup_hidden_sessions():
+    hidden = sorted(local_sessions.hidden_session_ids())
+    if not hidden:
+        return
+    found = local_sessions.find_session_runtimes(hidden)
+    agy_bin = review_python._find_bin("agy")
+    codex_bin = review_python._find_bin("codex") or ai_usage.bundled_codex()
+    removed = 0
+    for sid in hidden:
+        if any(local_sessions.is_running(rt, sid) for rt in local_sessions.SESSION_RUNTIMES):
+            continue
+        try:
+            if sid in found["antigravity"]:
+                if not agy_bin:
+                    raise RuntimeError("agy CLI not found")
+                subprocess.run(
+                    [agy_bin, "conversations", "clean", "--yes", sid],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True,
+                )
+            if sid in found["codex"]:
+                if not codex_bin:
+                    raise RuntimeError("codex CLI not found")
+                subprocess.run(
+                    [codex_bin, "delete", "--force", sid],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True,
+                )
+            for jsonl_path in found["claude"].get(sid, ()):
+                jsonl_path.unlink(missing_ok=True)
+                sidecar = jsonl_path.with_suffix("")
+                if sidecar.is_dir() and not sidecar.is_symlink():
+                    shutil.rmtree(sidecar)
+            # Copilot CLI has no delete command; a session is its own directory.
+            copilot_dir = found["copilot"].get(sid)
+            if copilot_dir is not None and copilot_dir.is_dir() and not copilot_dir.is_symlink():
+                shutil.rmtree(copilot_dir)
+            local_sessions.session_metadata_path(sid).unlink(missing_ok=True)
+            removed += 1
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            logging.warning("Could not clean up hidden session %s: %s", sid, exc)
+    if removed:
+        logging.info("Cleaned up %d hidden session(s)", removed)
+
+
+def run_every(interval, fn, *, initial_delay=None):
+    time.sleep(interval if initial_delay is None else initial_delay)
+    while True:
+        try:
+            fn()
+        except Exception:
+            logging.exception("Maintenance task %s failed", fn.__name__)
+        time.sleep(interval)
+
+
+@dataclass
+class PreviewWindow:
+    mode: str
+    width: str
+    height: str
+    was_manual: bool
+    deadline: float
+
+
+class PreviewWindowSizes:
+    def __init__(self):
+        self.windows = {}
+        self.lock = threading.Lock()
+        self.stopping = threading.Event()
+
+    def renew(self, server, window, width, height, effective_mode):
+        key = (server, window)
+        with self.lock:
+            if self.stopping.is_set():
+                raise ValueError("Terminal previews are shutting down")
+            lease = self.windows.get(key)
+            first_frame = lease is None
+            if first_frame:
+                mode = preview_tmux("show-options", "-wqv", "-t", window, "window-size").strip()
+                lease = PreviewWindow(mode, width, height, effective_mode == "manual", 0.0)
+                self.windows[key] = lease
+            lease.deadline = time.monotonic() + PREVIEW_IDLE_SECONDS
+            if first_frame or (width, height) != PREVIEW_SIZE or effective_mode != "manual":
+                preview_tmux("resize-window", "-t", window, "-x", PREVIEW_SIZE[0], "-y", PREVIEW_SIZE[1])
+                return True
+        return False
+
+    def restore_expired(self, *, all_windows=False):
+        with self.lock:
+            for (server, window), lease in list(self.windows.items()):
+                if not all_windows and time.monotonic() < lease.deadline:
+                    continue
+                try:
+                    windows = preview_tmux("list-windows", "-a", "-F", "#{pid} #{window_id}")
+                    if f"{server} {window}" in windows.splitlines():
+                        options = ("set-option", "-w", "-t", window, "window-size", lease.mode)
+                        if not lease.mode:
+                            options = ("set-option", "-wu", "-t", window, "window-size")
+                        if lease.was_manual:
+                            preview_tmux("resize-window", "-t", window, "-x", lease.width, "-y",
+                                         lease.height, ";", *options)
+                        else:
+                            preview_tmux(*options)
+                except subprocess.CalledProcessError as exc:
+                    if "no server running" not in exc.stderr and "No such file or directory" not in exc.stderr:
+                        logging.warning("Could not restore tmux size for %s: %s", window, exc.stderr.strip())
+                        continue
+                except (OSError, subprocess.TimeoutExpired):
+                    logging.warning("Could not restore tmux size for %s", window)
+                    continue
+                del self.windows[(server, window)]
+
+    def watch(self):
+        while not self.stopping.wait(1):
+            self.restore_expired()
+
+    def close(self):
+        self.stopping.set()
+        self.restore_expired(all_windows=True)
+
+
+def send_tmux_text(target, text):
+    commands = []
+    for index, line in enumerate(text.split("\n")):
+        if index:
+            commands.append(["send-keys", "-t", target, "M-Enter"])
+        if line:
+            # Hex bytes keep literal text out of tmux's command parser.
+            commands.append(["send-keys", "-H", "-t", target, *(f"{byte:02x}" for byte in line.encode("utf-8"))])
+    batch = []
+    size = 0
+    for command in commands:
+        command_size = sum(len(arg) + 1 for arg in command)
+        # Stay below tmux's command message limit even for many short lines.
+        if batch and size + command_size + 2 > 14_000:
+            preview_tmux(*batch)
+            batch = []
+            size = 0
+        if batch:
+            batch.append(";")
+            size += 2
+        batch.extend(command)
+        size += command_size
+    if batch:
+        preview_tmux(*batch)
+        # An immediate Enter can be grouped into a paste by Codex.
+        time.sleep(0.5)
+    preview_tmux("send-keys", "-t", target, "Enter")
+
+
+def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None):
+    target = active_tmux_target(pane)
+    identity = preview_tmux(
+        "display-message", "-p", "-t", target,
+        "#{pid} #{window_id} #{pane_id} #{pane_dead} #{window_width} #{window_height} #{window-size} #{pane_in_mode}",
+    )
+    match = re.fullmatch(r"(\d+) (@\d+) (%\d+) 0 (\d+) (\d+) (largest|smallest|manual|latest) (\d+)",
+                         identity.strip())
+    if not match:
+        raise ValueError("The tmux pane is no longer active")
+    server, window, target, width, height, mode, pane_in_mode = match.groups()
+    target_id = f"{server}:{target}"
+    if (expected_target is not None or text is not None or key is not None) and expected_target != target_id:
+        raise ValueError("The tmux pane is no longer accepting input")
+    if key is not None and (key not in ("Escape", "Up", "Down", "Left", "Right", "BSpace", "TabOnly")
+                            or text is not None):
+        raise ValueError("Unsupported terminal key")
+    if text is not None:
+        if pane_in_mode != "0":
+            raise ValueError("The tmux pane is no longer accepting input")
+        if not isinstance(text, str) or len(text) > 1024 or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
+            raise ValueError("Invalid terminal input")
+    if sizes.renew(server, window, width, height, mode):
+        # Let interactive applications react to the resize before taking a snapshot.
+        time.sleep(0.15)
+    if key is not None:
+        # One Shift+Backspace in the preview erases a chunk rather than a single character.
+        repeat = ["-N", "16"] if key == "BSpace" else []
+        # TabOnly is the preview's plain Tab button; Enter is sent as empty text.
+        preview_tmux("send-keys", "-t", target, *repeat, "Tab" if key == "TabOnly" else key)
+    elif text is not None:
+        send_tmux_text(target, text)
+    if text is not None or key is not None:
+        time.sleep(0.15)
+    output = preview_tmux(
+        "display-message", "-p", "-t", target, "#{pane_width} #{pane_height} #{pane_dead}", ";",
+        "capture-pane", "-p", "-e", "-N", "-t", target,
+    )
+    dimensions, _, screen = output.partition("\n")
+    cols, rows, dead = map(int, dimensions.split())
+    if dead or not (1 <= cols <= 1000 and 1 <= rows <= 1000 and cols * rows <= 100000):
+        raise ValueError("Invalid tmux pane dimensions")
+    return {"cols": cols, "rows": rows, "screen": screen, "target": target_id,
+            "can_escape": True, "can_send_arrows": True, "can_backspace": True,
+            "can_tab_only": True, "can_multiline": True}
+
+
+def work_tmux_previews(base_url, credentials, sizes):
+    opener = build_opener(NoRedirect())
+    endpoint = base_url + "/api/agent/v1/tmux/preview"
+    while True:
+        try:
+            job = request_json(opener, endpoint, credentials,
+                               {"accept_input": True, "accept_escape": True, "accept_arrows": True,
+                                "accept_backspace": True, "accept_tab_only": True,
+                                "accept_multiline": True},
+                               method="POST", timeout=30)["job"]
+            if job is None:
+                continue
+            job_id = job["id"]
+            if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+                raise ValueError("Invalid terminal preview job ID")
+            try:
+                result = {"id": job_id, **capture_tmux_pane(
+                    job["pane"], sizes, text=job.get("text"), key=job.get("key"),
+                    expected_target=job.get("target"),
+                )}
+                if len(json.dumps(result)) > 256 * 1024:
+                    raise ValueError("Terminal preview exceeds the payload limit")
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else ""
+                logging.warning("Tmux preview failed for pane %s: %s%s", job.get("pane"),
+                                f"{type(exc).__name__}: {exc}", f" ({detail})" if detail else "")
+                result = {"id": job_id, "failed": True}
+            request_json(opener, endpoint, credentials, result, method="POST")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            time.sleep(5)
+
+
+def stop_tmux_share(process):
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=5)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def work_tmux_shares(base_url, credentials):
+    opener = build_opener(NoRedirect())
+    endpoint = base_url + "/api/agent/v1/tmux"
+    while True:
+        try:
+            job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
+            if job is None:
+                continue
+            job_id = job["id"]
+            if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+                raise ValueError("Invalid terminal job ID")
+            process = None
+            try:
+                try:
+                    process, result = start_tmux_share(job["pane"], job.get("target"))
+                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                    logging.warning("Could not start tmux share")
+                    result = {"failed": True}
+                request_json(opener, endpoint, credentials, {"id": job_id, **result}, method="POST")
+                if process is not None:
+                    until = time.monotonic() + SHARE_SECONDS
+                    while process.poll() is None and time.monotonic() < until:
+                        time.sleep(2)
+                        status = request_json(opener, endpoint, credentials,
+                                              {"id": job_id, "check": True}, method="POST")
+                        if not status["keep"]:
+                            break
+                    stop_tmux_share(process)
+                    request_json(opener, endpoint, credentials, {"id": job_id, "closed": True}, method="POST")
+            finally:
+                if process is not None:
+                    stop_tmux_share(process)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            time.sleep(10)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true", help="Collect and send one snapshot")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    base_url = os.environ.get("YOLODESK_URL", "").rstrip("/")
+    url = urlsplit(base_url)
+    if (
+        not url.hostname or url.username is not None or url.query or url.fragment
+        or not (url.scheme == "https" or (
+            url.scheme == "http" and url.hostname in {"127.0.0.1", "::1", "localhost", "10.0.2.2"}
+        ))
+    ):
+        parser.error("Set YOLODESK_URL to an HTTPS URL (HTTP is allowed for loopback)")
+    # Keep upload credentials out of the provider CLI environments.
+    user = os.environ.pop("YOLODESK_USER", "")
+    password = os.environ.pop("YOLODESK_PASSWORD", "")
+    if user and password and ":" not in user:
+        basic = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        credentials = {"Authorization": f"Basic {basic}"}
+    elif not user and not password and url.scheme == "http":
+        credentials = {}
+    else:
+        parser.error("Set both YOLODESK_USER and YOLODESK_PASSWORD for Basic Auth")
+    endpoint = base_url + "/api/agent/v1/report"
+    opener = build_opener(NoRedirect())
+
+    if args.once:
+        try:
+            request_json(opener, endpoint, credentials, collect())
+        except (OSError, ValueError, KeyError) as exc:
+            logging.error("Agent report failed: %s", exc)
+            return 1
+        return 0
+
+    threading.Thread(
+        target=work_reviews, args=(base_url, credentials), name="review-jobs", daemon=True,
+    ).start()
+    threading.Thread(
+        target=work_tmux_shares, args=(base_url, credentials), name="tmux-shares", daemon=True,
+    ).start()
+    preview_sizes = PreviewWindowSizes()
+
+    def stop_agent(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop_agent)
+    threading.Thread(
+        target=preview_sizes.watch, name="tmux-preview-expiry", daemon=True,
+    ).start()
+    threading.Thread(
+        target=work_tmux_previews, args=(base_url, credentials, preview_sizes),
+        name="tmux-previews", daemon=True,
+    ).start()
+    threading.Thread(
+        target=work_session_launches, args=(base_url, credentials), name="session-launches", daemon=True,
+    ).start()
+    threading.Thread(
+        target=work_session_directories, args=(base_url, credentials),
+        name="session-directories", daemon=True,
+    ).start()
+    threading.Thread(
+        target=run_every, args=(PING_INTERVAL, run_usage_ping),
+        name="usage-pings", daemon=True,
+    ).start()
+    threading.Thread(
+        target=run_every, args=(CLEANUP_INTERVAL, cleanup_hidden_sessions),
+        kwargs={"initial_delay": CLEANUP_INITIAL_DELAY},
+        name="hidden-cleanup", daemon=True,
+    ).start()
+    latest = None
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            pending = worker.submit(collect)
+            tick = time.monotonic()
+            while True:
+                if pending.done():
+                    try:
+                        latest = pending.result()
+                    except (OSError, ValueError, KeyError) as exc:
+                        logging.warning("Agent collection failed: %s", exc)
+                    pending = worker.submit(collect)
+                if latest is not None:
+                    try:
+                        request_json(opener, endpoint, credentials, latest)
+                    except (OSError, ValueError) as exc:
+                        logging.warning("Agent report failed: %s", exc)
+                tick += INTERVAL
+                time.sleep(max(0, tick - time.monotonic()))
+        finally:
+            preview_sizes.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,16 @@
+[Unit]
+Description=yolodesk: AAP approval server and Web UI
+After=network.target
+
+[Service]
+Type=simple
+# /usr/local/bin/yolodesk is a symlink to yolodesk.py (see README: Installation).
+ExecStart=/usr/local/bin/yolodesk serve --host 127.0.0.1 --port 8787
+# The auto-reviewer runs claude/codex from ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

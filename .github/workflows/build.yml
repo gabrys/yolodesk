@@ -22,14 +22,14 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m unittest discover -s tests -v
-        working-directory: holodeck
+        working-directory: yolodesk
 
   android-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build debug APK
-        working-directory: holodeck-apk
+        working-directory: yolodesk-apk
         env:
           YOLODESK_VERSION_CODE: ${{ github.run_number }}
           YOLODESK_VERSION_NAME: ${{ github.ref_name }}
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: yolodesk-apk
-          path: holodeck-apk/dist/yolodesk.apk
+          path: yolodesk-apk/dist/yolodesk.apk
           if-no-files-found: error
 
   publish:
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: yolodesk-apk
-          path: holodeck-apk/dist
+          path: yolodesk-apk/dist
 
       - uses: docker/setup-buildx-action@v3
 
@@ -82,7 +82,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: holodeck/Dockerfile
+          file: yolodesk/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

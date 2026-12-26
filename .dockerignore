@@ -1,8 +1,8 @@
 .git
 **/__pycache__
 **/*.py[cod]
-holodeck-apk/.gradle
-holodeck-apk/build
-holodeck-apk/app/build
-holodeck-apk/local.properties
-holodeck-apk/*.jks
+yolodesk-apk/.gradle
+yolodesk-apk/build
+yolodesk-apk/app/build
+yolodesk-apk/local.properties
+yolodesk-apk/*.jks
