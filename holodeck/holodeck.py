@@ -9190,7 +9190,7 @@ function updateVmOnboarding() {
   const progressLogs = logs || '<section class="setup-log-panel"><strong>VM setup log</strong><pre class="setup-logs">Waiting for log output…</pre></section>';
   const error = s.error
     ? `<p class="vm-msg err">${esc(s.error)}</p>`
-    : vmAuthMessage
+    : vmAuthMessage && (!ghReady || vmAuthMessageError)
     ? `<p class="vm-msg${vmAuthMessageError ? ' err' : ''}">${esc(vmAuthMessage)}</p>`
     : '';
   const kvmError = s.kvm_available === false
@@ -9503,6 +9503,12 @@ function updateVmLoginBox() {
   const box = document.getElementById('vm-login-box');
   if (!box) return;
   const l = vmLogin;
+  const setupGithubComplete = activeTab === 'setup' && l?.provider === 'gh'
+    && (l.state === 'success' || vmStatus?.github_auth_saved || vmAuth?.gh?.authenticated);
+  if (setupGithubComplete) {
+    box.hidden = true;
+    return;
+  }
   if (!l || l.state === 'idle') {
     box.hidden = true;
     return;

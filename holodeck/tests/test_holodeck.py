@@ -878,6 +878,8 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("setup-log-panel", page_html)
                 self.assertIn("Waiting for log output…", page_html)
                 self.assertIn("logOutput.scrollTop = logOutput.scrollHeight", page_html)
+                self.assertIn("const setupGithubComplete = activeTab === 'setup'", page_html)
+                self.assertIn("vmAuthMessage && (!ghReady || vmAuthMessageError)", page_html)
                 self.assertIn('type="range" min="1" max="${ramMaxGb}" step="1"', page_html)
                 self.assertIn("Math.min(32, Math.floor(hostRamGb))", page_html)
                 self.assertIn("vmSetupRamGb > hostRamGb / 2", page_html)
