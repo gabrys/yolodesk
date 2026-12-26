@@ -9439,6 +9439,7 @@ async function fetchVmLoginStatus() {
       vmLogin = await res.json();
       if (prevState !== 'success' && vmLogin.state === 'success') {
         fetchVmAuth();
+        fetchVmStatus();
       }
     }
   } catch (e) { /* ignore */ }
@@ -9645,12 +9646,18 @@ function updateVmAuthCard() {
   listEl.innerHTML = items.map(({ id, label, info, note, fixed }) => {
     const detail = info?.detail || '';
     if (!info?.authenticated) {
-      const state = !a.vm_ready ? 'VM not running' : detail.startsWith('Check failed') ? 'Check failed' : 'Signed out';
+      const ghSavedForVm = id === 'gh' && Boolean(vmStatus?.github_auth_saved);
+      const state = ghSavedForVm
+        ? 'Saved for VM'
+        : !a.vm_ready ? 'VM not running' : detail.startsWith('Check failed') ? 'Check failed' : 'Signed out';
+      const statusTitle = ghSavedForVm
+        ? 'GitHub credentials are saved and will be restored to the VM.'
+        : detail;
       return `
-        <div class="vm-auth-row" title="${esc(detail)}">
-          <span class="vm-auth-dot ${a.vm_ready ? 'off' : 'idle'}" aria-hidden="true"></span>
+        <div class="vm-auth-row" title="${esc(statusTitle)}">
+          <span class="vm-auth-dot ${ghSavedForVm ? 'idle' : a.vm_ready ? 'off' : 'idle'}" aria-hidden="true"></span>
           <strong>${esc(label)}</strong>
-          <span class="vm-auth-state ${a.vm_ready ? 'off' : ''}">${esc(state)}</span>
+          <span class="vm-auth-state ${a.vm_ready && !ghSavedForVm ? 'off' : ''}">${esc(state)}</span>
           <button type="button" class="approve" onclick="startVmLogin('${esc(id)}')" ${a.vm_ready ? '' : 'disabled'}>Authorize</button>
         </div>`;
     }

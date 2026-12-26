@@ -916,6 +916,7 @@ class HolodeckTest(unittest.TestCase):
                 self.assertIn("vmStatus.onboarding_state", page_html)
                 self.assertIn("fetch('/api/ui/vm/onboarding'", page_html)
                 self.assertNotIn("yolodesk-first-use", page_html)
+                self.assertIn("Saved for VM", page_html)
                 self.assertIn("Build &amp; start VM", page_html)
                 self.assertIn("if (!ghReady)", page_html)
                 self.assertIn("Authorize GitHub first.", page_html)

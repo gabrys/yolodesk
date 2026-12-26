@@ -119,6 +119,28 @@ class FirstUseSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VM must be ready"):
             self.vm.set_onboarding_state("complete")
 
+    def test_first_use_build_enables_autostart_by_default(self):
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        original_exists = vm_manager.Path.exists
+
+        def exists(path):
+            return True if path == Path("/dev/kvm") else original_exists(path)
+
+        with (
+            patch.object(vm_manager.Path, "exists", exists),
+            patch.object(vm_manager, "build_base_image"),
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+        ):
+            self.vm.build_base(ram_gb=8, install_agents=[])
+
+        self.assertTrue(self.vm.get_autostart())
+
     def test_build_can_start_vm_when_image_is_ready(self):
         class ImmediateThread:
             def __init__(self, *, target, **_kwargs):
@@ -374,6 +396,27 @@ class LoginSessionTests(unittest.TestCase):
         session._handle_line("Continue without it (you manage Git credentials yourself)")
 
         self.assertEqual(self.sent, ["\x1b[B\r"])
+
+    def test_host_github_login_syncs_saved_credentials_to_running_vm(self):
+        session = vm_manager.LoginSession(self.vm, "gh", host_gh=True)
+        with tempfile.TemporaryDirectory(dir=self.vm.secrets_dir) as config_dir:
+            Path(config_dir, "hosts.yml").write_text(
+                "github.com:\n    user: octo\n    oauth_token: ghp_private\n"
+            )
+            session._host_gh_config_dir = Path(config_dir)
+            with (
+                patch.object(self.vm, "restore_agent_credentials") as restore,
+                patch.object(self.vm, "setup_gh_git") as setup_git,
+                patch.object(self.vm, "sync_copilot_login", return_value=None) as copilot,
+                patch.object(self.vm, "fill_git_identity") as fill_identity,
+            ):
+                session._finish_login()
+
+        restore.assert_called_once_with()
+        setup_git.assert_called_once_with()
+        copilot.assert_called_once_with()
+        fill_identity.assert_called_once_with()
+        self.assertIn("GitHub credentials saved for the VM.", session.status()["logs"])
 
     def test_rejected_callback_is_shown_as_error_and_not_pasted(self):
         res = self.submit_with(0, STATE_MISMATCH)

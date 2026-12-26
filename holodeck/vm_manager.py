@@ -716,6 +716,17 @@ class LoginSession:
                         raise ValueError("GitHub login configuration is unavailable.")
                     self.vm.save_host_github_credentials(self._host_gh_config_dir)
                     self._log("GitHub credentials saved for the VM.")
+                    with self.vm._lock:
+                        guest_ready = self.vm._state == "ready" and self.vm._ssh_port is not None
+                    if guest_ready:
+                        try:
+                            self.vm.restore_agent_credentials()
+                            self.vm.setup_gh_git()
+                            error = self.vm.sync_copilot_login()
+                            self._log(f"Copilot sign-in failed: {error}" if error else "Copilot is signed in.")
+                            self.vm.fill_git_identity()
+                        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                            self._log(f"Could not sync GitHub credentials into the running VM: {exc}")
                 else:
                     self.vm.setup_gh_git()
                     self._log("Signing in to Copilot with the GitHub CLI token...")
@@ -1841,7 +1852,10 @@ class ManagedVM:
                 raise ValueError("/dev/kvm is not available in this container")
             if ram_gb is not None:
                 self._save_first_use_options(ram_gb, install_agents)
-            self._write_state({"onboarding_state": "active"})
+            state_updates = {"onboarding_state": "active"}
+            if ram_gb is not None and "autostart" not in self._read_state():
+                state_updates["autostart"] = True
+            self._write_state(state_updates)
             self._state = "building"
             self._error = None
             self._stop_event.clear()
