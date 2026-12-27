@@ -114,8 +114,13 @@ def _tmux_setup_script() -> str:
 #!/usr/bin/env bash
 set -euo pipefail
 
-cat > /etc/tmux.conf <<'EOF'
+FLYNN_RUNTIME_DIR="/run/user/$(id -u flynn)"
+loginctl enable-linger flynn
+
+cat > /etc/tmux.conf <<EOF
 set-environment -g PATH "/opt/yolodesk/bin:/home/flynn/.local/bin:/usr/local/bin:/usr/bin:/bin"
+set-environment -g XDG_RUNTIME_DIR "$FLYNN_RUNTIME_DIR"
+set-environment -g DBUS_SESSION_BUS_ADDRESS "unix:path=$FLYNN_RUNTIME_DIR/bus"
 set -g window-style 'bg=#000000'
 EOF
 chmod 0644 /etc/tmux.conf

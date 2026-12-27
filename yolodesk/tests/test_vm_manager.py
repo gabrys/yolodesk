@@ -13,6 +13,18 @@ with patch.object(sys, "path", [str(ROOT), *sys.path]):
     import vm_manager
 
 
+class TmuxSetupTests(unittest.TestCase):
+    def test_setup_configures_the_flynn_user_bus_environment(self):
+        setup_script = vm_manager._tmux_setup_script()
+        self.assertIn('FLYNN_RUNTIME_DIR="/run/user/$(id -u flynn)"', setup_script)
+        self.assertIn("loginctl enable-linger flynn", setup_script)
+        self.assertIn('set-environment -g XDG_RUNTIME_DIR "$FLYNN_RUNTIME_DIR"', setup_script)
+        self.assertIn(
+            'set-environment -g DBUS_SESSION_BUS_ADDRESS "unix:path=$FLYNN_RUNTIME_DIR/bus"',
+            setup_script,
+        )
+
+
 class CreateRepoTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
