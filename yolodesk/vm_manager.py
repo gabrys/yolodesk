@@ -579,7 +579,11 @@ class LoginSession:
                     if not self._url or len(candidate) > len(self._url):
                         self._url = candidate
         if self.provider == "agy":
-            if "google oauth" in line.lower() and not self._agy_enter_sent:
+            low = line.lower()
+            if (
+                ("google oauth" in low or "continue with google" in low)
+                and not self._agy_enter_sent
+            ):
                 self._agy_enter_sent = True
                 self.send_raw("\r")
         if self.provider in ("gh", "codex"):

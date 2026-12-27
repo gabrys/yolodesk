@@ -509,6 +509,15 @@ class LoginSessionTests(unittest.TestCase):
 
         self.assertEqual(self.sent, ["\x1b[B\r"])
 
+    def test_agy_login_automatically_selects_continue_with_google(self):
+        session = vm_manager.LoginSession(self.vm, "agy")
+        session.send_raw = self.sent.append
+
+        session._handle_line("> 1. Continue with Google")
+        session._handle_line("> 1. Continue with Google")
+
+        self.assertEqual(self.sent, ["\r"])
+
     def test_github_login_sets_up_git_and_copilot_and_backs_up(self):
         session = vm_manager.LoginSession(self.vm, "gh")
         with (
