@@ -3343,6 +3343,7 @@ UI_HTML = """<!doctype html>
 <link rel="stylesheet" href="/assets/xterm-5.5.0/xterm.css" />
 <script src="/assets/xterm-5.5.0/xterm.js" defer></script>
 <script src="/assets/xterm-5.5.0/addon-web-links-0.11.0.js" defer></script>
+<script src="/assets/xterm-5.5.0/addon-unicode-graphemes-0.4.0.js" defer></script>
 <link id="favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2 4 6v9c0 7.5 5.1 13.4 12 15 6.9-1.6 12-7.5 12-15V6z' fill='%23238636'/><path d='m10 16 4 4 8-8' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
 <style>
   :root {
@@ -6762,6 +6763,17 @@ function restoreSessionsView() {
   sessionGridOpen = prefGet(SESSION_GRID_PREF_KEY) === '1';
 }
 
+// xterm defaults to Unicode 6 widths, which give emoji such as ❌ and ✅ one column where
+// tmux and the applications in it use two, shifting the rest of the row. The graphemes addon
+// also widens sequences such as ⚠️, which addon-unicode11 leaves at one. Its API is proposed.
+function createTerminal(options) {
+  const terminal = new window.Terminal({ ...options, allowProposedApi: true });
+  if (window.UnicodeGraphemesAddon) {
+    terminal.loadAddon(new window.UnicodeGraphemesAddon.UnicodeGraphemesAddon());
+  }
+  return terminal;
+}
+
 const GRID_TILE_MAX_FONT = 12;
 const GRID_TILE_FONT_FAMILY = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 let gridCellRatioProbe = 0;
@@ -6834,7 +6846,7 @@ function paintGridTileScreen(gridState, tile, frame, force = false) {
   const lines = compactSessionRows(frame, visibleRows);
   const rows = lines.length;
   if (!tile.terminal) {
-    tile.terminal = new window.Terminal({
+    tile.terminal = createTerminal({
       cols: frame.cols, rows, fontSize,
       theme: { background: '#0d1117', foreground: '#e6edf3' },
       disableStdin: true, convertEol: true, scrollback: 0, cursorInactiveStyle: 'none',
@@ -7347,7 +7359,7 @@ function paintSessionScreen(selection, frame, scrollToBottom = false) {
   const rows = lines.length;
   const oldCols = selection.terminal?.cols;
   if (!selection.terminal) {
-    selection.terminal = new window.Terminal({
+    selection.terminal = createTerminal({
       cols: frame.cols, rows, theme: { background: '#0d1117', foreground: '#e6edf3' },
       disableStdin: true, convertEol: true, scrollback: 0, cursorInactiveStyle: 'none',
       fontFamily: SESSION_PREVIEW_FONT,
@@ -9540,7 +9552,7 @@ function openVmTerminal(mode = 'shell') {
   host.replaceChildren();
   const cols = Math.max(40, Math.min(140, Math.floor((host.clientWidth - 16) / 7.8) || 80));
   const rows = 24;
-  const term = new window.Terminal({
+  const term = createTerminal({
     cols,
     rows,
     cursorBlink: true,
@@ -10912,6 +10924,7 @@ def make_handler(
         "/assets/xterm-5.5.0/xterm.js": ("lib/xterm.js", "text/javascript"),
         "/assets/xterm-5.5.0/xterm.css": ("css/xterm.css", "text/css"),
         "/assets/xterm-5.5.0/addon-web-links-0.11.0.js": ("lib/addon-web-links-0.11.0.js", "text/javascript"),
+        "/assets/xterm-5.5.0/addon-unicode-graphemes-0.4.0.js": ("lib/addon-unicode-graphemes-0.4.0.js", "text/javascript"),
     }
     xterm_dir = Path(__file__).resolve().parent / "vendor" / "xterm-5.5.0"
 
