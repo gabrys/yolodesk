@@ -1549,13 +1549,14 @@ class ManagedVM:
             "    if claude_ok: claude_detail = 'Credentials found'\n"
             "out['claude'] = {'authenticated': claude_ok, 'detail': claude_detail}\n"
             "agy_dir = Path.home() / '.gemini' / 'antigravity-cli'\n"
-            "agy_ok = any(agy_dir.glob('*oauth*')) or (agy_dir / 'credentials.json').is_file() or any(Path.home().glob('.config/antigravity/*'))\n"
+            "p_agy = subprocess.run(['agy', 'login', '--status'], env=env, capture_output=True, text=True, timeout=8)\n"
+            "agy_ok = p_agy.returncode == 0\n"
             "agy_email = None\n"
             "try:\n"
             "    agy_email = json.loads((agy_dir / 'antigravity-oauth-token').read_text()).get('id_token_email')\n"
             "except Exception:\n"
             "    pass\n"
-            "out['agy'] = {'authenticated': bool(agy_ok), 'detail': str(agy_email or 'Credentials found') if agy_ok else 'Not logged in'}\n"
+            "out['agy'] = {'authenticated': agy_ok, 'detail': str(agy_email or 'Logged in') if agy_ok else 'Not logged in'}\n"
             "p_cx = subprocess.run(['codex', 'login', 'status'], env=env, capture_output=True, text=True, timeout=8)\n"
             "cx_txt = (p_cx.stdout + '\\n' + p_cx.stderr).strip()\n"
             "out['codex'] = {'authenticated': p_cx.returncode == 0, 'detail': cx_txt.splitlines()[0] if cx_txt else ('Logged in' if p_cx.returncode == 0 else 'Not logged in')}\n"
@@ -1599,7 +1600,7 @@ class ManagedVM:
         elif mode == "claude":
             remote_cmd = env_prefix + "exec claude auth login || exec claude"
         elif mode == "agy":
-            remote_cmd = env_prefix + "exec agy"
+            remote_cmd = env_prefix + "exec agy login --no-browser"
         elif mode == "codex":
             remote_cmd = env_prefix + "exec codex login --device-auth"
         elif mode == "gh":

@@ -377,18 +377,30 @@ class AuthStatusTests(unittest.TestCase):
             agy_dir = Path(home) / ".gemini" / "antigravity-cli"
             agy_dir.mkdir(parents=True)
             token = agy_dir / "antigravity-oauth-token"
-            for content, detail in (
-                (None, "Not logged in"),
-                ('{"id_token_email": "me@example.com"}', "me@example.com"),
-                ('{"token": {}}', "Credentials found"),
-                ("not json", "Credentials found"),
+            for content, status_code, expected in (
+                (None, 1, {"authenticated": False, "detail": "Not logged in"}),
+                ('{"id_token_email": "me@example.com"}', 0,
+                 {"authenticated": True, "detail": "me@example.com"}),
+                ('{"token": {}}', 1, {"authenticated": False, "detail": "Not logged in"}),
+                ("not json", 1, {"authenticated": False, "detail": "Not logged in"}),
             ):
                 if content is not None:
                     token.write_text(content)
-                ns = {"json": json, "Path": Path, "out": {}}
+                status_proc = subprocess.CompletedProcess(
+                    ["agy", "login", "--status"], status_code, "", "",
+                )
+                ns = {
+                    "json": json,
+                    "Path": Path,
+                    "out": {},
+                    "env": {},
+                    "subprocess": type("SubprocessStub", (), {
+                        "run": staticmethod(lambda *args, **kwargs: status_proc),
+                    }),
+                }
                 with patch.object(Path, "home", return_value=Path(home)):
                     exec(agy_code, ns)
-                self.assertEqual(ns["out"]["agy"], {"authenticated": content is not None, "detail": detail})
+                self.assertEqual(ns["out"]["agy"], expected)
 
 
 class HostRamUsageTests(unittest.TestCase):
@@ -499,6 +511,11 @@ class LoginSessionTests(unittest.TestCase):
         command = self.vm.ssh_pty_command("gh", wide_login=True)
 
         self.assertIn("gh auth login -h github.com -p https -w --insecure-storage", command[-1])
+
+    def test_guest_agy_login_uses_explicit_no_browser_login(self):
+        command = self.vm.ssh_pty_command("agy", wide_login=True)
+
+        self.assertIn("exec agy login --no-browser", command[-1])
 
     def test_github_login_skips_git_credential_helper_prompt(self):
         session = vm_manager.LoginSession(self.vm, "gh")
