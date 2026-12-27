@@ -122,6 +122,9 @@ cat > /etc/tmux.conf <<EOF
 set-environment -g PATH "/opt/yolodesk/bin:/home/flynn/.local/bin:/usr/local/bin:/usr/bin:/bin"
 set-environment -g XDG_RUNTIME_DIR "$FLYNN_RUNTIME_DIR"
 set-environment -g DBUS_SESSION_BUS_ADDRESS "unix:path=$FLYNN_RUNTIME_DIR/bus"
+# agy keeps its login in a file over SSH, but looks for a keyring elsewhere. The VM has none,
+# so without this a login made over SSH (Accounts) is not seen in tmux.
+set-environment -g AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1
 set -g window-style 'bg=#000000'
 EOF
 chmod 0644 /etc/tmux.conf
@@ -162,6 +165,7 @@ chmod 0644 /etc/systemd/system/flynn-tmux.service /etc/profile.d/flynn-tmux.sh
 systemctl daemon-reload
 systemctl enable --now flynn-tmux.service
 su - flynn -c 'tmux -L persistent set-environment -g PATH "/opt/yolodesk/bin:/home/flynn/.local/bin:/usr/local/bin:/usr/bin:/bin"' || true
+su - flynn -c 'tmux -L persistent set-environment -g AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1' || true
 """
 
 
@@ -332,6 +336,7 @@ Group=flynn
 WorkingDirectory=/home/flynn
 Environment=HOME=/home/flynn
 Environment=PATH=/opt/yolodesk/bin:/home/flynn/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 EnvironmentFile=/etc/yolodesk-agent/agent.env
 ExecStart=/usr/bin/python3 /opt/yolodesk/agent/yolodesk_agent.py
 Restart=always
@@ -1550,14 +1555,11 @@ class ManagedVM:
             "    claude_ok = claude_creds.is_file() and claude_creds.stat().st_size > 10\n"
             "    if claude_ok: claude_detail = 'Credentials found'\n"
             "out['claude'] = {'authenticated': claude_ok, 'detail': claude_detail}\n"
-            "agy_dir = Path.home() / '.gemini' / 'antigravity-cli'\n"
             "p_agy = subprocess.run(['agy', 'login', '--status'], env=env, capture_output=True, text=True, timeout=8)\n"
             "agy_ok = p_agy.returncode == 0\n"
-            "agy_email = None\n"
-            "try:\n"
-            "    agy_email = json.loads((agy_dir / 'antigravity-oauth-token').read_text()).get('id_token_email')\n"
-            "except Exception:\n"
-            "    pass\n"
+            # agy 1.6.4 prints "Signed in as <email> (Google OAuth).".
+            "agy_m = re.search(r'Signed in as ([^\\s@]+@[^\\s@]+)', (p_agy.stdout or '') + (p_agy.stderr or ''))\n"
+            "agy_email = agy_m.group(1) if agy_m else None\n"
             "out['agy'] = {'authenticated': agy_ok, 'detail': str(agy_email or 'Logged in') if agy_ok else 'Not logged in'}\n"
             "p_cx = subprocess.run(['codex', 'login', 'status'], env=env, capture_output=True, text=True, timeout=8)\n"
             "cx_txt = (p_cx.stdout + '\\n' + p_cx.stderr).strip()\n"

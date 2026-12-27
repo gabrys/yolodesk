@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,18 @@ class TmuxSetupTests(unittest.TestCase):
         self.assertIn(
             'set-environment -g DBUS_SESSION_BUS_ADDRESS "unix:path=$FLYNN_RUNTIME_DIR/bus"',
             setup_script,
+        )
+
+    def test_agy_uses_the_same_token_storage_in_tmux_and_the_agent_as_over_ssh(self):
+        setup_script = vm_manager._tmux_setup_script()
+        conf = setup_script[setup_script.index("cat > /etc/tmux.conf"):setup_script.index("chmod 0644 /etc/tmux.conf")]
+        setting = "set-environment -g AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1"
+        self.assertIn(setting, conf)
+        # A tmux server that is already running does not read the file again.
+        self.assertIn(f"tmux -L persistent {setting}", setup_script)
+        self.assertIn(
+            "Environment=AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1\n",
+            vm_manager._agent_setup_script("default", 8788, "token"),
         )
 
 
@@ -398,35 +411,17 @@ class AuthStatusTests(unittest.TestCase):
             exec(gh_code, ns)
             self.assertEqual(ns["out"]["gh"], expected)
 
-        agy_code = code[code.index("agy_dir = "):code.index("p_cx = ")]
-        with tempfile.TemporaryDirectory() as home:
-            agy_dir = Path(home) / ".gemini" / "antigravity-cli"
-            agy_dir.mkdir(parents=True)
-            token = agy_dir / "antigravity-oauth-token"
-            for content, status_code, expected in (
-                (None, 1, {"authenticated": False, "detail": "Not logged in"}),
-                ('{"id_token_email": "me@example.com"}', 0,
-                 {"authenticated": True, "detail": "me@example.com"}),
-                ('{"token": {}}', 1, {"authenticated": False, "detail": "Not logged in"}),
-                ("not json", 1, {"authenticated": False, "detail": "Not logged in"}),
-            ):
-                if content is not None:
-                    token.write_text(content)
-                status_proc = subprocess.CompletedProcess(
-                    ["agy", "login", "--status"], status_code, "", "",
-                )
-                ns = {
-                    "json": json,
-                    "Path": Path,
-                    "out": {},
-                    "env": {},
-                    "subprocess": type("SubprocessStub", (), {
-                        "run": staticmethod(lambda *args, **kwargs: status_proc),
-                    }),
-                }
-                with patch.object(Path, "home", return_value=Path(home)):
-                    exec(agy_code, ns)
-                self.assertEqual(ns["out"]["agy"], expected)
+        agy_code = code[code.index("p_agy = "):code.index("p_cx = ")]
+        for returncode, stdout, expected in (
+            (0, "Signed in as me@example.com (Google OAuth).\n", {"authenticated": True, "detail": "me@example.com"}),
+            (0, "Signed in.\n", {"authenticated": True, "detail": "Logged in"}),
+            (1, "", off),
+        ):
+            status_proc = subprocess.CompletedProcess(["agy", "login", "--status"], returncode, stdout, "")
+            ns = {"re": re, "out": {}, "env": {}, "subprocess": subprocess}
+            with patch.object(subprocess, "run", return_value=status_proc):
+                exec(agy_code, ns)
+            self.assertEqual(ns["out"]["agy"], expected)
 
 
 class HostRamUsageTests(unittest.TestCase):
