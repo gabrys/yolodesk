@@ -9228,11 +9228,24 @@ function renderProjectsView(app) {
         </div>
         <div id="projects-form-host"></div>
         <div id="projects-list"></div>
+        <div id="vm-repos-card" class="card">
+          ${renderVmReposCardBody()}
+        </div>
       </div>`;
     renderProjectForm();
     fetchKnownHosts();
+    fetchVmStatus();
+    fetchVmRepos();
+    updateVmReposCard();
+    updateProjectsReposCardState();
+    prefillVmNewRepoOwner();
   }
   renderProjectsList();
+}
+
+// Repositories are cloned inside the VM, so the card is inactive until the VM is ready.
+function updateProjectsReposCardState() {
+  document.getElementById('vm-repos-card')?.classList.toggle('vm-card-dim', vmStatus?.state !== 'ready');
 }
 
 let vmStatus = null;
@@ -9509,7 +9522,7 @@ function updateVmOnboarding() {
       ${vmSetupStep === 'project' ? `<h2>Create your first project</h2>
       <p class="meta">Sessions are started in a project. Choose its name and the working directories in the VM.</p>`
       : `<h2>Add GitHub repositories</h2>
-      <p class="meta">The VM is running and GitHub is connected. Choose repositories to clone into the VM; you can add more later on the VM tab.</p>`}
+      <p class="meta">The VM is running and GitHub is connected. Choose repositories to clone into the VM; you can add more later on the Projects tab.</p>`}
       ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`);
     return;
   }
@@ -10161,6 +10174,7 @@ async function fetchVmStatus() {
     updateVmView();
     updateVmAuthCard();
   }
+  else if (activeTab === 'projects') updateProjectsReposCardState();
   else if (activeTab === 'setup') updateVmOnboarding();
 }
 
@@ -10418,8 +10432,6 @@ function updateVmView() {
   termBtns.forEach(btn => { btn.disabled = st !== 'ready' && !vmTerm; });
   const authCard = document.getElementById('vm-auth-card');
   if (authCard) authCard.classList.toggle('vm-card-dim', st !== 'ready');
-  const reposCard = document.getElementById('vm-repos-card');
-  if (reposCard) reposCard.classList.toggle('vm-card-dim', st !== 'ready');
   if (editor && !vmConfigDirty && typeof s.config_toml === 'string' && editor.value !== s.config_toml) {
     editor.value = s.config_toml;
   }
@@ -10467,7 +10479,7 @@ function updateVmView() {
   }
 }
 
-// Used by the VM tab and by the setup page; only one of them is in the document at a time.
+// Used by the Projects tab and by the setup page; only one of them is in the document at a time.
 function renderVmReposCardBody() {
   return `
           <div class="vm-head"><strong>Repositories (~/git/)</strong></div>
@@ -10586,9 +10598,6 @@ function renderVmView(app) {
           </div>
           <p id="vm-auth-msg" class="vm-msg" role="status"></p>
         </div>
-        <div id="vm-repos-card" class="card">
-          ${renderVmReposCardBody()}
-        </div>
         <div class="card">
           <details id="vm-config-details">
             <summary class="vm-auth-row"><strong>Configuration (config.toml)</strong></summary>
@@ -10603,13 +10612,10 @@ function renderVmView(app) {
     fetchVmStatus();
     fetchVmAuth();
     fetchVmLoginStatus();
-    fetchVmRepos();
   }
   updateVmView();
   updateVmAuthCard();
   updateVmLoginBox();
-  updateVmReposCard();
-  prefillVmNewRepoOwner();
 }
 
 function render() {
@@ -10724,7 +10730,7 @@ function render() {
 }
 
 setTab(tabFromPath(), false);
-if (activeTab !== 'vm' && activeTab !== 'setup') fetchVmStatus();
+if (activeTab !== 'vm' && activeTab !== 'projects' && activeTab !== 'setup') fetchVmStatus();
 fetchState();
 // Header dot: green while GET /api/status answers OK, red otherwise.
 let statusChecking = false;
@@ -10761,7 +10767,7 @@ setInterval(() => { if (activeTab === 'usage' || ++usageTick % 5 === 0) fetchUsa
 fetchUsage();
 setInterval(() => { if (activeTab === 'sessions') fetchSessions(); }, 10000);
 setInterval(() => {
-  if (activeTab === 'vm' || activeTab === 'setup') {
+  if (activeTab === 'vm' || activeTab === 'projects' || activeTab === 'setup') {
     fetchVmStatus();
     if (vmLogin?.active) fetchVmLoginStatus();
   }
