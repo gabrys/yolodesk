@@ -2240,6 +2240,36 @@ class YolodeskTest(unittest.TestCase):
         store.add_rule(yolodesk.Rule(id="allow-a2", kind="path_prefix", tool="*", action="allow", prefix="/a/*", mode="ro"))
         self.assertEqual(store.match("Read", {"file_path": "/a/x"}, record_hit=False).id, "deny-a")
 
+    def test_builtin_curl_and_wget_rules_require_url_before_options(self) -> None:
+        store = yolodesk.RuleStore(Path(self.tmp.name) / "rules.json")
+        for command, rule_id in (
+            ("curl -fsSL https://example.com/file", "builtin-curl-url-first"),
+            ("wget --quiet https://example.com/file", "builtin-wget-url-first"),
+        ):
+            with self.subTest(command=command):
+                rule = store.match("Bash", {"command": command}, record_hit=False)
+                self.assertIsNotNone(rule)
+                self.assertEqual(rule.id, rule_id)
+                self.assertEqual(rule.action, "deny")
+                self.assertIn("URL first", rule.reason)
+
+        for command in (
+            "curl https://example.com/file --silent",
+            "wget https://example.com/file --quiet",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(store.match("Bash", {"command": command}, record_hit=False))
+
+        # A saved allow cannot override these hard-coded denials.
+        store.add_rule(yolodesk.Rule(
+            id="allow-curl", kind="command_prefix", tool="Bash",
+            action="allow", prefix="curl *",
+        ))
+        self.assertEqual(
+            store.match("Bash", {"command": "curl -s https://example.com"}, record_hit=False).action,
+            "deny",
+        )
+
     def test_rule_with_opposite_action_is_replaced(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -2435,6 +2465,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertIn("const score = typeof g.score === 'number' ? g.score : null;", page_html)
         # Meters are named after the agent preset drawing on the group.
         self.assertIn("const presets = agentPresetsOfGroup(key, p, g);", page_html)
+        self.assertIn("!presetNames.some(agentPresetAvailable)", page_html)
         self.assertNotIn("HEADER_USAGE_SHORT", page_html)
         self.assertIn("if (score < -15) return 'pace-roomy';", page_html)
         self.assertIn("return score <= 20 ? 'pace-ahead' : 'pace-far-ahead';", page_html)

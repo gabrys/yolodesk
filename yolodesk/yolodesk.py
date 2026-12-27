@@ -1213,6 +1213,26 @@ class Rule:
         )
 
 
+BUILTIN_COMMAND_RULES = (
+    Rule(
+        id="builtin-curl-url-first",
+        kind="command_prefix",
+        tool="Bash",
+        action="deny",
+        prefix="curl -* *",
+        reason="Put the URL first in the curl command so Yolodesk can filter by URL.",
+    ),
+    Rule(
+        id="builtin-wget-url-first",
+        kind="command_prefix",
+        tool="Bash",
+        action="deny",
+        prefix="wget -* *",
+        reason="Put the URL first in the wget command so Yolodesk can filter by URL.",
+    ),
+)
+
+
 class RuleStore:
     """Thread-safe JSON-backed rule store."""
 
@@ -1255,6 +1275,9 @@ class RuleStore:
         """The most specific matching rule wins; on equal specificity deny
         beats allow, then the newest rule wins. So [deny `git *`] +
         [allow `git status *`] allows `git status` but no other git command."""
+        for rule in BUILTIN_COMMAND_RULES:
+            if rule.matches(tool, arguments):
+                return rule
         with self._lock:
             self._prune_expired_locked()
             best: Rule | None = None
@@ -4594,6 +4617,9 @@ function renderHeaderUsage() {
   const data = usage && usage.data;
   const items = [];
   for (const [key, p] of Object.entries((data && data.providers) || {})) {
+    const presetNames = Object.keys(AGENT_PRESETS)
+      .filter(name => AGENT_PRESETS[name].provider === key);
+    if (presetNames.length && !presetNames.some(agentPresetAvailable)) continue;
     if (p.error) {
       items.push(huMeter(key, p.name, null, '', p.name + ': ' + p.error));
       continue;
