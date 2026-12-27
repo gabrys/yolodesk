@@ -2715,13 +2715,15 @@ class YolodeskTest(unittest.TestCase):
                 ".session-grid-tile:has(> .session-grid-tile-body > .session-grid-preview:empty) {",
                 page_html,
             )
-            # Five or more tiles get a fixed column count: auto-fit would count columns by their
+            # Three, five or more tiles get a fixed column count: auto-fit would count columns by their
             # maximum (terminal) width and stack wide terminals in a single column.
             grid_css = page_html[page_html.index("  .session-grid-body {"):page_html.index("  .session-terminal-content {")]
             self.assertNotIn("repeat(auto-fit", grid_css)
             wide, narrow = grid_css.split("@media (max-width: 1100px) {")
             self.assertIn("grid-template-columns: repeat(3, var(--grid-col));", wide.split("}")[0])
             self.assertIn(".session-grid-body { grid-template-columns: repeat(2, var(--grid-col)); }", narrow)
+            # Three tiles follow the same widths: side by side above 1100px.
+            self.assertNotIn("data-count=\"3\"", grid_css)
             self.assertNotIn("var(--preview-grid-width, 900px)", page_html)
             self.assertNotIn('id="session-project-filter"', page_html)
             self.assertIn('class="ghost icon-btn session-grid-open"', page_html)

@@ -3972,11 +3972,7 @@ UI_HTML = """<!doctype html>
   }
   .session-grid-body[data-count="1"] { grid-template-columns: var(--grid-col); grid-auto-rows: clamp(300px, 60vh, 640px); }
   .session-grid-body[data-count="2"] { grid-template-columns: repeat(2, var(--grid-col)); grid-auto-rows: clamp(300px, 55vh, 560px); }
-  .session-grid-body[data-count="3"],
   .session-grid-body[data-count="4"] { grid-template-columns: repeat(2, var(--grid-col)); }
-  @media (min-width: 1400px) {
-    .session-grid-body[data-count="3"] { grid-template-columns: repeat(3, var(--grid-col)); }
-  }
   /* Empty grid: size the row to the placeholder so it matches the list-view empty state. */
   .session-grid-body[data-count="0"] { grid-template-columns: 1fr; grid-auto-rows: auto; }
   .session-grid-empty { grid-column: 1 / -1; }
@@ -4039,7 +4035,6 @@ UI_HTML = """<!doctype html>
     .session-grid-body,
     .session-grid-body[data-count="1"],
     .session-grid-body[data-count="2"],
-    .session-grid-body[data-count="3"],
     .session-grid-body[data-count="4"] {
       grid-template-columns: 1fr; grid-auto-rows: clamp(200px, 36vh, 320px);
     }
