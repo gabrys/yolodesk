@@ -4288,6 +4288,9 @@ UI_HTML = """<!doctype html>
     padding: 0 4px; background: transparent; color: var(--muted); font-size: 14px; line-height: 1;
   }
   .project-dir-chip button:hover { color: #ffa198; }
+  .project-dir-chip .repo-state, .session-dir-suggestions .repo-state { color: var(--muted); font-size: 11.5px; }
+  .session-dir-suggestions .repo-state { margin-left: 8px; }
+  .project-dir-chip .repo-state.failed { color: #ffa198; }
   .project-form-actions { display: flex; align-items: center; gap: 8px; }
   .project-field-label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .project-color-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -8544,11 +8547,15 @@ function renderApprovalQueue(pendingCount) {
 let projectFormOpen = false;
 let editingProjectId = null;
 let projectFormDirectories = [];
+// Directories of the open form that are repositories to clone on Save: path -> { repo, create }.
+let projectFormRepos = new Map();
 let projectFormSaving = false;
 let knownHosts = [];
 // Hosts whose agent reported within the last couple of minutes (green dot).
 let activeHosts = [];
 let defaultKnownHost = '';
+// The managed VM's host: the only one repositories can be cloned on.
+let vmKnownHost = '';
 let projectHostMenuOpen = false;
 let projectHostActiveIndex = -1;
 let projectDirSuggestions = [];
@@ -8568,6 +8575,132 @@ function sortProjectDirectories(dirs) {
   return (Array.isArray(dirs) ? dirs : []).slice()
     .sort((a, b) => String(a || '').localeCompare(String(b || ''), undefined, { sensitivity: 'base' })
       || String(a || '').localeCompare(String(b || '')));
+}
+
+function projectFormOnVm() {
+  return Boolean(vmKnownHost) && document.getElementById('project-host-select')?.value === vmKnownHost;
+}
+
+function isDirectoryPath(value) {
+  return /^[~/]/.test(value);
+}
+
+function repoDirectory(repo) {
+  return '~/git/' + repo.split('/')[1];
+}
+
+const REPO_NAME_RE = /^[A-Za-z0-9._-]+[/][A-Za-z0-9._-]+$/;
+const REPO_STATE_LABELS = { cloned: 'cloned', cloning: 'cloning…', failed: 'clone failed', pending: 'not cloned' };
+
+// Repositories matching the typed text: the VM's own first, then the rest of the GitHub account.
+function projectRepoSuggestions(rawValue) {
+  if (!projectFormOnVm()) return [];
+  const typed = String(rawValue || '').trim();
+  const q = typed.toLowerCase();
+  const added = vmRepos?.repos || [];
+  const known = new Set(added.map(r => r.repo.toLowerCase()));
+  const items = added.map(r => ({ repo: r.repo, hint: REPO_STATE_LABELS[r.state] || '' }));
+  if (vmStatus?.state === 'ready') {
+    for (const repo of vmGithubRepos) {
+      if (known.has(repo.toLowerCase())) continue;
+      known.add(repo.toLowerCase());
+      items.push({ repo, hint: 'clone to ' + repoDirectory(repo) });
+    }
+  }
+  const found = items
+    .filter(item => item.repo.toLowerCase().includes(q) && !projectFormDirectories.includes(repoDirectory(item.repo)))
+    .slice(0, 30);
+  const login = vmAuth?.gh?.login;
+  const name = typed.includes('/') || !login ? typed : login + '/' + typed;
+  // Offered only once the account's repositories are known, so an existing one is not offered as new.
+  if (typed && vmGithubReposLoaded && vmStatus?.state === 'ready'
+      && REPO_NAME_RE.test(name) && !known.has(name.toLowerCase())) {
+    found.push({ repo: name, create: true, hint: 'create private repository' });
+  }
+  return found;
+}
+
+// What an empty field suggests: repositories if there are any, the home directory otherwise.
+function emptyProjectDirectoryQuery() {
+  return projectRepoSuggestions('').length ? '' : '~/';
+}
+
+// The host, the VM's repositories or the GitHub list changed under the open form.
+function updateProjectDirectoryField() {
+  const input = document.getElementById('project-dir-input');
+  if (!input) return;
+  const onVm = projectFormOnVm();
+  input.placeholder = onVm ? '~/path or GitHub repository' : '~/ or /path/to/dir';
+  input.setAttribute('aria-label', onVm ? 'Working directory or GitHub repository' : 'Working directory');
+  renderProjectFormDirectories();
+  if (document.activeElement === input && onVm && !isDirectoryPath(input.value)
+      && projectDirSuggestionIndex < 0) {
+    fetchProjectDirectorySuggestions(input.value || emptyProjectDirectoryQuery(), true);
+  }
+}
+
+function setProjectFormError(message) {
+  const errEl = document.getElementById('project-form-error');
+  if (errEl) errEl.textContent = message;
+}
+
+// Adds a repository's ~/git directory to the form. Cloning or creating it waits for Save.
+function addProjectRepo(repo, create = false) {
+  const dir = repoDirectory(repo);
+  const added = (vmRepos?.repos || []).find(r => r.repo.toLowerCase() === repo.toLowerCase());
+  const other = projectFormRepos.get(dir)?.repo
+    || (vmRepos?.repos || []).find(r => '~/git/' + r.dir === dir)?.repo;
+  if (other && other.toLowerCase() !== repo.toLowerCase()) {
+    setProjectFormError(`Cannot add ${repo}: ${dir} is already used by ${other}.`);
+    return false;
+  }
+  if (added?.state !== 'cloned') {
+    if (vmStatus?.state !== 'ready') {
+      setProjectFormError('Start the VM to clone a repository.');
+      return false;
+    }
+    projectFormRepos.set(dir, { repo: added?.repo || repo, create: create && !added });
+  }
+  if (!projectFormDirectories.includes(dir)) {
+    projectFormDirectories = sortProjectDirectories([...projectFormDirectories, dir]);
+  }
+  setProjectFormError('');
+  renderProjectFormDirectories();
+  return true;
+}
+
+// Creates and clones what the form is waiting for; returns an error message, or ''.
+async function saveProjectFormRepos() {
+  if (!projectFormRepos.size) return '';
+  if (!projectFormOnVm()) {
+    return 'Repositories can only be cloned in the VM. Pick its host or remove them.';
+  }
+  const post = async (action, body) => {
+    const res = await fetch('/api/ui/vm/repos/' + action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'default', ...body }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not add the repository.');
+    applyVmRepos(data);
+  };
+  try {
+    for (const [dir, item] of [...projectFormRepos]) {
+      if (!item.create) continue;
+      await post('create', { repo: item.repo });
+      vmGithubReposLoaded = false;
+      // Created and cloning: saving again after a later error must not create it twice.
+      projectFormRepos.delete(dir);
+    }
+    if (projectFormRepos.size) {
+      await post('add', { repos: [...projectFormRepos.values()].map(item => item.repo) });
+      projectFormRepos.clear();
+    }
+  } catch (error) {
+    return error?.message || String(error);
+  }
+  return '';
 }
 
 function clearProjectDirectorySuggestions() {
@@ -8601,11 +8734,15 @@ function renderProjectDirectorySuggestions() {
     input.removeAttribute('aria-activedescendant');
     return;
   }
-  list.innerHTML = projectDirSuggestions.map((path, index) => {
+  // A suggestion is a directory path or, for a repository, an object.
+  list.innerHTML = projectDirSuggestions.map((item, index) => {
     const active = index === projectDirSuggestionIndex;
+    const label = typeof item === 'string'
+      ? esc(item)
+      : `${esc(item.repo)}<span class="repo-state">${esc(item.hint)}</span>`;
     return `<li id="project-dir-opt-${index}" role="option" class="${active ? 'active' : ''}"
       aria-selected="${active}" onmousedown="event.preventDefault()"
-      onclick="applyProjectDirectorySuggestion(${index})">${esc(path)}</li>`;
+      onclick="applyProjectDirectorySuggestion(${index})">${label}</li>`;
   }).join('');
   list.hidden = false;
   input.setAttribute('aria-expanded', 'true');
@@ -8624,6 +8761,13 @@ function fetchProjectDirectorySuggestions(rawValue, immediate = false) {
   projectDirSuggestController?.abort();
   projectDirSuggestController = null;
   if (!projectFormOpen) return;
+  if (projectFormOnVm() && !isDirectoryPath(rawValue)) {
+    projectDirSuggestRequestId++;
+    projectDirSuggestions = projectRepoSuggestions(rawValue);
+    projectDirSuggestionIndex = -1;
+    renderProjectDirectorySuggestions();
+    return;
+  }
   const run = async () => {
     const input = document.getElementById('project-dir-input');
     if (!projectFormOpen || !input) return;
@@ -8668,6 +8812,12 @@ function applyProjectDirectorySuggestion(index) {
   const path = projectDirSuggestions[index];
   const input = document.getElementById('project-dir-input');
   if (!path || !input) return;
+  if (typeof path !== 'string') {
+    if (addProjectRepo(path.repo, path.create)) input.value = '';
+    clearProjectDirectorySuggestions();
+    input.focus();
+    return;
+  }
   const next = path.endsWith('/') ? path : path + '/';
   input.value = next;
   input.focus();
@@ -8684,7 +8834,8 @@ function handleProjectDirectoryInput() {
 function handleProjectDirectoryFocus() {
   const input = document.getElementById('project-dir-input');
   if (!input || !projectFormOpen) return;
-  fetchProjectDirectorySuggestions(input.value || '~/', true);
+  if (projectFormOnVm()) ensureGithubReposLoaded();
+  fetchProjectDirectorySuggestions(input.value || emptyProjectDirectoryQuery(), true);
 }
 
 function handleProjectDirectoryBlur() {
@@ -8696,7 +8847,7 @@ function handleProjectDirectoryKey(event) {
   const input = event.currentTarget;
   if (event.key === 'ArrowDown') {
     if (!projectDirSuggestions.length) {
-      fetchProjectDirectorySuggestions(input.value || '~/', true);
+      fetchProjectDirectorySuggestions(input.value || emptyProjectDirectoryQuery(), true);
       return;
     }
     event.preventDefault();
@@ -8709,10 +8860,13 @@ function handleProjectDirectoryKey(event) {
       ? projectDirSuggestions.length - 1 : projectDirSuggestionIndex - 1;
     renderProjectDirectorySuggestions();
   } else if (event.key === 'Tab' && projectDirSuggestions.length) {
+    const repos = typeof projectDirSuggestions[0] !== 'string';
+    // Tab completes typed text; it neither picks from the untyped list nor creates a repository.
+    if (repos && projectDirSuggestionIndex < 0 && (!input.value.trim() || projectDirSuggestions[0].create)) return;
     event.preventDefault();
     if (projectDirSuggestionIndex >= 0) {
       applyProjectDirectorySuggestion(projectDirSuggestionIndex);
-    } else if (projectDirSuggestions.length === 1) {
+    } else if (repos || projectDirSuggestions.length === 1) {
       applyProjectDirectorySuggestion(0);
     } else {
       const prefix = commonDirectoryPrefix(projectDirSuggestions);
@@ -8742,29 +8896,55 @@ function handleProjectDirectoryKey(event) {
 function renderProjectFormDirectories() {
   const list = document.getElementById('project-dir-list');
   if (!list) return;
-  list.innerHTML = projectFormDirectories.map((dir, index) => `
-    <span class="project-dir-chip">
-      <span title="${esc(dir)}">${esc(dir)}</span>
-      <button type="button" onclick="removeProjectDirectory(${index})" title="Remove directory" aria-label="Remove ${esc(dir)}">×</button>
-    </span>`).join('');
+  const onVm = projectFormOnVm();
+  list.innerHTML = projectFormDirectories.map((dir, index) => {
+    const waiting = projectFormRepos.get(dir);
+    const added = onVm ? (vmRepos?.repos || []).find(r => '~/git/' + r.dir === dir) : null;
+    const repo = waiting?.repo || added?.repo;
+    const status = waiting
+      ? (waiting.create ? 'create on save' : 'clone on save')
+      : (vmRepos?.vm_ready && REPO_STATE_LABELS[added?.state]) || '';
+    const failed = !waiting && added?.state === 'failed';
+    const title = [dir, repo, failed && added.error].filter(Boolean).join(' · ');
+    return `
+    <span class="project-dir-chip" title="${esc(title)}">
+      <span>${esc(dir)}</span>
+      ${repo ? `<span class="repo-state${failed ? ' failed' : ''}">${esc(repo)}${status ? ' · ' + esc(status) : ''}</span>` : ''}
+      <button type="button" onclick="removeProjectDirectory(${index})" title="Remove from project" aria-label="Remove ${esc(dir)}">×</button>
+    </span>`;
+  }).join('');
 }
 
+// Returns false, with a message in the form, when the text is neither a path nor a repository.
 function addProjectDirectoryFromInput() {
   const input = document.getElementById('project-dir-input');
-  if (!input) return;
+  if (!input) return true;
   const dir = normalizeProjectDirectory(input.value);
-  if (!dir) return;
-  if (!projectFormDirectories.includes(dir)) {
+  if (!dir) return true;
+  if (projectFormOnVm() && !isDirectoryPath(dir)) {
+    const known = projectRepoSuggestions(dir).filter(item => !item.create);
+    const typed = dir.toLowerCase();
+    const named = known.filter(item => item.repo.split('/')[1].toLowerCase() === typed);
+    const repo = known.find(item => item.repo.toLowerCase() === typed)?.repo
+      || (named.length === 1 ? named[0].repo : REPO_NAME_RE.test(dir) ? dir : '');
+    if (!repo) {
+      setProjectFormError('Enter a path starting with ~/ or /, or a repository as owner/name.');
+      return false;
+    }
+    if (!addProjectRepo(repo)) return false;
+  } else if (!projectFormDirectories.includes(dir)) {
     projectFormDirectories = sortProjectDirectories([...projectFormDirectories, dir]);
     renderProjectFormDirectories();
   }
   input.value = '';
   clearProjectDirectorySuggestions();
   input.focus();
+  return true;
 }
 
 function removeProjectDirectory(index) {
-  projectFormDirectories.splice(index, 1);
+  const [dir] = projectFormDirectories.splice(index, 1);
+  projectFormRepos.delete(dir);
   renderProjectFormDirectories();
 }
 
@@ -8884,7 +9064,10 @@ function selectProjectHost(hostname) {
   hidden.value = hostname;
   closeProjectHostMenu();
   syncProjectHostPicker(hostname);
-  if (changed) clearProjectDirectorySuggestions();
+  if (changed) {
+    clearProjectDirectorySuggestions();
+    updateProjectDirectoryField();
+  }
   document.getElementById('project-host-btn')?.focus();
 }
 
@@ -8948,6 +9131,7 @@ async function fetchKnownHosts() {
     knownHosts = Array.isArray(data.hosts) ? data.hosts : [];
     activeHosts = Array.isArray(data.active) ? data.active : [];
     defaultKnownHost = typeof data.default === 'string' ? data.default : '';
+    vmKnownHost = typeof data.vm === 'string' ? data.vm : '';
     const hidden = document.getElementById('project-host-select');
     if (hidden) {
       let current = hidden.value;
@@ -8956,6 +9140,7 @@ async function fetchKnownHosts() {
         hidden.value = current;
       }
       syncProjectHostPicker(current);
+      updateProjectDirectoryField();
     }
   } catch (e) { /* ignore */ }
 }
@@ -9048,11 +9233,15 @@ function openProjectForm(projectId = null) {
     projectFormDirectories = [];
     projectFormDefaultColor = randomUnusedProjectColor();
   }
+  projectFormRepos.clear();
   projectFormOpen = true;
   projectFormSaving = false;
   renderProjectForm();
   renderProjectsList(true);
+  updateProjectDirectoryField();
   fetchKnownHosts();
+  fetchVmRepos();
+  ensureGithubReposLoaded();
   document.getElementById('project-name-input')?.focus();
 }
 
@@ -9063,6 +9252,7 @@ function closeProjectForm() {
   projectFormOpen = false;
   editingProjectId = null;
   projectFormDirectories = [];
+  projectFormRepos.clear();
   projectFormSaving = false;
   renderProjectForm();
   renderProjectsList(true);
@@ -9091,19 +9281,18 @@ async function submitProjectForm(event) {
     document.querySelector('#project-form input[name="color"]')?.focus();
     return;
   }
-  const pendingDir = normalizeProjectDirectory(dirInput?.value || '');
-  const directories = sortProjectDirectories(
-    pendingDir && !projectFormDirectories.includes(pendingDir)
-      ? [...projectFormDirectories, pendingDir]
-      : projectFormDirectories
-  );
-
   const hostname = String(document.getElementById('project-host-select')?.value || '').trim();
   if (!hostname) {
     if (errEl) errEl.textContent = 'Pick a host.';
     document.getElementById('project-host-btn')?.focus();
     return;
   }
+  // Typed but not added yet.
+  if (!addProjectDirectoryFromInput()) {
+    dirInput?.focus();
+    return;
+  }
+  const directories = projectFormDirectories.slice();
 
   projectFormSaving = true;
   const saveBtn = document.getElementById('project-save-btn');
@@ -9113,6 +9302,11 @@ async function submitProjectForm(event) {
   const isEdit = Boolean(editingProjectId);
   const url = isEdit ? '/api/ui/projects/' + encodeURIComponent(editingProjectId) : '/api/ui/projects';
   try {
+    const repoError = await saveProjectFormRepos();
+    if (repoError) {
+      if (errEl) errEl.textContent = repoError;
+      return;
+    }
     const res = await fetch(url, {
       method: isEdit ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -9899,8 +10093,43 @@ function updateVmAuthCard() {
 async function fetchVmRepos() {
   try {
     const res = await fetch('/api/ui/vm/repos?name=default', { cache: 'no-store' });
-    if (res.ok) vmRepos = await res.json();
+    if (res.ok) applyVmRepos(await res.json());
   } catch (e) { /* ignore */ }
+}
+
+let vmReposPollTimer = null;
+
+// Shows new repository states and keeps checking while something is being cloned.
+function applyVmRepos(data) {
+  vmRepos = data;
+  clearTimeout(vmReposPollTimer);
+  vmReposPollTimer = null;
+  if (['projects', 'setup'].includes(activeTab) && (data.repos || []).some(r => r.state === 'cloning')) {
+    vmReposPollTimer = setTimeout(fetchVmRepos, 3000);
+  }
+  updateVmReposCard();
+  updateProjectDirectoryField();
+}
+
+async function retryVmRepos() {
+  vmReposMsg = '';
+  vmReposMsgError = false;
+  try {
+    const res = await fetch('/api/ui/vm/repos/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'default' }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      applyVmRepos(data);
+      return;
+    }
+    vmReposMsg = data.error || 'Could not clone repositories.';
+  } catch (e) {
+    vmReposMsg = String(e);
+  }
+  vmReposMsgError = true;
   updateVmReposCard();
 }
 
@@ -9919,6 +10148,7 @@ async function ensureGithubReposLoaded() {
       if (input && document.activeElement === input) {
         updateVmRepoSuggestions(input.value);
       }
+      updateProjectDirectoryField();
     }
   } catch (e) { /* ignore */ } finally {
     vmGithubReposLoading = false;
@@ -10059,8 +10289,7 @@ async function saveVmReposList(nextRepos) {
       vmReposMsg = data.error || 'Could not save repositories.';
       vmReposMsgError = true;
     } else {
-      vmRepos = data;
-      setTimeout(fetchVmRepos, 4000);
+      applyVmRepos(data);
     }
   } catch (e) {
     vmReposMsg = String(e);
@@ -10108,12 +10337,11 @@ async function createVmRepo() {
       vmReposMsg = data.error || 'Could not create the repository.';
       vmReposMsgError = true;
     } else {
-      vmRepos = data;
+      applyVmRepos(data);
       vmReposMsg = `Created ${data.created}; cloning to ~/git…`;
       if (input) input.value = '';
       prefillVmNewRepoOwner();
       vmGithubReposLoaded = false;
-      setTimeout(fetchVmRepos, 4000);
     }
   } catch (e) {
     vmReposMsg = String(e);
@@ -10134,9 +10362,13 @@ function updateVmReposCard() {
   if (!listEl) return;
   const items = (vmRepos?.repos || []).slice()
     .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
+  const stateLabel = item => (vmRepos?.vm_ready && REPO_STATE_LABELS[item.state]) || '';
+  const canRetry = item => vmRepos?.vm_ready && ['failed', 'pending'].includes(item.state);
   listEl.innerHTML = items.map(item => `
-    <span class="pill project-dir-chip" title="~/git/${esc(item.dir)} (${item.cloned ? 'cloned' : 'cloning…'})">
+    <span class="pill project-dir-chip" title="${esc(['~/git/' + item.dir, item.error || stateLabel(item)].filter(Boolean).join(' · '))}">
       <span>${esc(item.repo)}</span>
+      ${item.state !== 'cloned' && stateLabel(item) ? `<span class="repo-state${item.state === 'failed' ? ' failed' : ''}">${esc(stateLabel(item))}</span>` : ''}
+      ${canRetry(item) ? `<button type="button" onclick="retryVmRepos()" title="Clone again" aria-label="Clone ${esc(item.repo)} again">↻</button>` : ''}
       <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove repository" aria-label="Remove ${esc(item.repo)}">×</button>
     </span>`).join('');
   if (msgEl) {
@@ -11759,6 +11991,8 @@ def make_handler(
                     "hosts": usage_cache.known_hosts(),
                     "active": usage_cache.active_hosts(),
                     "default": usage_cache.default_hostname(),
+                    # The host GitHub repositories can be cloned on.
+                    "vm": vm_manager.get().hostname if vm_manager is not None else None,
                 })
                 return
 
@@ -11945,8 +12179,22 @@ def make_handler(
                 try:
                     payload = self._read_json()
                     vm = vm_manager.get(str(payload.get("name") or "default"))
-                    threading.Thread(target=vm.sync_repos, daemon=True).start()
+                    vm.start_repo_sync()
                     self._send_json(HTTPStatus.ACCEPTED, vm.repos_status())
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if path == "/api/ui/vm/repos/add":
+                if vm_manager is None:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "VM manager unavailable."})
+                    return
+                try:
+                    payload = self._read_json()
+                    vm = vm_manager.get(str(payload.get("name") or "default"))
+                    vm.add_repos(payload.get("repos"))
+                    vm.start_repo_sync()
+                    self._send_json(HTTPStatus.OK, vm.repos_status())
                 except (ValueError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -11959,7 +12207,7 @@ def make_handler(
                     payload = self._read_json()
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     created = vm.create_repo(payload.get("repo"))
-                    threading.Thread(target=vm.sync_repos, daemon=True).start()
+                    vm.start_repo_sync()
                     self._send_json(HTTPStatus.OK, {**vm.repos_status(), "created": created})
                 except (ValueError, json.JSONDecodeError, subprocess.SubprocessError, OSError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -12290,7 +12538,7 @@ def make_handler(
                     payload = self._read_json()
                     vm = vm_manager.get(str(payload.get("name") or "default"))
                     vm.save_repos(payload.get("repos"))
-                    threading.Thread(target=vm.sync_repos, daemon=True).start()
+                    vm.start_repo_sync()
                     self._send_json(HTTPStatus.OK, vm.repos_status())
                 except (ValueError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

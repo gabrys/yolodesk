@@ -1112,6 +1112,41 @@ class YolodeskTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
+    def test_vm_host_and_repo_add_api(self) -> None:
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.hostname = "vm:default"
+        vm.repos_status.return_value = {"vm_ready": True, "repos": []}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def add():
+            return urllib.request.urlopen(urllib.request.Request(
+                f"{base}/api/ui/vm/repos/add",
+                data=json.dumps({"repos": ["me/demo"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            ), timeout=5.0)
+
+        try:
+            with urllib.request.urlopen(f"{base}/api/ui/hosts", timeout=5.0) as response:
+                self.assertEqual(json.load(response)["vm"], "vm:default")
+            with add() as response:
+                self.assertEqual(json.load(response)["repos"], [])
+            vm.add_repos.assert_called_once_with(["me/demo"])
+            vm.start_repo_sync.assert_called_once_with()
+            vm.add_repos.side_effect = ValueError("taken")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                add()
+            self.assertEqual(ctx.exception.code, 400)
+            vm.start_repo_sync.assert_called_once_with()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
     def test_vm_login_start_passes_provider(self) -> None:
         vm_manager = mock.Mock()
         vm_manager.get.return_value.start_login.return_value = {"state": "waiting_user"}

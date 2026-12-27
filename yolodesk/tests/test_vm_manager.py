@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -86,6 +87,52 @@ class CreateRepoTests(unittest.TestCase):
         self.vm._state = "stopped"
         with self.assertRaises(ValueError):
             self.vm.create_repo("me/demo")
+
+    def test_repos_sharing_a_directory_are_rejected(self):
+        self.vm.save_repos(["me/demo"])
+        with patch.object(self.vm, "_remote", side_effect=self.fake_remote()):
+            for add in (lambda: self.vm.save_repos(["me/demo", "you/demo"]),
+                        lambda: self.vm.add_repos(["you/demo"]),
+                        lambda: self.vm.create_repo("you/demo")):
+                with self.assertRaisesRegex(ValueError, "~/git/demo is already used by me/demo"):
+                    add()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.vm.get_repos(), ["me/demo"])
+
+    def test_saved_collision_does_not_block_other_changes(self):
+        self.vm.repos_path.write_text(json.dumps(["me/demo", "you/demo", "me/x"]))
+        self.assertEqual(self.vm.save_repos(["me/demo", "you/demo"]), ["me/demo", "you/demo"])
+        self.assertEqual(self.vm.save_repos(["you/demo"]), ["you/demo"])
+
+    def test_add_repos_keeps_saved_ones(self):
+        self.vm.save_repos(["me/a"])
+        self.assertEqual(self.vm.add_repos(["me/b", "Me/A"]), ["me/a", "me/b"])
+
+    def test_status_tells_clones_from_other_directories(self):
+        self.vm.save_repos(["me/a", "me/b", "me/c", "me/d", "me/e"])
+        origins = {"a": "https://github.com/Me/a.git", "b": "git@github.com:me/b.git",
+                   "c": "https://github.com/you/c", "d": ""}
+        with patch.object(self.vm, "_remote", side_effect=self.fake_remote(json.dumps(origins).encode())):
+            items = {item["dir"]: item for item in self.vm.repos_status()["repos"]}
+        self.assertEqual({name: item["state"] for name, item in items.items()},
+                         {"a": "cloned", "b": "cloned", "c": "failed", "d": "failed", "e": "pending"})
+        self.assertEqual(items["c"]["error"], "~/git/c is a clone of you/c")
+        self.assertTrue(items["a"]["cloned"])
+        self.assertFalse(items["c"]["cloned"])
+
+    def test_clone_error_is_reported_until_the_next_sync(self):
+        self.vm.save_repos(["me/demo"])
+        with patch.object(self.vm, "_remote", side_effect=self.fake_remote(b"{}", fail="gh repo clone")):
+            self.vm.sync_repos()
+            item = self.vm.repos_status()["repos"][0]
+            self.assertEqual((item["state"], item["error"]),
+                             ("failed", "GraphQL: Name already exists on this account"))
+            with patch.object(self.vm, "sync_repos") as sync:
+                release = threading.Event()
+                sync.side_effect = lambda: release.wait(5)
+                self.vm.start_repo_sync()
+                self.assertEqual(self.vm.repos_status()["repos"][0]["state"], "cloning")
+                release.set()
 
 
 class FirstUseSetupTests(unittest.TestCase):
