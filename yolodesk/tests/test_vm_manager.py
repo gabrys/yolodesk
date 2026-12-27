@@ -517,6 +517,29 @@ class LoginSessionTests(unittest.TestCase):
 
         self.assertIn("exec agy login --no-browser", command[-1])
 
+    def test_guest_agy_login_signs_out_of_an_existing_account_first(self):
+        remote_cmd = self.vm.ssh_pty_command("agy", wide_login=True)[-1]
+        for status_rc, logout_rc, expected in (
+            (0, 0, ["login --status", "logout", "login --no-browser"]),
+            (1, 0, ["login --status", "login --no-browser"]),
+            (0, 1, ["login --status", "logout"]),
+        ):
+            with self.subTest(status_rc=status_rc, logout_rc=logout_rc), \
+                    tempfile.TemporaryDirectory() as tmp:
+                calls = Path(tmp) / "calls"
+                agy = Path(tmp) / "agy"
+                agy.write_text(
+                    f"#!/bin/sh\necho \"$*\" >> {calls}\n"
+                    f"case \"$*\" in \"login --status\") exit {status_rc};; logout) exit {logout_rc};; esac\n"
+                )
+                agy.chmod(0o755)
+                # Only the fake agy may be on PATH, never a real one.
+                guest_path = "PATH=/opt/yolodesk/bin:/home/flynn/.local/bin:/usr/local/bin:/usr/bin:/bin;"
+                self.assertIn(guest_path, remote_cmd)
+                proc = subprocess.run(["/bin/sh", "-c", remote_cmd.replace(guest_path, f"PATH={tmp};")])
+                self.assertEqual(calls.read_text().splitlines(), expected)
+                self.assertEqual(proc.returncode, logout_rc)
+
     def test_github_login_skips_git_credential_helper_prompt(self):
         session = vm_manager.LoginSession(self.vm, "gh")
         session.send_raw = self.sent.append

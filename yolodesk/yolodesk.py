@@ -4365,7 +4365,6 @@ UI_HTML = """<!doctype html>
   .vm-auth-row { display: flex; align-items: center; gap: 9px; min-height: 42px; border-top: 1px solid var(--border); list-style: none; }
   .vm-auth-row strong { flex: none; }
   .vm-auth-row button { margin-left: auto; padding: 4px 10px; font-size: 12px; }
-  .vm-auth-row.fixed { padding-right: 18px; }
   summary.vm-auth-row { cursor: pointer; }
   summary.vm-auth-row::-webkit-details-marker { display: none; }
   summary.vm-auth-row::after { content: ""; flex: none; width: 7px; height: 7px; margin: -4px 1px 0; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
@@ -9787,13 +9786,12 @@ function updateVmAuthCard() {
   }
   const items = [
     { id: 'gh', label: 'GitHub', info: a.gh, note: 'Used by gh, git and Copilot.' },
-    // No "Sign in again" for agy: with an account it opens a chat instead of a login.
-    { id: 'agy', label: 'Antigravity', info: a.agy, fixed: true },
+    { id: 'agy', label: 'Antigravity', info: a.agy, note: "Signs out first; if you don't finish, Antigravity stays signed out." },
     { id: 'claude', label: 'Claude Code', info: a.claude },
     { id: 'codex', label: 'Codex', info: a.codex },
   ];
   const open = new Set([...listEl.querySelectorAll('details[open]')].map(el => el.dataset.id));
-  listEl.innerHTML = items.map(({ id, label, info, note, fixed }) => {
+  listEl.innerHTML = items.map(({ id, label, info, note }) => {
     const detail = info?.detail || '';
     if (!info?.authenticated) {
       const ghSavedForVm = id === 'gh' && Boolean(vmStatus?.github_auth_saved);
@@ -9817,7 +9815,6 @@ function updateVmAuthCard() {
       <span class="vm-auth-dot ok" aria-hidden="true"></span>
       <strong>${esc(label)}</strong>
       <span class="vm-auth-account" title="${esc(shown)}">${esc(shown)}</span>`;
-    if (fixed) return `<div class="vm-auth-row fixed">${main}</div>`;
     return `
       <details data-id="${esc(id)}" ${open.has(id) ? 'open' : ''}>
         <summary class="vm-auth-row">${main}</summary>

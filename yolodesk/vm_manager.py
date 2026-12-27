@@ -1600,7 +1600,11 @@ class ManagedVM:
         elif mode == "claude":
             remote_cmd = env_prefix + "exec claude auth login || exec claude"
         elif mode == "agy":
-            remote_cmd = env_prefix + "exec agy login --no-browser"
+            # agy may refuse to log in over an existing account, so sign out of it first.
+            remote_cmd = env_prefix + (
+                "if agy login --status >/dev/null 2>&1; then agy logout || exit 1; fi; "
+                "exec agy login --no-browser"
+            )
         elif mode == "codex":
             remote_cmd = env_prefix + "exec codex login --device-auth"
         elif mode == "gh":
