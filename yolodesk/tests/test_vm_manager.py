@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -331,6 +332,31 @@ class HostGitHubAuthTests(unittest.TestCase):
             self.vm.restore_agent_credentials()
         restore_payload = json.loads(remote.call_args.kwargs["input_data"])
         self.assertEqual(restore_payload["files"][".config/gh/hosts.yml"], encoded)
+
+    def test_agy_unified_token_survives_a_home_reset(self):
+        rel = ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+        self.vm._state = "ready"
+        self.vm._ssh_port = 2222
+        with tempfile.TemporaryDirectory() as old_home, tempfile.TemporaryDirectory() as new_home:
+            def guest(home):
+                def remote(command, *, input_data=None, timeout=120):
+                    return subprocess.run(
+                        ["/bin/sh", "-c", command], input=input_data, capture_output=True,
+                        timeout=timeout, check=True, env={**os.environ, "HOME": home},
+                    )
+                return patch.object(self.vm, "_remote", side_effect=remote)
+
+            token = Path(old_home) / rel
+            token.parent.mkdir(parents=True)
+            token.write_bytes(b"agy-token")
+            with guest(old_home):
+                self.vm.backup_agent_credentials()
+            with guest(new_home):
+                self.vm.restore_agent_credentials()
+
+            restored = Path(new_home) / rel
+            self.assertEqual(restored.read_bytes(), b"agy-token")
+            self.assertEqual(restored.stat().st_mode & 0o777, 0o600)
 
 
 class AuthStatusTests(unittest.TestCase):

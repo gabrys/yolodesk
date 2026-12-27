@@ -174,6 +174,8 @@ _AUTH_CREDENTIAL_FILES = (
     ".config/gh/hosts.yml",
     ".config/gh/config.yml",
     ".gemini/antigravity-cli/antigravity-oauth-token",
+    # Used instead of the file above by newer agy versions, such as 1.6.4.
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
     ".config/antigravity/credential-user-scope",
     ".claude/.credentials.json",
     ".codex/auth.json",
