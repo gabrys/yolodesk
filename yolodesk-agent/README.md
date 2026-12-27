@@ -142,7 +142,10 @@ systemctl --user enable --now yolodesk-agent
 journalctl --user -u yolodesk-agent -f
 ```
 
-The service attempts to send every 15 seconds once a measurement is available.
+The service attempts to send every 15 seconds. Sessions are current in every
+report; usage is the latest finished measurement, with its own time in
+`usage_measured_at` (`null` before the first one), so a slow provider CLI does
+not delay the sessions.
 If a collection is still running, the previous snapshot is resent with its
 original timestamp. Set the same environment variables and run
 `python3 yolodesk_agent.py --once` to collect and send one snapshot. Loopback

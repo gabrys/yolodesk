@@ -61,13 +61,18 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def collect():
+def collect_usage():
     measured_at = time.time()
     data = ai_usage.usage_data(use_history=False)
+    return {"usage_measured_at": measured_at, "providers": data["providers"]}
+
+
+def build_report(usage):
+    """The current sessions with the latest usage, or None before the first measurement."""
     return {
-        "measured_at": measured_at,
-        "providers": data["providers"],
+        "measured_at": time.time(),
         "sessions": local_sessions.collect(),
+        **(usage or {"usage_measured_at": None, "providers": {}}),
     }
 
 
@@ -1176,7 +1181,7 @@ def main():
 
     if args.once:
         try:
-            request_json(opener, endpoint, credentials, collect())
+            request_json(opener, endpoint, credentials, build_report(collect_usage()))
         except (OSError, ValueError, KeyError) as exc:
             logging.error("Agent report failed: %s", exc)
             return 1
@@ -1217,23 +1222,23 @@ def main():
         kwargs={"initial_delay": CLEANUP_INITIAL_DELAY},
         name="hidden-cleanup", daemon=True,
     ).start()
-    latest = None
+    usage = None
     with ThreadPoolExecutor(max_workers=1) as worker:
         try:
-            pending = worker.submit(collect)
+            # Provider CLIs can take a minute; sessions are reported meanwhile.
+            pending = worker.submit(collect_usage)
             tick = time.monotonic()
             while True:
                 if pending.done():
                     try:
-                        latest = pending.result()
+                        usage = pending.result()
                     except (OSError, ValueError, KeyError) as exc:
-                        logging.warning("Agent collection failed: %s", exc)
-                    pending = worker.submit(collect)
-                if latest is not None:
-                    try:
-                        request_json(opener, endpoint, credentials, latest)
-                    except (OSError, ValueError) as exc:
-                        logging.warning("Agent report failed: %s", exc)
+                        logging.warning("Usage collection failed: %s", exc)
+                    pending = worker.submit(collect_usage)
+                try:
+                    request_json(opener, endpoint, credentials, build_report(usage))
+                except (OSError, ValueError, KeyError) as exc:
+                    logging.warning("Agent report failed: %s", exc)
                 tick += INTERVAL
                 time.sleep(max(0, tick - time.monotonic()))
         finally:

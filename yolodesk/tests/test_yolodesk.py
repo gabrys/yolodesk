@@ -784,6 +784,35 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(put(now, good), 200)
         self.assertIsNone(get()["data"]["providers"]["codex"]["error"])
 
+    def test_sessions_are_reported_apart_from_usage(self) -> None:
+        now = 1_800_000_000.0
+        cache = yolodesk.UsageCache(None, clock=lambda: now)
+
+        def report(usage_at, providers) -> None:
+            cache.ingest_report({"measured_at": now, "usage_measured_at": usage_at,
+                                 "sessions": [], "providers": providers})
+
+        report(None, {})
+        self.assertEqual(cache.sessions_snapshot()["reported_at"], now)
+        self.assertIsNone(cache.snapshot()["data"])
+
+        measured_at = now
+        good = {"codex": {"name": "Codex", "error": None, "groups": [{"name": "Codex", "windows": []}]}}
+        # The same measurement is repeated while the next one is slow.
+        for _ in range(3):
+            now += 300
+            report(measured_at + 1, good)
+            self.assertEqual(cache.sessions_snapshot()["reported_at"], now)
+        # Repeating it does not make the usage look recent.
+        self.assertEqual(cache.snapshot()["data"]["providers"]["codex"]["error"], "No recent measurements")
+
+        report_time = now
+        for usage_at, providers in ((now + 3600, good), ("x", good), (True, good), (now, {})):
+            now += 1
+            with self.assertRaises(ValueError):
+                report(usage_at, providers)
+        self.assertEqual(cache.sessions_snapshot()["reported_at"], report_time)
+
     def test_usage_groups_carry_models_and_scores(self) -> None:
         cache = yolodesk.UsageCache(None)
 

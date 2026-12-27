@@ -1,8 +1,11 @@
 import datetime
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -47,7 +50,7 @@ class AgyGroupModelsTests(unittest.TestCase):
 
     def test_fetch_agy_reports_models(self):
         done = subprocess.CompletedProcess([], 0, stdout=json.dumps(AGY_USAGE), stderr="")
-        with patch.object(ai_usage.subprocess, "run", return_value=done):
+        with patch.object(ai_usage, "run_agy_usage", return_value=done):
             result = ai_usage.fetch_agy()
         self.assertIsNone(result.error)
         self.assertEqual(
@@ -57,6 +60,39 @@ class AgyGroupModelsTests(unittest.TestCase):
                 "Claude and GPT models": ["claude-opus-5-5", "claude-sonnet-5-5"],
             },
         )
+
+
+class AgyRunTests(unittest.TestCase):
+    def fetch(self, script):
+        with tempfile.TemporaryDirectory() as directory:
+            agy = Path(directory) / "agy"
+            agy.write_text(f"#!{sys.executable}\n{script}", encoding="utf-8")
+            agy.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": directory}):
+                return ai_usage.fetch_agy()
+
+    def test_login_prompt_ends_the_run_at_once(self):
+        for stream in ("stdout", "stderr"):
+            with self.subTest(stream=stream):
+                started = time.monotonic()
+                result = self.fetch(
+                    "import sys, time\n"
+                    f"print('Authentication required. Please visit the URL', file=sys.{stream}, flush=True)\n"
+                    "time.sleep(30)\n"
+                )
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertEqual(result.error, "Not logged in")
+                self.assertEqual(result.groups, [])
+
+    def test_reads_usage_from_the_cli(self):
+        result = self.fetch(f"print({json.dumps(AGY_USAGE)!r})\n")
+        self.assertIsNone(result.error)
+        self.assertEqual(len(result.groups), 2)
+
+    def test_timeout_and_failure_are_errors(self):
+        with patch.object(ai_usage, "AGY_TIMEOUT", 0.2):
+            self.assertEqual(self.fetch("import time; time.sleep(30)\n").error, "agy /usage timeout")
+        self.assertEqual(self.fetch("import sys; sys.exit('broken')\n").error, "broken")
 
 
 def copilot_quota(entitlement, remaining, **extra):

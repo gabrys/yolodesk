@@ -42,6 +42,7 @@ TERMINAL_TITLE = "AI usage"
 CODEX_TIMEOUT = 20
 CLAUDE_TIMEOUT = 60
 AGY_TIMEOUT = 60
+AGY_LOGIN_PROMPT = "Authentication required"
 COPILOT_TIMEOUT = 30
 
 FIVE_HOURS = dt.timedelta(hours=5)
@@ -703,6 +704,60 @@ def groups_for_model(groups, model):
     return found
 
 
+def run_agy_usage():
+    """
+    Run `agy -p /usage`, giving up as soon as it asks for a login.
+
+    Logged out, agy waits a minute for an authorization code
+    that nobody will enter here.
+    """
+    command = ["agy", "-p", "/usage", "--output-format", "json"]
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    login_needed = threading.Event()
+    stdout, stderr = [], []
+
+    def read(pipe, lines):
+        with pipe:
+            for line in pipe:
+                lines.append(line)
+                if line.startswith(AGY_LOGIN_PROMPT):
+                    login_needed.set()
+                    proc.kill()
+
+    readers = [
+        threading.Thread(target=read, args=args, daemon=True)
+        for args in ((proc.stdout, stdout), (proc.stderr, stderr))
+    ]
+    for reader in readers:
+        reader.start()
+
+    try:
+        proc.wait(timeout=AGY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("agy /usage timeout") from None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for reader in readers:
+            reader.join(timeout=2)
+
+    if login_needed.is_set():
+        raise RuntimeError("Not logged in")
+
+    return subprocess.CompletedProcess(
+        command, proc.returncode, "".join(stdout), "".join(stderr)
+    )
+
+
 def fetch_agy():
     result = ProviderResult(
         name="Antigravity",
@@ -710,20 +765,7 @@ def fetch_agy():
     )
 
     try:
-        process = subprocess.run(
-            [
-                "agy",
-                "-p",
-                "/usage",
-                "--output-format",
-                "json",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=AGY_TIMEOUT,
-        )
+        process = run_agy_usage()
 
         if process.returncode != 0:
             raise RuntimeError(

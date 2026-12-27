@@ -2995,9 +2995,14 @@ class UsageCache:
         return {"measured_at": measured_at, "providers": providers, "hosts": hosts}
 
     @staticmethod
+    def _usage_measured_at(host_state: dict[str, Any]) -> float:
+        """When the host measured its usage; state saved by older versions has one time for all."""
+        return host_state.get("usage_measured_at", host_state.get("measured_at", 0))
+
+    @staticmethod
     def _merge_providers(hosts: dict[str, dict[str, Any]]) -> dict[str, Any]:
         merged: dict[str, Any] = {}
-        ordered = sorted(hosts.values(), key=lambda h: h.get("measured_at", 0))
+        ordered = sorted(hosts.values(), key=UsageCache._usage_measured_at)
         for host_state in ordered:
             for key, record in host_state.get("providers", {}).items():
                 existing = merged.get(key)
@@ -3021,8 +3026,16 @@ class UsageCache:
             or not 0 < measured_at <= self._clock() + AGENT_CLOCK_SKEW_SECONDS
         ):
             raise ValueError("Invalid measurement timestamp")
-        providers = data.get("providers")
-        if not isinstance(providers, dict) or not providers:
+        # Usage is measured apart from the sessions: None before the first
+        # measurement, absent from older agents, which measured both at once.
+        usage_measured_at = data.get("usage_measured_at", measured_at)
+        if usage_measured_at is not None and (
+            type(usage_measured_at) not in (int, float)
+            or not 0 < usage_measured_at <= self._clock() + AGENT_CLOCK_SKEW_SECONDS
+        ):
+            raise ValueError("Invalid usage measurement timestamp")
+        providers = data.get("providers") if usage_measured_at is not None else {}
+        if not isinstance(providers, dict) or (usage_measured_at is not None and not providers):
             raise ValueError("Expected usage providers")
         for provider in providers.values():
             if not isinstance(provider, dict) or not isinstance(provider.get("name"), str):
@@ -3058,16 +3071,22 @@ class UsageCache:
             if measured_at <= prev_host.get("measured_at", 0):
                 return
             records = dict(prev_host.get("providers", {}))
+            prev_usage_at = self._usage_measured_at(prev_host)
+            if usage_measured_at is None or usage_measured_at <= prev_usage_at:
+                # Nothing new: agents repeat the last usage until the next measurement.
+                usage_measured_at, providers = prev_usage_at, {}
             for key, provider in providers.items():
                 good = records.get(key, {}).get("good")
                 if not provider.get("error") and provider["groups"]:
-                    good = {"measured_at": measured_at, "provider": provider}
+                    good = {"measured_at": usage_measured_at, "provider": provider}
                 records[key] = {
                     "name": provider["name"],
                     "error": provider.get("error") or "No usage data returned",
                     "good": good,
                 }
-            host_state: dict[str, Any] = {"measured_at": measured_at, "providers": records}
+            host_state: dict[str, Any] = {
+                "measured_at": measured_at, "usage_measured_at": usage_measured_at, "providers": records,
+            }
             if sessions is not None:
                 host_state["sessions"] = [
                     ({**row, "hostname": hostname} if hostname != DEFAULT_AGENT_HOSTNAME else dict(row))
@@ -3085,7 +3104,7 @@ class UsageCache:
                 self._persist(self.path, state)
             self._state = state
             if self.history is not None:
-                self._record_history(providers, measured_at)
+                self._record_history(providers, usage_measured_at)
 
     def _record_history(self, providers: dict[str, Any], measured_at: float) -> None:
         for key, provider in providers.items():
