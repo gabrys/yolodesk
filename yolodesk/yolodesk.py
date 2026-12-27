@@ -762,6 +762,16 @@ def canonical_tool(tool: str) -> str:
     return TOOL_ALIASES.get(tool, tool)
 
 
+def request_tool(tool: str, arguments: dict[str, Any]) -> str:
+    """Canonical tool of a request. Claude Code's Monitor runs `command` in the
+    same shell as Bash, so it counts as "run". It can open a WebSocket (`ws`)
+    instead; that is no shell command and stays "Monitor", so that a rule
+    allowing all of "run" does not let it reach any URL."""
+    if tool == "Monitor" and "ws" not in arguments and isinstance(arguments.get("command"), str):
+        return "run"
+    return canonical_tool(tool)
+
+
 READ_PATH_TOOLS = {"read", "glob", "grep", "list_dir"}
 WRITE_PATH_TOOLS = {"edit", "write", "NotebookEdit", "apply_patch"}
 SESSION_METADATA_TOOLS = {"read", "write", "edit"}
@@ -2045,10 +2055,10 @@ class ApprovalHub:
         received_at = time.time()
         canonical = json.dumps(payload, sort_keys=True)
         raw_tool = str(payload.get("tool") or "")
-        tool = canonical_tool(raw_tool)
         arguments = payload.get("arguments")
         if not isinstance(arguments, dict):
             arguments = {}
+        tool = request_tool(raw_tool, arguments)
         context = payload.get("context")
         if not isinstance(context, dict):
             context = {}

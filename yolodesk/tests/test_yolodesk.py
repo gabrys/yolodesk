@@ -2359,6 +2359,50 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(vi["tool"], "read")
         self.assertEqual(vi["path_mode"], "ro")
 
+    def _monitor(self, key: str, arguments: dict) -> dict:
+        _, r = self._req("POST", "/api/aap/v1/requests",
+                         {"tool": "Monitor", "arguments": {"description": "logs", "timeout_ms": 300000, **arguments}},
+                         {"Idempotency-Key": f"u-mon-{key}"})
+        return r
+
+    def _allow_bash(self, key: str, command: str, **decision: str) -> None:
+        _, r = self._req("POST", "/api/aap/v1/requests",
+                         {"tool": "Bash", "arguments": {"command": command}},
+                         {"Idempotency-Key": f"u-mon-bash-{key}"})
+        self._req("POST", f"/api/ui/requests/{r['id']}/decision", {"decision": "approved", **decision})
+
+    def test_monitor_command_uses_run_rules(self) -> None:
+        r = self._monitor("ask", {"command": "tail -f /tmp/mon/a.log"})
+        self.assertEqual((r["status"], r["tool"], r["raw_tool"]), ("pending", "run", "Monitor"))
+
+        self._allow_bash("tail", "tail -f /tmp/mon/a.log", allow_always="prefix", prefix="tail *")
+        self.assertEqual(self._monitor("tail", {"command": "tail -f /tmp/mon/b.log"})["status"], "approved")
+
+        # Every part of a pipeline needs its own rule.
+        piped = self._monitor("pipe", {"command": "tail -f /tmp/mon/b.log | grep --line-buffered ERROR"})
+        self.assertEqual(piped["status"], "pending")
+        self.assertEqual([s["status"] for s in piped["subcommands"]], ["approved", "pending"])
+
+        # Exact 12h approvals are shared with Bash.
+        self._allow_bash("exact", "journalctl -f")
+        self.assertEqual(self._monitor("exact", {"command": "journalctl -f"})["status"], "approved")
+
+    def test_monitor_command_gets_run_denials(self) -> None:
+        curl = self._monitor("curl", {"command": "curl -s https://example.com/"})
+        self.assertEqual(curl["status"], "denied")
+        self.assertIn("URL first", curl["decision"]["reason"])
+        loop = self._monitor("loop", {"command": "while true; do date; sleep 30; done"})
+        self.assertEqual(loop["status"], "denied")
+        self.assertIn("unsupported shell constructs", loop["decision"]["reason"])
+
+    def test_monitor_websocket_is_not_run(self) -> None:
+        self._allow_bash("all", "echo any", allow_always="tool")
+        self.assertEqual(self._monitor("cmd", {"command": "echo other"})["status"], "approved")
+        ws = {"ws": {"url": "wss://events.example.com/stream"}}
+        for key, args in (("ws", ws), ("both", {**ws, "command": "echo other"})):
+            r = self._monitor(key, args)
+            self.assertEqual((r["status"], r["tool"]), ("pending", "Monitor"), key)
+
     def test_hits_3d_tracks_recent_and_prunes_older_hits(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
