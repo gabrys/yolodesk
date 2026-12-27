@@ -329,14 +329,14 @@ def download_prebuilt_base_image(
         return target
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
-            log(f"Could not download published base image ({exc}); building locally.")
+            log(f"Could not download published base image ({exc}).")
             return None
-        log(f"No published base image for {target.name}; building locally.")
+        log(f"No published base image for {target.name}.")
         return None
     except (
         OSError, RuntimeError, ValueError, subprocess.SubprocessError, urllib.error.URLError,
     ) as exc:
-        log(f"Could not use published base image ({exc}); building locally.")
+        log(f"Could not use published base image ({exc}).")
         return None
     finally:
         tmp.unlink(missing_ok=True)

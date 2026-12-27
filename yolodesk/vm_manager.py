@@ -44,6 +44,7 @@ FIRST_USE_AGENT_STEPS = {
 }
 DEFAULT_VM_NAME = "default"
 MAX_LOG_LINES = 400
+_BASE_IMAGE_DOWNLOAD_LOCK = threading.Lock()
 
 
 def _pick_free_port() -> int:
@@ -1790,10 +1791,20 @@ class ManagedVM:
 
         def _run() -> None:
             try:
-                if not self.base_image_path().is_file():
-                    base_image = download_prebuilt_base_image(
-                        self.images_dir, config, log=self.log,
-                    )
+                if start_after_build:
+                    with _BASE_IMAGE_DOWNLOAD_LOCK:
+                        base_image = download_prebuilt_base_image(
+                            self.images_dir, config, log=self.log,
+                        )
+                    if base_image is None:
+                        raise RuntimeError(
+                            "Could not download the published base image required for setup."
+                        )
+                elif not self.base_image_path().is_file():
+                    with _BASE_IMAGE_DOWNLOAD_LOCK:
+                        base_image = download_prebuilt_base_image(
+                            self.images_dir, config, log=self.log,
+                        )
                 else:
                     base_image = None
                 if base_image is None:
@@ -2010,6 +2021,27 @@ class VMManager:
         self.internal_port = internal_port
         self._lock = threading.RLock()
         self._vms: dict[str, ManagedVM] = {}
+
+    def prefetch_base_image(self) -> None:
+        """Fetch the default VM's published base image in the background."""
+        vm = self.get()
+        if vm.base_image_path().is_file():
+            return
+
+        def _prefetch() -> None:
+            try:
+                config = parse_vm_config(vm.get_config_toml())
+                with _BASE_IMAGE_DOWNLOAD_LOCK:
+                    if not vm.base_image_path().is_file():
+                        download_prebuilt_base_image(vm.images_dir, config, log=vm.log)
+            except (OSError, ValueError) as exc:
+                vm.log(f"Could not prefetch published base image: {exc}")
+
+        threading.Thread(
+            target=_prefetch,
+            name=f"vm-prefetch-{vm.name}",
+            daemon=True,
+        ).start()
 
     def get(self, name: str = DEFAULT_VM_NAME) -> ManagedVM:
         with self._lock:

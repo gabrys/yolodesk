@@ -12402,6 +12402,7 @@ def serve(host: str, port: int, rules_path: Path, *, internal_port: int = 0) -> 
         print(f"Yolodesk internal guest API on http://127.0.0.1:{internal_port}", flush=True)
 
     if vm_manager is not None:
+        vm_manager.prefetch_base_image()
         vm_manager.autostart_vms()
 
     def _handle_sigterm(_signum: int, _frame: Any) -> None:

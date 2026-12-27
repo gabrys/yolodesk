@@ -131,6 +131,27 @@ class FirstUseSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VM must be ready"):
             self.vm.set_onboarding_state("complete")
 
+    def test_manager_prefetches_base_image_in_background(self):
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        manager = vm_manager.VMManager(
+            Path(self.tmp.name) / "data",
+            runtime_dir=Path(self.tmp.name) / "run",
+            guest_agent_dir=Path(self.tmp.name) / "agent",
+        )
+        with (
+            patch.object(vm_manager, "download_prebuilt_base_image", return_value=None) as download,
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+        ):
+            manager.prefetch_base_image()
+
+        download.assert_called_once()
+
     def test_first_use_build_enables_autostart_by_default(self):
         class ImmediateThread:
             def __init__(self, *, target, **_kwargs):
@@ -177,6 +198,50 @@ class FirstUseSetupTests(unittest.TestCase):
         start_vm.assert_called_once_with(after_build=True)
         self.assertEqual(self.vm.status()["onboarding_state"], "active")
 
+    def test_setup_fails_instead_of_building_when_prebuilt_image_is_unavailable(self):
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with (
+            patch.object(vm_manager.Path, "exists", return_value=True),
+            patch.object(vm_manager, "download_prebuilt_base_image", return_value=None),
+            patch.object(vm_manager, "build_base_image") as build_image,
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+        ):
+            self.vm.build_base(start_after_build=True)
+
+        build_image.assert_not_called()
+        self.assertEqual(self.vm.status()["state"], "error")
+        self.assertIn("published base image required", self.vm.status()["error"])
+
+    def test_setup_uses_prefetched_image_already_on_disk(self):
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        image = self.vm.images_dir / "base-prebuilt.qcow2"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.touch()
+        with (
+            patch.object(vm_manager.Path, "exists", return_value=True),
+            patch.object(vm_manager, "download_prebuilt_base_image", return_value=image) as download,
+            patch.object(vm_manager, "build_base_image") as build_image,
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+            patch.object(self.vm, "start") as start_vm,
+        ):
+            self.vm.build_base(start_after_build=True)
+
+        download.assert_called_once()
+        build_image.assert_not_called()
+        start_vm.assert_called_once_with(after_build=True)
+
     def test_build_uses_prebuilt_image_without_rebuilding(self):
         class ImmediateThread:
             def __init__(self, *, target, **_kwargs):
@@ -198,6 +263,38 @@ class FirstUseSetupTests(unittest.TestCase):
 
         build_image.assert_not_called()
         self.assertEqual(self.vm.status()["state"], "stopped")
+
+    def test_build_uses_image_downloaded_while_waiting_for_prefetch(self):
+        class ImageAppearsOnLock:
+            def __enter__(self):
+                self.vm.images_dir.mkdir(parents=True, exist_ok=True)
+                self.vm.base_image_path().touch()
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        lock = ImageAppearsOnLock()
+        lock.vm = self.vm
+        image = self.vm.images_dir / "base-prebuilt.qcow2"
+        with (
+            patch.object(vm_manager.Path, "exists", return_value=True),
+            patch.object(vm_manager, "_BASE_IMAGE_DOWNLOAD_LOCK", lock),
+            patch.object(vm_manager, "download_prebuilt_base_image", return_value=image) as download,
+            patch.object(vm_manager, "build_base_image") as build_image,
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+        ):
+            self.vm.build_base()
+
+        download.assert_called_once()
+        build_image.assert_not_called()
 
 
 class HostGitHubAuthTests(unittest.TestCase):
