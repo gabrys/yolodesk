@@ -16,10 +16,14 @@ import threading
 import time
 import tomllib
 from typing import Any, Callable
+import urllib.error
 import urllib.request
 
 DEFAULT_DEBIAN_IMAGE_URL = (
     "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
+)
+PREBUILT_BASE_IMAGE_RELEASE_URL = (
+    "https://github.com/gabrys/yolodesk/releases/download/base-image"
 )
 
 DEFAULT_CONFIG_TOML = """\
@@ -278,6 +282,64 @@ def base_config_hash(config: dict[str, Any]) -> str:
         "layout": BASE_LAYOUT_VERSION,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
+
+def _publish_base_image_link(images_dir: Path, target: Path) -> None:
+    latest_link = images_dir / "base.qcow2"
+    tmp_link = images_dir / ".base.qcow2.link"
+    tmp_link.unlink(missing_ok=True)
+    os.symlink(target.name, tmp_link)
+    tmp_link.replace(latest_link)
+
+
+def download_prebuilt_base_image(
+    images_dir: Path,
+    config: dict[str, Any],
+    *,
+    log: Callable[[str], None] = print,
+) -> Path | None:
+    """Download a matching published image, or return None to build locally."""
+    images_dir.mkdir(parents=True, exist_ok=True)
+    cfg_hash = base_config_hash(config)
+    target = images_dir / f"base-{cfg_hash}.qcow2"
+    if target.is_file():
+        _publish_base_image_link(images_dir, target)
+        return target
+
+    url = f"{PREBUILT_BASE_IMAGE_RELEASE_URL}/{target.name}"
+    tmp = images_dir / f".{target.name}.download"
+    tmp.unlink(missing_ok=True)
+    try:
+        log(f"Looking for a published base image ({target.name})...")
+        urllib.request.urlretrieve(url, tmp)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise RuntimeError("Downloaded base image is empty")
+        info = json.loads(subprocess.run(
+            ["qemu-img", "info", "--output=json", str(tmp)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout)
+        if info.get("format") != "qcow2" or info.get("backing-filename"):
+            raise ValueError("Downloaded base image is not a standalone qcow2 image")
+        tmp.chmod(0o444)
+        tmp.replace(target)
+        _publish_base_image_link(images_dir, target)
+        log(f"Downloaded published base image: {target.name}")
+        return target
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            log(f"Could not download published base image ({exc}); building locally.")
+            return None
+        log(f"No published base image for {target.name}; building locally.")
+        return None
+    except (
+        OSError, RuntimeError, ValueError, subprocess.SubprocessError, urllib.error.URLError,
+    ) as exc:
+        log(f"Could not use published base image ({exc}); building locally.")
+        return None
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _pick_free_port() -> int:
@@ -574,10 +636,6 @@ def build_base_image(
         tmp_out.chmod(0o444)
         tmp_out.replace(target)
 
-        latest_link = images_dir / "base.qcow2"
-        tmp_link = images_dir / ".base.qcow2.link"
-        tmp_link.unlink(missing_ok=True)
-        os.symlink(target.name, tmp_link)
-        tmp_link.replace(latest_link)
+        _publish_base_image_link(images_dir, target)
         log(f"Base image published: {target.name}")
         return target

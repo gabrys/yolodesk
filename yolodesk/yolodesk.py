@@ -5333,7 +5333,7 @@ const NEW_SESSION_RUNTIME_KEY = 'yolodesk:new-session-runtime';
 // Agent presets of the New session launcher: name -> {provider, runtime, model}
 // (AGENT_PRESETS in yolodesk.py).
 const AGENT_PRESETS = __YOLODESK_AGENT_PRESETS__;
-const DEFAULT_AGENT_PRESET = 'codex';
+const DEFAULT_AGENT_PRESET = 'copilot';
 const AUTO_IDLE_MS = 10000;
 const AUTO_DECIDE_MS = 30000;
 const autoCancelled = new Set();
@@ -6154,6 +6154,15 @@ function renderNewSessionProjects() {
 // null without usage data for its provider. `unavailable` when the provider lists
 // quota groups but none for the preset's model: its plan does not offer the model
 // (Claude on free Antigravity).
+function agentPresetAvailable(name) {
+  const preset = AGENT_PRESETS[name];
+  const providers = usage && usage.data && usage.data.providers;
+  // Keep choices visible until AI usage reports whether a provider is signed in.
+  if (!preset || !providers) return true;
+  const provider = providers[preset.provider];
+  return Boolean(provider && !provider.error);
+}
+
 function agentPresetUsage(name) {
   const preset = AGENT_PRESETS[name];
   const p = preset && usage && usage.data && usage.data.providers && usage.data.providers[preset.provider];
@@ -6184,29 +6193,44 @@ function usagePaceClass(score) {
   return score <= 20 ? 'pace-ahead' : 'pace-far-ahead';
 }
 
-// Frames the New session agent presets by usage and disables used-up ones (unless
-// all are). Selects the saved preset, or the free one with most headroom.
+// Hides providers without successful AI usage data, frames usage, and disables
+// used-up presets (unless all are). Selects the saved preset or the freest one.
 function renderNewSessionAgentPresets() {
   const form = document.getElementById('new-session-form');
   if (!form) return;
   const inputs = [...form.querySelectorAll('input[name="runtime"]')];
   const states = new Map(inputs.map(input => [input, agentPresetUsage(input.value)]));
-  const someFree = inputs.some(input => !states.get(input)?.exhausted);
+  const someFree = inputs.some(input =>
+    agentPresetAvailable(input.value) && !states.get(input)?.exhausted
+  );
+  let availableCount = 0;
   for (const input of inputs) {
+    const available = agentPresetAvailable(input.value);
+    if (available) availableCount++;
     const state = states.get(input);
     const label = input.closest('label');
+    label.hidden = !available;
     label.className = !state ? '' : state.exhausted ? 'agent-preset-exhausted' : usagePaceClass(state.score);
-    input.disabled = Boolean(state?.exhausted && someFree);
+    input.disabled = !available || Boolean(state?.exhausted && someFree);
     label.title = !state ? ''
       : state.unavailable ? 'Not offered by your plan'
       : state.exhausted ? 'Usage limit reached' + (state.reset ? `, resets ${fmtIn(state.reset)} (${fmtWhen(state.reset)})` : '')
       : state.score == null ? '' : `Pace: ${state.score > 0 ? '+' : ''}${Math.round(state.score)} pts`;
   }
+  const status = document.getElementById('new-session-agent-status');
+  const createButton = document.getElementById('new-session-create-btn');
+  const usageKnown = Boolean(usage && usage.data && usage.data.providers);
+  if (status) {
+    status.hidden = !usageKnown || availableCount > 0;
+    status.textContent = availableCount > 0 ? '' : 'Log in to an agent to start a session.';
+  }
+  if (createButton) createButton.disabled = usageKnown && availableCount === 0;
   let saved = prefGet(NEW_SESSION_RUNTIME_KEY);
   if (saved === 'claude') saved = 'claude-code';  // saved before agent presets were named
-  const wanted = inputs.find(input => input.value === saved)
-    || inputs.find(input => input.value === DEFAULT_AGENT_PRESET);
-  const pick = wanted && !wanted.disabled ? wanted : inputs.filter(input => !input.disabled)
+  const availableInputs = inputs.filter(input => !input.closest('label').hidden);
+  const wanted = availableInputs.find(input => input.value === saved)
+    || availableInputs.find(input => input.value === DEFAULT_AGENT_PRESET);
+  const pick = wanted && !wanted.disabled ? wanted : availableInputs.filter(input => !input.disabled)
     .sort((a, b) => (states.get(a)?.score ?? 0) - (states.get(b)?.score ?? 0))[0];
   if (pick) pick.checked = true;
 }
@@ -6237,7 +6261,13 @@ function submitNewSession(event) {
     render();
     return;
   }
-  const presetName = Object.hasOwn(AGENT_PRESETS, data.get('runtime')) ? data.get('runtime') : DEFAULT_AGENT_PRESET;
+  const requestedPreset = String(data.get('runtime') || '');
+  const presetName = Object.hasOwn(AGENT_PRESETS, requestedPreset) ? requestedPreset : DEFAULT_AGENT_PRESET;
+  if (!agentPresetAvailable(presetName)) {
+    sessionActionError = 'Log in to the selected agent before starting a session.';
+    render();
+    return;
+  }
   const preset = AGENT_PRESETS[presetName];
   // The session's metadata file keeps the agent preset, so its pill and requests name it.
   const metadata = {
@@ -8023,6 +8053,7 @@ function renderSessionsView(app) {
                 name === DEFAULT_AGENT_PRESET ? ' checked' : ''}><span>${esc(name)}</span></label>`).join('')}
             </div>
           </div>
+          <div id="new-session-agent-status" class="meta" role="status" hidden></div>
           <div id="new-session-continue-pill" class="session-continue-row" hidden></div>
           <div class="session-new-prompt-wrap">
             <textarea id="new-session-prompt" class="session-prompt" name="prompt" aria-label="Initial prompt"
@@ -8903,8 +8934,7 @@ function renderProjectFormMarkup(project = null) {
         <div class="project-form-actions">
           <button id="project-save-btn" type="submit" class="approve" ${projectFormSaving ? 'disabled' : ''}>${inSetup ? 'Create project' : 'Save'}</button>
           ${inSetup
-            ? `<button type="button" class="ghost" onclick="backToSetupRepos()">Back</button>
-          <button type="button" class="ghost" onclick="completeVmOnboarding()">Finish without a project</button>`
+            ? ''
             : '<button type="button" class="ghost" onclick="closeProjectForm()">Cancel</button>'}
         </div>
       </form>
@@ -9294,12 +9324,6 @@ async function leaveSetupRepos() {
     projectFormDirectories = [`~/git/${repos[0].dir}`];
     renderProjectFormDirectories();
   }
-}
-
-function backToSetupRepos() {
-  closeProjectForm();
-  vmSetupStep = 'repos';
-  updateVmOnboarding();
 }
 
 function updateVmOnboarding() {

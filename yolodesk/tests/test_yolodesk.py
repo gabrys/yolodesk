@@ -2393,7 +2393,10 @@ class YolodeskTest(unittest.TestCase):
         self.assertIn(".pill.gemini {", page_html)
         # Usage frames and disables agents, refreshed with every usage fetch.
         self.assertIn("renderHeaderUsage();\n  renderNewSessionAgentPresets();", page_html)
-        self.assertIn("input.disabled = Boolean(state?.exhausted && someFree);", page_html)
+        self.assertIn("label.hidden = !available;", page_html)
+        self.assertIn("return Boolean(provider && !provider.error);", page_html)
+        self.assertIn("if (!agentPresetAvailable(presetName))", page_html)
+        self.assertIn("input.disabled = !available || Boolean(state?.exhausted && someFree);", page_html)
         self.assertIn("label.agent-preset-exhausted span { text-decoration: line-through;", page_html)
 
     def test_header_usage_frames_agent_presets_by_pace(self) -> None:
@@ -2517,6 +2520,9 @@ class YolodeskTest(unittest.TestCase):
             self.assertIn("sortProjectDirectories(", page_html)
             self.assertIn(".project-card-dirs { grid-template-columns: repeat(2, minmax(0, 1fr)); }", page_html)
             self.assertIn("renderProjectFormMarkup(", page_html)
+            self.assertNotIn('onclick="backToSetupRepos()"', page_html)
+            self.assertNotIn("Finish without a project", page_html)
+            self.assertIn("const DEFAULT_AGENT_PRESET = 'copilot';", page_html)
             self.assertIn("ghost project-edit-btn", page_html)
             self.assertNotIn("project-card-open", page_html)
             self.assertIn("project-card-editing", page_html)

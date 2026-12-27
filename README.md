@@ -60,3 +60,8 @@ making its GHCR package public. GitHub Actions publishes the debug APK in the
 image without requiring signing secrets. Since GitHub-hosted runners may use
 different debug signing keys across builds, installing a newer APK over an
 existing one may fail; uninstall the previous app first if that happens.
+
+The default VM base image is published as a GitHub Release asset. First setup
+downloads it when the configuration matches; custom configurations or a
+missing release asset fall back to a local build. The VM page's **Rebuild base**
+action remains available for explicitly rebuilding the image.

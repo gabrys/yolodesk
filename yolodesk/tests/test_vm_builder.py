@@ -1,5 +1,8 @@
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+import urllib.error
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +48,73 @@ class VolatileFsTests(unittest.TestCase):
         with patch.object(vm_builder, "BASE_LAYOUT_VERSION", vm_builder.BASE_LAYOUT_VERSION + 1):
             h2 = vm_builder.base_config_hash(config)
         self.assertNotEqual(h1, h2)
+
+
+class PrebuiltBaseImageTests(unittest.TestCase):
+    def test_downloads_matching_release_asset_and_updates_base_link(self):
+        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
+        cfg_hash = vm_builder.base_config_hash(config)
+        with tempfile.TemporaryDirectory() as tmp:
+            images_dir = Path(tmp)
+
+            def download(url, path):
+                self.assertEqual(
+                    url,
+                    f"{vm_builder.PREBUILT_BASE_IMAGE_RELEASE_URL}/base-{cfg_hash}.qcow2",
+                )
+                Path(path).write_bytes(b"qcow image")
+
+            with (
+                patch.object(vm_builder.urllib.request, "urlretrieve", side_effect=download),
+                patch.object(
+                    vm_builder.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        [], 0, '{"format":"qcow2"}', "",
+                    ),
+                ),
+            ):
+                result = vm_builder.download_prebuilt_base_image(images_dir, config)
+
+            self.assertEqual(result, images_dir / f"base-{cfg_hash}.qcow2")
+            self.assertEqual(result.read_bytes(), b"qcow image")
+            self.assertEqual(result.stat().st_mode & 0o777, 0o444)
+            self.assertEqual((images_dir / "base.qcow2").resolve(), result)
+
+    def test_missing_release_asset_falls_back_to_local_build(self):
+        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(
+                vm_builder.urllib.request,
+                "urlretrieve",
+                side_effect=urllib.error.HTTPError("url", 404, "Not Found", {}, None),
+            ):
+                result = vm_builder.download_prebuilt_base_image(Path(tmp), config)
+
+        self.assertIsNone(result)
+
+    def test_rejects_non_qcow_release_asset(self):
+        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
+        with tempfile.TemporaryDirectory() as tmp:
+            images_dir = Path(tmp)
+
+            def download(_url, path):
+                Path(path).write_bytes(b"not qcow")
+
+            with (
+                patch.object(vm_builder.urllib.request, "urlretrieve", side_effect=download),
+                patch.object(
+                    vm_builder.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        [], 0, '{"format":"raw"}', "",
+                    ),
+                ),
+            ):
+                result = vm_builder.download_prebuilt_base_image(images_dir, config)
+
+            self.assertIsNone(result)
+            self.assertFalse((images_dir / "base.qcow2").exists())
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ import uuid
 from vm_builder import (
     DEFAULT_CONFIG_TOML,
     build_base_image,
+    download_prebuilt_base_image,
     parse_vm_config,
     run_steps_ordered,
 )
@@ -1784,12 +1785,19 @@ class ManagedVM:
 
         def _run() -> None:
             try:
-                build_base_image(
-                    self.images_dir,
-                    config,
-                    log=self.log,
-                    stop_event=self._stop_event,
-                )
+                if not self.base_image_path().is_file():
+                    base_image = download_prebuilt_base_image(
+                        self.images_dir, config, log=self.log,
+                    )
+                else:
+                    base_image = None
+                if base_image is None:
+                    build_base_image(
+                        self.images_dir,
+                        config,
+                        log=self.log,
+                        stop_event=self._stop_event,
+                    )
                 if start_after_build:
                     self.log("VM image build complete; starting the VM.")
                     self.start(after_build=True)

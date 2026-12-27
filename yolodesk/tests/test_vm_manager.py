@@ -134,6 +134,7 @@ class FirstUseSetupTests(unittest.TestCase):
 
         with (
             patch.object(vm_manager.Path, "exists", exists),
+            patch.object(vm_manager, "download_prebuilt_base_image", return_value=None),
             patch.object(vm_manager, "build_base_image"),
             patch.object(vm_manager.threading, "Thread", ImmediateThread),
         ):
@@ -151,6 +152,10 @@ class FirstUseSetupTests(unittest.TestCase):
 
         with (
             patch.object(vm_manager.Path, "exists", return_value=True),
+            patch.object(
+                vm_manager, "download_prebuilt_base_image",
+                return_value=Path("base-default.qcow2"),
+            ),
             patch.object(vm_manager, "build_base_image"),
             patch.object(vm_manager.threading, "Thread", ImmediateThread),
             patch.object(self.vm, "start") as start_vm,
@@ -159,6 +164,28 @@ class FirstUseSetupTests(unittest.TestCase):
 
         start_vm.assert_called_once_with(after_build=True)
         self.assertEqual(self.vm.status()["onboarding_state"], "active")
+
+    def test_build_uses_prebuilt_image_without_rebuilding(self):
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with (
+            patch.object(vm_manager.Path, "exists", return_value=True),
+            patch.object(
+                vm_manager, "download_prebuilt_base_image",
+                return_value=Path("base-default.qcow2"),
+            ),
+            patch.object(vm_manager, "build_base_image") as build_image,
+            patch.object(vm_manager.threading, "Thread", ImmediateThread),
+        ):
+            self.vm.build_base()
+
+        build_image.assert_not_called()
+        self.assertEqual(self.vm.status()["state"], "stopped")
 
 
 class HostGitHubAuthTests(unittest.TestCase):
