@@ -1279,6 +1279,30 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(picks("codex", usage(40, 20)), {"claude-code"})
         self.assertIn("ahead of weekly pace", yolodesk.review_penalties("codex", None, usage(40, 20))["gemini"][1])
 
+    def test_unavailable_providers_do_not_review(self) -> None:
+        def group(used: float) -> dict:
+            return {"error": None, "groups": [
+                {"name": "x", "models": ["*"], "windows": [{"label": "5h", "used_percent": used}]}]}
+
+        def picks(data: dict, previous: list[str] | None = None) -> set[str]:
+            tied: list[str] = []
+            yolodesk.choose_review_agent(
+                "claude-code", data, previous=previous, choice=lambda o: tied.extend(o) or o[0])
+            return set(tied)
+
+        signed_out = {"error": "Not logged in", "groups": []}
+        data = {"providers": {"agy": signed_out, "claude": group(16), "copilot": group(78)}}
+        self.assertEqual(picks(data), {"claude-code", "copilot"})
+        self.assertIn("Unavailable: claude, gemini.", yolodesk.choose_review_agent("claude-code", data)[1])
+        # Not even when the others are full or have already reviewed.
+        data["providers"].update(claude=group(95), copilot=group(95))
+        self.assertEqual(picks(data), {"copilot"})
+        self.assertLessEqual(picks(data, ["claude-code", "copilot"]), {"claude-code", "copilot"})
+        # A provider missing from the report is unavailable too.
+        self.assertEqual(picks({"providers": {"claude": group(16)}}), {"claude-code"})
+        # Nobody available: a reviewer is still picked, so the failure is reported.
+        self.assertTrue(picks({"providers": {"agy": signed_out, "claude": signed_out, "copilot": signed_out}}))
+
     def test_copilot_is_a_reserve_reviewer(self) -> None:
         def group(used: float) -> dict:
             return {"error": None, "groups": [
@@ -1350,7 +1374,7 @@ class YolodeskTest(unittest.TestCase):
                      "windows": [{"label": "5h", "used_percent": 95}]},
                     {"name": "Gemini models", "models": ["gemini-4-neon"],
                      "windows": [{"label": "5h", "used_percent": 20}]},
-                ]}}}}
+                ]}, "claude": {"error": None, "groups": []}}}}
 
         self.hub.usage = FakeUsage()
         # The stub echoes the --agent it received as the explanation.

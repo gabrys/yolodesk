@@ -1566,6 +1566,18 @@ def model_offered(data: dict[str, Any] | None, provider: str, model: str | None)
     return bool(groups_for_model(groups, model))
 
 
+def provider_available(data: dict[str, Any] | None, provider: str) -> bool:
+    """Whether `provider` is usable: reported without an error such as "Not logged in".
+
+    True until usage is reported. Same rule as agentPresetAvailable() in the UI.
+    """
+    providers = (data or {}).get("providers")
+    if not providers:
+        return True
+    entry = providers.get(provider)
+    return bool(entry and not entry.get("error"))
+
+
 def quota_ahead_of_weekly_pace(data: dict[str, Any] | None, provider: str, model: str | None) -> bool:
     """Whether a weekly window `model` draws on is used faster than time passes.
 
@@ -1631,12 +1643,20 @@ def choose_review_agent(
 ) -> tuple[str, str]:
     """Pick a random reviewer among the candidates with the lowest penalty.
 
+    Candidates whose provider is unavailable (signed out, say) are left out,
+    unless that leaves none.
+
     On a re-review, `previous` lists the earlier reviewers, oldest first. They
     are skipped when another candidate costs at most REVIEW_SWITCH_TOLERANCE
     more than the best one; if none does, the oldest ones become eligible
     again first, so the most recent reviewer is avoided longest.
     """
-    penalties = review_penalties(runtime, model, data)
+    all_penalties = review_penalties(runtime, model, data)
+    penalties = {
+        name: entry for name, entry in all_penalties.items()
+        if provider_available(data, REVIEW_CANDIDATES[name][1])
+    } or all_penalties
+    skipped = [name for name in all_penalties if name not in penalties]
     best = min(score for score, _ in penalties.values())
     previous = [name for name in previous or [] if name in penalties]
     pool = penalties
@@ -1654,7 +1674,8 @@ def choose_review_agent(
     summary = "; ".join(
         f"{name} {score} ({', '.join(why)})" for name, (score, why) in penalties.items()
     )
-    note = f" Previous reviewers: {', '.join(previous)}." if previous else ""
+    note = f" Unavailable: {', '.join(skipped)}." if skipped else ""
+    note += f" Previous reviewers: {', '.join(previous)}." if previous else ""
     return agent, f"Code by {runtime or 'unknown runtime'} ({model or 'model unknown'}). Penalties: {summary}.{note}"
 
 
