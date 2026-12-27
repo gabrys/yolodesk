@@ -4291,6 +4291,7 @@ UI_HTML = """<!doctype html>
   .project-dir-chip .repo-state, .session-dir-suggestions .repo-state { color: var(--muted); font-size: 11.5px; }
   .session-dir-suggestions .repo-state { margin-left: 8px; }
   .project-dir-chip .repo-state.failed { color: #ffa198; }
+  .project-card-dirs .project-dir-chip { padding: 2px 7px; }
   .project-form-actions { display: flex; align-items: center; gap: 8px; }
   .project-field-label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .project-color-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -4326,8 +4327,7 @@ UI_HTML = """<!doctype html>
     font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text);
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  #vm-repos-list { margin: 0 0 8px; }
-  #vm-repos-list:empty { display: none; }
+  #vm-repos-list:empty, #vm-repos-empty[hidden] { display: none; }
   #vm-repos-list .pill { padding: 2px 7px; border: 0; border-radius: 4px; }
   .project-card-dirs-empty { margin-top: 12px; font-size: 12px; color: var(--muted); }
   body.setup-onboarding header { justify-content: center; }
@@ -4488,7 +4488,8 @@ UI_HTML = """<!doctype html>
   </div>
 </section>
 <script>
-let state = { pending: [], history: [], rules: [], projects: [] };
+// `initial` until the first fetch: an empty list then says nothing about what exists.
+let state = { pending: [], history: [], rules: [], projects: [], initial: true };
 let activeTab = 'sessions';
 let editingRuleId = null;
 let historyRuleFilter = null;
@@ -4543,14 +4544,13 @@ function tabFromPath() {
 function setTab(tab, push = true) {
   if (activeTab === 'sessions' && tab !== 'sessions') rememberOpenSession();
   if (activeTab === 'setup' && tab !== 'setup') {
-    vmSetupStep = 'repos';
     if (projectFormOpen) closeProjectForm();
   }
   clearSessionSelection();
   stopSessionsGrid();
   if (tab !== 'projects') clearProjectDirectorySuggestions();
   if (tab !== 'sessions') closeSessionOverflow();
-  if (tab !== 'vm') { closeVmTerminal(); clearVmRepoSuggestions(); }
+  if (tab !== 'vm') closeVmTerminal();
   // Grid or list is a remembered view, not a place: it has no URL or history entry of its own.
   sessionGridOpen = tab === 'sessions' && prefGet(SESSION_GRID_PREF_KEY) === '1';
   activeTab = tab;
@@ -8664,6 +8664,8 @@ function addProjectRepo(repo, create = false) {
   if (!projectFormDirectories.includes(dir)) {
     projectFormDirectories = sortProjectDirectories([...projectFormDirectories, dir]);
   }
+  const nameInput = document.getElementById('project-name-input');
+  if (!editingProjectId && nameInput && !nameInput.value.trim()) nameInput.value = repo.split('/')[1];
   setProjectFormError('');
   renderProjectFormDirectories();
   return true;
@@ -9132,6 +9134,7 @@ async function fetchKnownHosts() {
     activeHosts = Array.isArray(data.active) ? data.active : [];
     defaultKnownHost = typeof data.default === 'string' ? data.default : '';
     vmKnownHost = typeof data.vm === 'string' ? data.vm : '';
+    if (activeTab === 'projects') renderProjectsList();
     const hidden = document.getElementById('project-host-select');
     if (hidden) {
       let current = hidden.value;
@@ -9269,6 +9272,11 @@ async function submitProjectForm(event) {
   const nameInput = document.getElementById('project-name-input');
   const dirInput = document.getElementById('project-dir-input');
   const errEl = document.getElementById('project-form-error');
+  // Typed but not added yet. A repository also names a project that has no name.
+  if (!addProjectDirectoryFromInput()) {
+    dirInput?.focus();
+    return;
+  }
   const name = String(nameInput?.value || '').trim();
   if (!name) {
     if (errEl) errEl.textContent = 'Project name is required.';
@@ -9285,11 +9293,6 @@ async function submitProjectForm(event) {
   if (!hostname) {
     if (errEl) errEl.textContent = 'Pick a host.';
     document.getElementById('project-host-btn')?.focus();
-    return;
-  }
-  // Typed but not added yet.
-  if (!addProjectDirectoryFromInput()) {
-    dirInput?.focus();
     return;
   }
   const directories = projectFormDirectories.slice();
@@ -9358,6 +9361,16 @@ function projectCardActivate(event, card) {
   setTab('sessions');
 }
 
+// A directory on a project tile; a repository that is not cloned also shows why, with a retry.
+function renderProjectCardDirectory(dir, hostname) {
+  const item = vmKnownHost && hostname === vmKnownHost
+    ? (vmRepos?.repos || []).find(r => '~/git/' + r.dir === dir) : null;
+  const state = item ? renderVmRepoState(item) : '';
+  if (!state) return `<span class="pill" title="${esc(dir)}">${esc(dir)}</span>`;
+  return `<span class="pill project-dir-chip" title="${esc([dir, item.repo, item.error].filter(Boolean).join(' · '))}">
+    <span>${esc(dir)}</span>${state}</span>`;
+}
+
 function renderProjectsList(force = false) {
   const list = document.getElementById('projects-list');
   if (!list) return;
@@ -9383,7 +9396,7 @@ function renderProjectsList(force = false) {
     }
     const dirs = sortProjectDirectories(p.directories);
     const dirsHtml = dirs.length
-      ? `<div class="project-card-dirs">${dirs.map(d => `<span class="pill" title="${esc(d)}">${esc(d)}</span>`).join('')}</div>`
+      ? `<div class="project-card-dirs">${dirs.map(d => renderProjectCardDirectory(d, p.hostname)).join('')}</div>`
       : '<div class="project-card-dirs-empty">No working directories</div>';
     const hostPill = p.hostname
       ? `<span class="pill" title="Host">${esc(p.hostname)}</span>`
@@ -9417,24 +9430,15 @@ function renderProjectsView(app) {
         </div>
         <div id="projects-form-host"></div>
         <div id="projects-list"></div>
-        <div id="vm-repos-card" class="card">
-          ${renderVmReposCardBody()}
-        </div>
+        <p id="vm-repos-msg" class="vm-msg" role="status"></p>
       </div>`;
     renderProjectForm();
     fetchKnownHosts();
     fetchVmStatus();
     fetchVmRepos();
     updateVmReposCard();
-    updateProjectsReposCardState();
-    prefillVmNewRepoOwner();
   }
   renderProjectsList();
-}
-
-// Repositories are cloned inside the VM, so the card is inactive until the VM is ready.
-function updateProjectsReposCardState() {
-  document.getElementById('vm-repos-card')?.classList.toggle('vm-card-dim', vmStatus?.state !== 'ready');
 }
 
 let vmStatus = null;
@@ -9444,8 +9448,6 @@ let vmRepos = null;
 let vmGithubRepos = [];
 let vmGithubReposLoaded = false;
 let vmGithubReposLoading = false;
-let vmRepoSuggestions = [];
-let vmRepoSuggestionIndex = -1;
 let vmReposMsg = '';
 let vmReposMsgError = false;
 let vmPane = null; // 'log' | 'terminal' | null
@@ -9565,60 +9567,22 @@ async function startVmOnboardingGithubLogin() {
   if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// Once the VM runs and GitHub is connected: 'repos', then 'project' unless there is a project already.
-let vmSetupStep = 'repos';
-
-// The repository and project forms are cards of their own: the setup card is redrawn on every
-// poll, which would wipe what is being typed.
-function updateSetupStepCards(ready) {
-  const reposCard = document.getElementById('vm-repos-card');
+// Once the VM runs and GitHub is connected, the first project is created, with its repositories.
+// The form is a card of its own: the setup card is redrawn on every poll, which would wipe
+// what is being typed.
+function updateSetupProjectCard(ready) {
   const projectCard = document.getElementById('setup-project');
-  if (!reposCard || !projectCard) return;
-  const hasProjects = Boolean(state.projects?.length);
-  if (hasProjects && !projectFormOpen) vmSetupStep = 'repos';
-  const showRepos = ready && vmSetupStep === 'repos';
-  const reposOpened = showRepos && reposCard.hidden;
-  reposCard.hidden = !showRepos;
-  projectCard.hidden = !ready || vmSetupStep !== 'project';
-  document.getElementById('setup-next-btn').textContent = hasProjects ? 'Finish setup' : 'Next';
-  if (reposOpened) {
-    fetchVmRepos();
-    ensureGithubReposLoaded();
-    prefillVmNewRepoOwner();
-  }
+  if (!projectCard) return;
+  if (ready && !projectFormOpen && !state.initial && !state.projects?.length) openProjectForm();
+  projectCard.hidden = !ready || !projectFormOpen;
   // The VM's agent may report its host only after the form is opened.
   if (!projectCard.hidden && !knownHosts.length) fetchKnownHosts();
-}
-
-async function leaveSetupRepos() {
-  const input = document.getElementById('vm-repo-input');
-  const typed = String(input?.value || '').trim();
-  if (typed) {
-    // Typed but not added yet.
-    await saveVmReposList([...(vmRepos?.repos || []).map(r => r.repo), typed]);
-    if (vmReposMsgError) return;
-    input.value = '';
-  }
-  if (state.projects?.length) {
-    completeVmOnboarding();
-    return;
-  }
-  vmSetupStep = 'project';
-  updateVmOnboarding();
-  openProjectForm();
-  // With a single repository the first project is most likely that one.
-  const repos = vmRepos?.repos || [];
-  if (repos.length === 1) {
-    document.getElementById('project-name-input').value = repos[0].dir;
-    projectFormDirectories = [`~/git/${repos[0].dir}`];
-    renderProjectFormDirectories();
-  }
 }
 
 function updateVmOnboarding() {
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
-  updateSetupStepCards(vmOnboardingState === 'active' && vmStatus?.state === 'ready'
+  updateSetupProjectCard(vmOnboardingState === 'active' && vmStatus?.state === 'ready'
     && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated));
   const renderCard = content => {
     card.innerHTML = content;
@@ -9708,10 +9672,11 @@ function updateVmOnboarding() {
   if (vmReady) {
     renderCard(`
       ${header}
-      ${vmSetupStep === 'project' ? `<h2>Create your first project</h2>
-      <p class="meta">Sessions are started in a project. Choose its name and the working directories in the VM.</p>`
-      : `<h2>Add GitHub repositories</h2>
-      <p class="meta">The VM is running and GitHub is connected. Choose repositories to clone into the VM; you can add more later on the Projects tab.</p>`}
+      ${state.projects?.length && !projectFormOpen ? `<h2>Yolodesk is ready</h2>
+      <p class="meta">The VM is running and GitHub is connected.</p>
+      <div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>`
+      : `<h2>Create your first project</h2>
+      <p class="meta">Sessions are started in a project. Pick the GitHub repositories to clone into the VM for it, or directories already there.</p>`}
       ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`);
     return;
   }
@@ -9980,14 +9945,6 @@ async function fetchVmAuth() {
   } catch (e) { /* ignore */ }
   if (activeTab === 'vm') updateVmAuthCard();
   updateVmOnboarding();
-  prefillVmNewRepoOwner();
-}
-
-// Starts an empty new-repo field with "<gh login>/".
-function prefillVmNewRepoOwner() {
-  const input = document.getElementById('vm-new-repo-input');
-  const login = vmAuth?.gh?.login;
-  if (input && login && !input.value) input.value = login + '/';
 }
 
 async function saveVmGitConfig() {
@@ -10104,11 +10061,12 @@ function applyVmRepos(data) {
   vmRepos = data;
   clearTimeout(vmReposPollTimer);
   vmReposPollTimer = null;
-  if (['projects', 'setup'].includes(activeTab) && (data.repos || []).some(r => r.state === 'cloning')) {
+  if (['projects', 'setup', 'vm'].includes(activeTab) && (data.repos || []).some(r => r.state === 'cloning')) {
     vmReposPollTimer = setTimeout(fetchVmRepos, 3000);
   }
   updateVmReposCard();
   updateProjectDirectoryField();
+  if (activeTab === 'projects') renderProjectsList();
 }
 
 async function retryVmRepos() {
@@ -10144,133 +10102,10 @@ async function ensureGithubReposLoaded() {
         ? data.repos.map(r => r.repo).filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
         : [];
       vmGithubReposLoaded = true;
-      const input = document.getElementById('vm-repo-input');
-      if (input && document.activeElement === input) {
-        updateVmRepoSuggestions(input.value);
-      }
       updateProjectDirectoryField();
     }
   } catch (e) { /* ignore */ } finally {
     vmGithubReposLoading = false;
-  }
-}
-
-function clearVmRepoSuggestions() {
-  vmRepoSuggestions = [];
-  vmRepoSuggestionIndex = -1;
-  const list = document.getElementById('vm-repo-suggestions');
-  const input = document.getElementById('vm-repo-input');
-  if (list) {
-    list.hidden = true;
-    list.replaceChildren();
-  }
-  if (input) {
-    input.setAttribute('aria-expanded', 'false');
-    input.removeAttribute('aria-activedescendant');
-  }
-}
-
-function renderVmRepoSuggestions() {
-  const list = document.getElementById('vm-repo-suggestions');
-  const input = document.getElementById('vm-repo-input');
-  if (!list || !input) return;
-  if (!vmRepoSuggestions.length) {
-    list.hidden = true;
-    list.replaceChildren();
-    input.setAttribute('aria-expanded', 'false');
-    input.removeAttribute('aria-activedescendant');
-    return;
-  }
-  list.innerHTML = vmRepoSuggestions.map((repo, index) => {
-    const active = index === vmRepoSuggestionIndex;
-    return `<li id="vm-repo-opt-${index}" role="option" class="${active ? 'active' : ''}"
-      aria-selected="${active}" onmousedown="event.preventDefault()"
-      onclick="applyVmRepoSuggestion(${index})">${esc(repo)}</li>`;
-  }).join('');
-  list.hidden = false;
-  input.setAttribute('aria-expanded', 'true');
-  if (vmRepoSuggestionIndex >= 0) {
-    const activeId = `vm-repo-opt-${vmRepoSuggestionIndex}`;
-    input.setAttribute('aria-activedescendant', activeId);
-    document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' });
-  } else {
-    input.removeAttribute('aria-activedescendant');
-  }
-}
-
-function updateVmRepoSuggestions(rawValue) {
-  const q = String(rawValue || '').trim().toLowerCase();
-  const existing = new Set((vmRepos?.repos || []).map(r => r.repo.toLowerCase()));
-  vmRepoSuggestions = vmGithubRepos
-    .filter(r => !existing.has(r.toLowerCase()) && (!q || r.toLowerCase().includes(q)))
-    .slice(0, 30);
-  vmRepoSuggestionIndex = -1;
-  renderVmRepoSuggestions();
-}
-
-function applyVmRepoSuggestion(index) {
-  const repo = vmRepoSuggestions[index];
-  const input = document.getElementById('vm-repo-input');
-  if (!repo || !input) return;
-  input.value = '';
-  clearVmRepoSuggestions();
-  const current = (vmRepos?.repos || []).map(r => r.repo);
-  if (!current.includes(repo)) {
-    saveVmReposList([...current, repo]);
-  }
-  input.focus();
-}
-
-function handleVmRepoInput() {
-  const input = document.getElementById('vm-repo-input');
-  if (!input) return;
-  ensureGithubReposLoaded();
-  updateVmRepoSuggestions(input.value);
-}
-
-function handleVmRepoFocus() {
-  const input = document.getElementById('vm-repo-input');
-  if (!input) return;
-  ensureGithubReposLoaded();
-  updateVmRepoSuggestions(input.value);
-}
-
-function handleVmRepoBlur() {
-  clearVmRepoSuggestions();
-}
-
-function handleVmRepoKey(event) {
-  if (event.isComposing || event.keyCode === 229) return;
-  const input = event.currentTarget;
-  if (event.key === 'ArrowDown') {
-    if (!vmRepoSuggestions.length) {
-      updateVmRepoSuggestions(input.value);
-      return;
-    }
-    event.preventDefault();
-    vmRepoSuggestionIndex = (vmRepoSuggestionIndex + 1) % vmRepoSuggestions.length;
-    renderVmRepoSuggestions();
-  } else if (event.key === 'ArrowUp') {
-    if (!vmRepoSuggestions.length) return;
-    event.preventDefault();
-    vmRepoSuggestionIndex = vmRepoSuggestionIndex <= 0
-      ? vmRepoSuggestions.length - 1 : vmRepoSuggestionIndex - 1;
-    renderVmRepoSuggestions();
-  } else if (event.key === 'Tab' && vmRepoSuggestions.length) {
-    event.preventDefault();
-    applyVmRepoSuggestion(vmRepoSuggestionIndex >= 0 ? vmRepoSuggestionIndex : 0);
-  } else if (event.key === 'Enter') {
-    event.preventDefault();
-    if (vmRepoSuggestions.length && vmRepoSuggestionIndex >= 0) {
-      applyVmRepoSuggestion(vmRepoSuggestionIndex);
-    } else if (input.value.trim()) {
-      addVmRepoFromInput();
-    }
-  } else if (event.key === 'Escape') {
-    if (vmRepoSuggestions.length) {
-      event.preventDefault();
-      clearVmRepoSuggestions();
-    }
   }
 }
 
@@ -10298,83 +10133,38 @@ async function saveVmReposList(nextRepos) {
   updateVmReposCard();
 }
 
-function addVmRepoFromInput() {
-  const input = document.getElementById('vm-repo-input');
-  const value = String(input?.value || '').trim();
-  if (!value) return;
-  const current = (vmRepos?.repos || []).map(r => r.repo);
-  input.value = '';
-  clearVmRepoSuggestions();
-  if (!current.includes(value)) {
-    saveVmReposList([...current, value]);
-  }
-  input.focus();
-}
-
-async function createVmRepo() {
-  const input = document.getElementById('vm-new-repo-input');
-  const button = document.getElementById('vm-new-repo-btn');
-  const value = (input?.value || '').trim();
-  if (!value || button?.disabled) return;
-  if (!/^[A-Za-z0-9._-]+[/][A-Za-z0-9._-]+$/.test(value)) {
-    vmReposMsg = 'Enter the new repository as owner/name.';
-    vmReposMsgError = true;
-    updateVmReposCard();
-    return;
-  }
-  if (button) button.disabled = true;
-  vmReposMsg = `Creating ${value}…`;
-  vmReposMsgError = false;
-  updateVmReposCard();
-  try {
-    const res = await fetch('/api/ui/vm/repos/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'default', repo: value }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      vmReposMsg = data.error || 'Could not create the repository.';
-      vmReposMsgError = true;
-    } else {
-      applyVmRepos(data);
-      vmReposMsg = `Created ${data.created}; cloning to ~/git…`;
-      if (input) input.value = '';
-      prefillVmNewRepoOwner();
-      vmGithubReposLoaded = false;
-    }
-  } catch (e) {
-    vmReposMsg = String(e);
-    vmReposMsgError = true;
-  }
-  if (button) button.disabled = false;
-  updateVmReposCard();
-}
-
 function removeVmRepo(repo) {
   const current = (vmRepos?.repos || []).map(r => r.repo).filter(r => r !== repo);
   saveVmReposList(current);
 }
 
+// The state of a repository that is not cloned, with a retry when nothing is cloning it; '' otherwise.
+function renderVmRepoState(item) {
+  const label = REPO_STATE_LABELS[item.state];
+  if (!vmRepos?.vm_ready || !label || item.state === 'cloned') return '';
+  return `<span class="repo-state${item.state === 'failed' ? ' failed' : ''}">${esc(label)}</span>`
+    + (item.state === 'cloning' ? ''
+      : `<button type="button" onclick="retryVmRepos()" title="Clone again" aria-label="Clone ${esc(item.repo)} again">↻</button>`);
+}
+
+// The list is on the VM tab only; the message is on the Projects tab too, for a retry there.
 function updateVmReposCard() {
-  const listEl = document.getElementById('vm-repos-list');
   const msgEl = document.getElementById('vm-repos-msg');
-  if (!listEl) return;
-  const items = (vmRepos?.repos || []).slice()
-    .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
-  const stateLabel = item => (vmRepos?.vm_ready && REPO_STATE_LABELS[item.state]) || '';
-  const canRetry = item => vmRepos?.vm_ready && ['failed', 'pending'].includes(item.state);
-  listEl.innerHTML = items.map(item => `
-    <span class="pill project-dir-chip" title="${esc(['~/git/' + item.dir, item.error || stateLabel(item)].filter(Boolean).join(' · '))}">
-      <span>${esc(item.repo)}</span>
-      ${item.state !== 'cloned' && stateLabel(item) ? `<span class="repo-state${item.state === 'failed' ? ' failed' : ''}">${esc(stateLabel(item))}</span>` : ''}
-      ${canRetry(item) ? `<button type="button" onclick="retryVmRepos()" title="Clone again" aria-label="Clone ${esc(item.repo)} again">↻</button>` : ''}
-      <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove repository" aria-label="Remove ${esc(item.repo)}">×</button>
-    </span>`).join('');
   if (msgEl) {
     msgEl.textContent = vmReposMsg;
     msgEl.className = 'vm-msg' + (vmReposMsg ? (vmReposMsgError ? ' err' : ' ok') : '');
   }
+  const listEl = document.getElementById('vm-repos-list');
+  if (!listEl) return;
+  const items = (vmRepos?.repos || []).slice()
+    .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
+  listEl.innerHTML = items.map(item => `
+    <span class="pill project-dir-chip" title="${esc(['~/git/' + item.dir, item.error].filter(Boolean).join(' · '))}">
+      <span>${esc(item.repo)}</span>
+      ${renderVmRepoState(item)}
+      <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove from the list; ~/git/${esc(item.dir)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
+    </span>`).join('');
+  document.getElementById('vm-repos-empty').hidden = !vmRepos || items.length > 0;
 }
 
 async function fetchVmStatus() {
@@ -10401,7 +10191,6 @@ async function fetchVmStatus() {
     updateVmView();
     updateVmAuthCard();
   }
-  else if (activeTab === 'projects') updateProjectsReposCardState();
   else if (activeTab === 'setup') updateVmOnboarding();
 }
 
@@ -10706,40 +10495,6 @@ function updateVmView() {
   }
 }
 
-// Used by the Projects tab and by the setup page; only one of them is in the document at a time.
-function renderVmReposCardBody() {
-  return `
-          <div class="vm-head"><strong>Repositories (~/git/)</strong></div>
-          <div class="project-field">
-            <div id="vm-repos-list" class="project-card-dirs"></div>
-            <div class="project-dir-add-row">
-              <div class="session-directory-custom">
-                <input id="vm-repo-input" type="text"
-                  aria-label="Repository" aria-autocomplete="list"
-                  aria-controls="vm-repo-suggestions" aria-expanded="false"
-                  placeholder="owner/repo" maxlength="200"
-                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                  oninput="handleVmRepoInput()" onkeydown="handleVmRepoKey(event)"
-                  onfocus="handleVmRepoFocus()" onblur="handleVmRepoBlur()">
-                <ul id="vm-repo-suggestions" class="session-dir-suggestions" role="listbox" hidden></ul>
-              </div>
-              <button type="button" class="ghost" onclick="addVmRepoFromInput()" title="Add repository" aria-label="Add repository">+</button>
-            </div>
-            <div class="project-dir-add-row">
-              <div class="session-directory-custom">
-                <input id="vm-new-repo-input" type="text"
-                  aria-label="New private repository name"
-                  placeholder="new private repo: owner/name" maxlength="200"
-                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                  onkeydown="if (event.key === 'Enter') { event.preventDefault(); createVmRepo(); }">
-              </div>
-              <button type="button" id="vm-new-repo-btn" class="ghost" onclick="createVmRepo()"
-                title="Create a private GitHub repo with a README and clone it to ~/git">Create</button>
-            </div>
-          </div>
-          <p id="vm-repos-msg" class="vm-msg" role="status"></p>`;
-}
-
 function renderSetupView(app) {
   let root = document.getElementById('setup-page');
   if (!root || root.parentElement !== app) {
@@ -10761,10 +10516,6 @@ function renderSetupView(app) {
           </div>
           <div class="meta" style="margin-top:10px; margin-bottom:4px">Login log:</div>
           <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
-        </div>
-        <div id="vm-repos-card" class="card" hidden>
-          ${renderVmReposCardBody()}
-          <div class="setup-actions"><button id="setup-next-btn" type="button" class="approve" onclick="leaveSetupRepos()">Next</button></div>
         </div>
         <div id="setup-project" hidden><div id="projects-form-host"></div></div>
       </section>`;
@@ -10825,6 +10576,12 @@ function renderVmView(app) {
           </div>
           <p id="vm-auth-msg" class="vm-msg" role="status"></p>
         </div>
+        <div id="vm-repos-card" class="card">
+          <div class="vm-head"><strong>Cloned repositories (~/git/)</strong></div>
+          <div id="vm-repos-list" class="project-card-dirs"></div>
+          <p id="vm-repos-empty" class="meta" hidden>No repositories yet. Add them in a project's working directories.</p>
+          <p id="vm-repos-msg" class="vm-msg" role="status"></p>
+        </div>
         <div class="card">
           <details id="vm-config-details">
             <summary class="vm-auth-row"><strong>Configuration (config.toml)</strong></summary>
@@ -10839,6 +10596,8 @@ function renderVmView(app) {
     fetchVmStatus();
     fetchVmAuth();
     fetchVmLoginStatus();
+    fetchVmRepos();
+    updateVmReposCard();
   }
   updateVmView();
   updateVmAuthCard();

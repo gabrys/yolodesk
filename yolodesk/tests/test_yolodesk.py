@@ -941,16 +941,14 @@ class YolodeskTest(unittest.TestCase):
                 )
                 self.assertIn('id="setup-onboarding"', page_html)
                 self.assertIn("|| l.state === 'success' || setupGithubComplete) {", page_html)
-                self.assertIn("<h2>Add GitHub repositories</h2>", page_html)
                 self.assertIn('<details id="vm-config-details">', page_html)
                 self.assertIn('''${IN_APP ? '' : '<p class="app-download"><a href="/download/yolodesk.apk">''', page_html)
                 self.assertIn("<h2>Create your first project</h2>", page_html)
-                self.assertEqual(page_html.count("${renderVmReposCardBody()}"), 2)
-                # The repositories card is on the Projects tab, not on the VM tab.
+                # The repositories card is on the VM tab; repositories are added in the project form.
                 projects_view = page_html.split("function renderProjectsView(app)")[1].split("\n}\n")[0]
                 vm_view = page_html.split("function renderVmView(app)")[1].split("\n}\n")[0]
-                self.assertIn('id="vm-repos-card"', projects_view)
-                self.assertNotIn('id="vm-repos-card"', vm_view)
+                self.assertNotIn('id="vm-repos-card"', projects_view)
+                self.assertIn('id="vm-repos-card"', vm_view)
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
                 self.assertIn("vmStatus.onboarding_state", page_html)
