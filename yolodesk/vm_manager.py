@@ -1720,7 +1720,7 @@ class ManagedVM:
         if not result["vm_ready"]:
             return result
         probe_py = (
-            "import json, os, subprocess\n"
+            "import json, os, shutil, subprocess\n"
             "from pathlib import Path\n"
             "env = {**os.environ, 'PATH': '/opt/yolodesk/bin:/home/flynn/.local/bin:/usr/local/bin:/usr/bin:/bin'}\n"
             # An agent left out in the first-use setup is not installed; the others still count.
@@ -1761,6 +1761,9 @@ class ManagedVM:
             "p_cx = run(['codex', 'login', 'status'])\n"
             "cx_txt = (p_cx.stdout + '\\n' + p_cx.stderr).strip()\n"
             "out['codex'] = {'authenticated': p_cx.returncode == 0, 'detail': cx_txt.splitlines()[0] if cx_txt else ('Logged in' if p_cx.returncode == 0 else 'Not logged in')}\n"
+            # Accounts leaves out the agents that are not installed.
+            "for name in ('claude', 'agy', 'codex'):\n"
+            "    out[name]['installed'] = shutil.which(name, path=env['PATH']) is not None\n"
             "try:\n"
             "    or_key = json.loads((Path.home() / '.pi/agent/auth.json').read_text())['openrouter']['key']\n"
             "except Exception:\n"

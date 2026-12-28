@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -515,13 +516,29 @@ class AuthStatusTests(unittest.TestCase):
 
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}), \
-                patch.object(subprocess, "run", side_effect=run), contextlib.redirect_stdout(output):
+                patch.object(subprocess, "run", side_effect=run), \
+                patch.object(shutil, "which", return_value=None), contextlib.redirect_stdout(output):
             exec(self.probe_code(), {})
         off = {"authenticated": False, "detail": "Not logged in"}
+        missing = {**off, "installed": False}
         self.assertEqual(json.loads(output.getvalue()), {
             "gh": {"authenticated": True, "detail": "octo", "login": "octo"},
-            "claude": off, "agy": off, "codex": off, "openrouter": off,
+            "claude": missing, "agy": missing, "codex": missing, "openrouter": off,
         })
+
+    def test_installed_agents_are_reported_when_signed_out(self):
+        def run(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 1, "", "")
+
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}), \
+                patch.object(subprocess, "run", side_effect=run), \
+                patch.object(shutil, "which", side_effect=lambda name, path: None if name == "codex" else "/bin/" + name), \
+                contextlib.redirect_stdout(output):
+            exec(self.probe_code(), {})
+        status = json.loads(output.getvalue())
+        self.assertEqual({name: status[name].get("installed") for name in ("gh", "claude", "agy", "codex")},
+                         {"gh": None, "claude": True, "agy": True, "codex": False})
 
     def test_gh_login_and_agy_email_are_parsed_from_auth_status(self):
         code = self.probe_code()

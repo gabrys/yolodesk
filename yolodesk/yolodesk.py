@@ -10644,12 +10644,15 @@ function updateVmAuthCard() {
     listEl.innerHTML = '<span class="meta">Loading auth status…</span>';
     return;
   }
-  const items = [
+  // vmAuth can be older than vmStatus: it is not fetched again when the VM stops.
+  const vmRunning = a.vm_ready && (!vmStatus?.state || vmStatus.state === 'ready');
+  // Only the running VM can tell which agents are installed; `installed` is missing when the check failed.
+  const items = !vmRunning ? [] : [
     { id: 'gh', label: 'GitHub', info: a.gh, note: 'Used by gh, git and Copilot.' },
     { id: 'agy', label: 'Antigravity', info: a.agy, note: "Signs out first; if you don't finish, Antigravity stays signed out." },
     { id: 'claude', label: 'Claude Code', info: a.claude },
     { id: 'codex', label: 'Codex', info: a.codex },
-  ];
+  ].filter(({ info }) => info?.installed !== false);
   const open = new Set([...listEl.querySelectorAll('details[open]')].map(el => el.dataset.id));
   listEl.innerHTML = items.map(({ id, label, info, note }) => {
     const detail = info?.detail || '';
@@ -10657,16 +10660,16 @@ function updateVmAuthCard() {
       const ghSavedForVm = id === 'gh' && Boolean(vmStatus?.github_auth_saved);
       const state = ghSavedForVm
         ? 'Saved for VM'
-        : !a.vm_ready ? 'VM not running' : detail.startsWith('Check failed') ? 'Check failed' : 'Signed out';
+        : detail.startsWith('Check failed') ? 'Check failed' : 'Signed out';
       const statusTitle = ghSavedForVm
         ? 'GitHub credentials are saved and will be restored to the VM.'
         : detail;
       return `
         <div class="vm-auth-row" title="${esc(statusTitle)}">
-          <span class="vm-auth-dot ${ghSavedForVm ? 'idle' : a.vm_ready ? 'off' : 'idle'}" aria-hidden="true"></span>
+          <span class="vm-auth-dot ${ghSavedForVm ? 'idle' : 'off'}" aria-hidden="true"></span>
           <strong>${esc(label)}</strong>
-          <span class="vm-auth-state ${a.vm_ready && !ghSavedForVm ? 'off' : ''}">${esc(state)}</span>
-          <button type="button" class="approve" onclick="startVmLogin('${esc(id)}')" ${a.vm_ready ? '' : 'disabled'}>Authorize</button>
+          <span class="vm-auth-state ${ghSavedForVm ? '' : 'off'}">${esc(state)}</span>
+          <button type="button" class="approve" onclick="startVmLogin('${esc(id)}')">Authorize</button>
         </div>`;
     }
     const account = (info.login || detail).replace(/^Logged in using (an )?/, '');

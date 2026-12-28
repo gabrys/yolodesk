@@ -971,6 +971,9 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("fetch('/api/ui/vm/onboarding'", page_html)
                 self.assertNotIn("yolodesk-first-use", page_html)
                 self.assertIn("Saved for VM", page_html)
+                # Accounts lists nothing while the VM is off, and no agent that is not installed.
+                self.assertIn("const items = !vmRunning ? [] : [", page_html)
+                self.assertIn("].filter(({ info }) => info?.installed !== false);", page_html)
                 self.assertIn("if (activeTab === 'vm') {\n    updateVmView();\n    updateVmAuthCard();", page_html)
                 self.assertIn("Build &amp; start VM", page_html)
                 # The VM is built and started first; GitHub is authorized once it is ready.
