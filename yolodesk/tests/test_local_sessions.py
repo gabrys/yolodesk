@@ -385,6 +385,7 @@ class SessionPaneTests(unittest.TestCase):
                 patch.object(local_sessions, "claude", return_value=[], __name__="claude"),
                 patch.object(local_sessions, "antigravity", return_value=[], __name__="antigravity"),
                 patch.object(local_sessions, "copilot", return_value=[], __name__="copilot"),
+                patch.object(local_sessions, "pi", return_value=[], __name__="pi"),
                 patch.object(local_sessions, "RECENT_LIMIT", 10),
             ):
                 rows = local_sessions.collect()

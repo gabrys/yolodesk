@@ -87,8 +87,9 @@ class ShellPolicyTests(unittest.TestCase):
         record = self.request(command)
         self.assertEqual(record["arguments"]["command"], command)
         self.assertEqual(
-            [sc["operator_after"] for sc in record["subcommands"]],
-            ["&&", "||", ";", "|", "\n", ""],
+            [(sc["command"], sc["operator_after"]) for sc in record["subcommands"]],
+            [("FOO='a b'", ""), ("first", "&&"), ("second", "||"), ("third", ";"), ("fourth", "|"),
+             ("fifth", "\n"), ("sixth", "")],
         )
 
     def test_xargs_is_split_from_its_fixed_command(self):
@@ -202,7 +203,7 @@ class ShellPolicyTests(unittest.TestCase):
             ("timeout 5 bash -c 'ls'", ["timeout 5", "bash -c", "ls"]),
             ("timeout 5 /bin/bash -c 'ls'", ["timeout 5", "/bin/bash -c", "ls"]),
             ("timeout 5 -- bash -c 'ls'", ["timeout 5", "bash -c", "ls"]),
-            ("env A=1 bash -c 'B=2 ls; pwd'", ["env", "bash -c", "A=1 B=2 ls", "A=1 pwd"]),
+            ("env A=1 bash -c 'B=2 ls; pwd'", ["env", "A=1", "bash -c", "B=2", "ls", "pwd"]),
             ("bash -c \"sh -c 'ls; pwd'\"", ["bash -c", "sh -c", "ls", "pwd"]),
             ("bash -c", ["bash -c"]),
             ("bash script.sh", ["bash script.sh"]),
@@ -212,7 +213,7 @@ class ShellPolicyTests(unittest.TestCase):
                 result = yolodesk.parse_shell_command(command)
                 self.assertEqual([p.text for p in result], expected)
                 for part in result:
-                    again, = yolodesk.parse_shell_command(part.text)
+                    again, = yolodesk.parse_shell_command(part.text, allow_assignment=True)
                     self.assertEqual((again.words, again.assignments), (part.words, part.assignments))
 
     def test_nested_shell_rejects_unsupported_scripts(self):
