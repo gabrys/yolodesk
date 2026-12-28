@@ -663,7 +663,7 @@ class QemuOnboardingTests(unittest.TestCase):
             offered: [...document.querySelectorAll('#new-session-form input[name=runtime]')]
               .filter(input => !input.closest('label').hidden).map(input => input.value),
             status: document.getElementById('new-session-agent-status').textContent,
-        })"""), {"runtimes": ["codex", "pi"], "offered": [], "status": "Log in to an agent to start a session."})
+        })"""), {"runtimes": ["codex", "pi"], "offered": [], "status": "No agent is ready yet"})
 
         project, = server.get("/api/ui/projects")["projects"]
         self.assertEqual(project["name"], GITHUB_REPO)

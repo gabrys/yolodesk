@@ -6715,7 +6715,7 @@ function renderNewSessionAgentPresets() {
   const usageKnown = Boolean(usage?.data?.providers || Array.isArray(usage?.runtimes));
   if (status) {
     status.hidden = !usageKnown || availableCount > 0;
-    status.textContent = availableCount > 0 ? '' : 'Log in to an agent to start a session.';
+    status.textContent = availableCount > 0 ? '' : 'No agent is ready yet';
   }
   if (createButton) createButton.disabled = usageKnown && availableCount === 0;
   let saved = prefGet(NEW_SESSION_RUNTIME_KEY);
