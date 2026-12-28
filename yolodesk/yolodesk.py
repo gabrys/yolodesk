@@ -4927,6 +4927,11 @@ document.querySelectorAll('.tab').forEach(btn => {
     // Coming back from another tab reopens the session left open; a click while
     // already on Sessions still leads to the list.
     const returning = btn.dataset.tab === 'sessions' && activeTab !== 'sessions';
+    // A click while the list or grid is already showing drops its project filter.
+    if (btn.dataset.tab === 'sessions' && activeTab === 'sessions' && !selectedSession) {
+      sessionProjectFilter = '';
+      prefSet(SESSION_PROJECT_FILTER_KEY, '');
+    }
     setTab(btn.dataset.tab);
     if (returning) reopenRememberedSession();
   };

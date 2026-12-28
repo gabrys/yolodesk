@@ -1026,6 +1026,8 @@ class YolodeskTest(unittest.TestCase):
                 # Returning to Sessions from another tab reopens the session left open there.
                 self.assertIn("if (activeTab === 'sessions' && tab !== 'sessions') rememberOpenSession();", page_html)
                 self.assertIn("if (returning) reopenRememberedSession();", page_html)
+                # Clicking Sessions while its list or grid is showing drops the project filter.
+                self.assertIn("activeTab === 'sessions' && !selectedSession) {\n      sessionProjectFilter = '';", page_html)
                 # Unsent terminal input survives leaving the session's view.
                 self.assertIn("  saveSessionDraft(selectedSession);\n  stopSessionPreview(selectedSession);", page_html)
                 self.assertIn("const draft = takeSessionDraft(selectedSession);", page_html)
