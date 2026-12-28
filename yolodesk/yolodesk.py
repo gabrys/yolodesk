@@ -120,6 +120,34 @@ _ENV_LONG_FLAGS = {
 }
 _ENV_LONG_ARG_OPTS = {"--unset", "--chdir", "--argv0"}
 _ENV_LONG_OPT_ARG_OPTS = {"--block-signal", "--default-signal", "--ignore-signal"}
+_XARGS_FLAGS = {
+    "0", "o", "p", "r", "t", "x",
+}
+_XARGS_ARG_OPTS = {
+    "a", "d", "E", "I", "J", "L", "n", "P", "s",
+}
+_XARGS_LONG_FLAGS = {
+    "--exit",
+    "--help",
+    "--interactive",
+    "--no-run-if-empty",
+    "--null",
+    "--open-tty",
+    "--show-limits",
+    "--verbose",
+    "--version",
+}
+_XARGS_LONG_ARG_OPTS = {
+    "--arg-file",
+    "--delimiter",
+    "--eof",
+    "--max-args",
+    "--max-chars",
+    "--max-lines",
+    "--max-procs",
+    "--process-slot-var",
+    "--replace",
+}
 
 
 @dataclass
@@ -188,6 +216,54 @@ def _parse_env_wrapper(words: list[str], start_idx: int) -> tuple[int, int]:
             raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)
         k += 1
     return opt_end, k
+
+
+def _parse_xargs_wrapper(words: list[str], start_idx: int) -> int | None:
+    """Return the command index for a recognized xargs invocation."""
+    k = start_idx + 1
+    while k < len(words):
+        word = words[k]
+        if word == "--":
+            k += 1
+            break
+        if word.startswith("--"):
+            option, equals, value = word.partition("=")
+            if option in _XARGS_LONG_FLAGS and not equals:
+                k += 1
+            elif option in _XARGS_LONG_ARG_OPTS:
+                if equals:
+                    if not value:
+                        return None
+                    k += 1
+                elif k + 1 < len(words):
+                    k += 2
+                else:
+                    return None
+            else:
+                return None
+            continue
+        if word.startswith("-") and len(word) > 1:
+            option_index = 1
+            needs_next_word = False
+            while option_index < len(word):
+                option = word[option_index]
+                if option in _XARGS_FLAGS:
+                    option_index += 1
+                elif option in _XARGS_ARG_OPTS:
+                    if option_index + 1 == len(word):
+                        needs_next_word = True
+                    break
+                else:
+                    return None
+            k += 2 if needs_next_word else 1
+            if k > len(words):
+                return None
+            continue
+        break
+
+    if k >= len(words):
+        return None
+    return k
 
 
 def _python_c_parts(words: list[str]) -> tuple[str, list[str]] | None:
@@ -299,6 +375,7 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
         pending_wrappers: list[ShellCommand] = []
         env_modified = bool(assignments)
         from_timeout = False
+        from_xargs = False
 
         while idx < len(words):
             cmd_word = words[idx]
@@ -331,10 +408,28 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
                 idx = cmd_idx
                 from_timeout = False
                 continue
+            if Path(cmd_word).name == "xargs":
+                cmd_idx = _parse_xargs_wrapper(words, idx)
+                if cmd_idx is None:
+                    break
+                wrapper_text = command[word_spans[idx][0]:word_spans[cmd_idx][0]].strip()
+                pending_wrappers.append(ShellCommand(
+                    wrapper_text, words[idx:cmd_idx], 0, ""
+                ))
+                idx = cmd_idx
+                from_xargs = True
+                from_timeout = False
+                break
             break
 
         shell_idx = idx + 1 if from_timeout and words[idx:idx + 1] == ["--"] else idx
-        if _is_nested_shell(words[shell_idx:]):
+        if from_xargs and (
+            Path(words[shell_idx]).name in _NESTED_SHELLS
+            or _python_c_parts(words[shell_idx:]) is not None
+            or Path(words[shell_idx]).name in _ENV_BINARIES | {"timeout", "xargs"}
+        ):
+            raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)
+        if not from_xargs and _is_nested_shell(words[shell_idx:]):
             if len(words) > shell_idx + 3:
                 # Positional parameters would be invisible in the inner commands.
                 raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)

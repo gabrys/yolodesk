@@ -91,6 +91,62 @@ class ShellPolicyTests(unittest.TestCase):
             ["&&", "||", ";", "|", "\n", ""],
         )
 
+    def test_xargs_is_split_from_its_fixed_command(self):
+        command = (
+            'find . -type f \\( -name "*.py" -o -name "*.sh" -o -name "*.yml" '
+            '-o -name "*.yaml" -o -name "*.md" -o -name "*.txt" \\) | '
+            'xargs grep -l -i "qemu\\|onboarding" 2>/dev/null'
+        )
+        parts = yolodesk.parse_shell_command(command)
+        self.assertEqual(
+            [(part.text, part.operator_after) for part in parts],
+            [
+                (command.split(" | ")[0], "|"),
+                ("xargs", ""),
+                ('grep -l -i "qemu\\|onboarding" 2>/dev/null', ""),
+            ],
+        )
+
+        options = yolodesk.parse_shell_command("xargs -0 -n 1 grep -l qemu")
+        self.assertEqual([part.text for part in options], [
+            "xargs -0 -n 1", "grep -l qemu",
+        ])
+        replacement = yolodesk.parse_shell_command("xargs -I '{}' grep '{}'")
+        self.assertEqual([part.text for part in replacement], [
+            "xargs -I '{}'", "grep '{}'",
+        ])
+        self.assertEqual(
+            [part.text for part in yolodesk.parse_shell_command("xargs -0")],
+            ["xargs -0"],
+        )
+        self.assertEqual(
+            [part.text for part in yolodesk.parse_shell_command("xargs --unknown grep")],
+            ["xargs --unknown grep"],
+        )
+
+    def test_xargs_requires_approval_for_wrapper_and_invoked_command(self):
+        record = self.request("find . -type f | xargs -0 grep -l qemu")
+        self.assertEqual(
+            [part["command"] for part in record["subcommands"]],
+            ["find . -type f", "xargs -0", "grep -l qemu"],
+        )
+        for index in range(3):
+            record = self.hub.decide_request(record["id"], "approved", sub_index=index)
+            self.assertEqual(record["status"], "approved" if index == 2 else "pending")
+
+    def test_xargs_does_not_unpack_dynamic_shell_or_python_code(self):
+        for command in (
+            "xargs sh -c 'echo hi'",
+            "xargs bash",
+            "xargs -I '{}' sh -c 'echo {}'",
+            "xargs python3 -c 'print(1)'",
+            "xargs timeout 5 grep qemu",
+            "xargs xargs grep qemu",
+        ):
+            with self.subTest(command=command):
+                with self.assertRaises(yolodesk.UnsupportedShell):
+                    yolodesk.parse_shell_command(command)
+
     def test_bash_quoting_and_escaping_are_decoded_without_evaluation(self):
         part, = yolodesk.parse_shell_command(r'''echo "\$HOME" "a\qb" 'x"y' a\ b''')
         self.assertEqual(part.words, ["echo", "$HOME", r"a\qb", 'x"y', "a b"])

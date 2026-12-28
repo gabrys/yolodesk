@@ -9,6 +9,11 @@ Supported syntax:
 - Simple commands, single/double quotes, and escaped characters.
 - Chains separated by `&&`, `||`, `;`, or newlines.
 - Pipelines with `|`. Each command needs approval before the whole call proceeds.
+- `xargs` with recognized options and an explicit command. The `xargs` wrapper
+  and the invoked command need separate approval; Yolodesk does not inspect or
+  expand the input data. Unknown `xargs` options remain part of one command.
+  `xargs` commands that invoke a shell, inline Python, `env`, `timeout`, or
+  nested `xargs` are rejected rather than unpacked.
 - Command-local assignments such as `CI=1 cmd`. Rules must include assignments;
   a rule for `cmd` does not cover commands with a modified environment.
 - Nested shells: `bash`, `sh` or `zsh` (also by full path) with `-c` or `-lc`.
