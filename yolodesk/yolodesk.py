@@ -1464,7 +1464,8 @@ def run_python_review(review_cmd: list[str], script: str) -> dict[str, str]:
 # Agent presets of the New session launcher, an agent CLI with a model:
 # name -> (usage provider, runtime, model). The model picks the preset's quota
 # groups (groups_for_model); None leaves it to the CLI, which then draws on
-# the provider-wide quota.
+# the provider-wide quota. Provider "local" has no quota: its model runs on the
+# agent's host, which reports it in "local_models" while its server is up.
 AGENT_PRESETS: dict[str, tuple[str, str, str | None]] = {
     "agy-claude": ("agy", "antigravity", "claude-sonnet-5-5-medium"),
     "claude-code": ("claude", "claude", None),
@@ -1472,9 +1473,11 @@ AGENT_PRESETS: dict[str, tuple[str, str, str | None]] = {
     # GitHub Copilot CLI; its model is set in Copilot.
     "copilot": ("copilot", "copilot", None),
     "gemini": ("agy", "antigravity", "gemini-4-hydrogen-medium"),
+    # Pi CLI with a small CPU-only model.
+    "maple": ("local", "pi", "maple"),
 }
 # Runtimes of reported sessions (local_sessions.SESSION_RUNTIMES in yolodesk-agent).
-SESSION_RUNTIMES = ("codex", "claude", "antigravity", "copilot")
+SESSION_RUNTIMES = ("codex", "claude", "antigravity", "copilot", "pi")
 # Reviewer candidates: review mode -> (CLI, usage provider, model). Models
 # match REVIEW_MODELS, CLAUDE_CODE_MODEL and COPILOT_MODEL in yolodesk-agent/review_python.py.
 # agy no longer offers GPT models, so there is no agy GPT reviewer.
@@ -3107,6 +3110,13 @@ class UsageCache:
             ):
                 raise ValueError("Invalid usage provider data")
 
+        # Absent from older agents.
+        local_models = data.get("local_models", [])
+        if (not isinstance(local_models, list) or len(local_models) > 16
+                or any(not isinstance(model, str) or not re.fullmatch(MODEL_PATTERN, model)
+                       for model in local_models)):
+            raise ValueError("Invalid local models")
+
         # The history comes from this server's store; older agents sent their own.
         providers = {
             key: {**provider, "groups": [
@@ -3140,6 +3150,7 @@ class UsageCache:
                 }
             host_state: dict[str, Any] = {
                 "measured_at": measured_at, "usage_measured_at": usage_measured_at, "providers": records,
+                "local_models": local_models,
             }
             if sessions is not None:
                 host_state["sessions"] = [
@@ -3320,7 +3331,13 @@ class UsageCache:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             records = self._state["providers"]
+            hosts = self._state.get("hosts", {})
         now = self._clock()
+        local_models = sorted({
+            model for host_state in hosts.values()
+            if now - host_state.get("measured_at", 0) < HOST_ACTIVE_SECONDS
+            for model in host_state.get("local_models", [])
+        })
         providers = {}
         newest = 0
         for key, record in records.items():
@@ -3340,6 +3357,7 @@ class UsageCache:
                 }
         return {
             "data": {"providers": providers} if providers else None,
+            "local_models": local_models,
             "error": None if providers else "Waiting for the first measurement from Yolodesk Agent",
             "updated_at": datetime.fromtimestamp(newest, timezone.utc).isoformat() if newest else None,
             "loading": False,
@@ -3520,6 +3538,7 @@ UI_HTML = """<!doctype html>
   .pill.agy-claude { background: rgba(219, 97, 162, 0.18); color: #f0a6cf; }
   .pill.gemini { background: rgba(163, 113, 247, 0.18); color: #d2a8ff; }
   .pill.copilot { background: rgba(46, 160, 67, 0.18); color: #7ee787; }
+  .pill.maple, .pill.pi { background: rgba(248, 81, 73, 0.16); color: #ffa198; }
   .pill.mode-ro { background: rgba(56, 139, 253, 0.14); color: #79c0ff; border: 1px solid rgba(88, 166, 255, 0.28); }
   .pill.mode-rw { background: rgba(210, 153, 34, 0.18); color: #f0b754; border: 1px solid rgba(210, 153, 34, 0.35); }
   .project-color-0 { --proj-rgb: 46, 160, 67; --proj-fg: #56d364; }
@@ -4357,6 +4376,7 @@ UI_HTML = """<!doctype html>
   .setup-agent-options legend { margin-bottom: 8px; font-weight: 600; }
   .setup-agent-option { display: flex; align-items: center; gap: 8px; }
   .setup-agent-option input { accent-color: var(--blue-h); }
+  .setup-agent-option:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
   .setup-steps { display: grid; gap: 10px; margin: 14px 0; }
   .setup-step { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
   .setup-step.is-done { border-color: rgba(63, 185, 80, 0.5); }
@@ -6023,7 +6043,7 @@ let sessionActionError = '';
 const PENDING_SESSION_TTL = 5 * 60 * 1000;
 // The agent reports up to 30 closed sessions (RECENT_LIMIT in local_sessions.py).
 const CLOSED_SESSION_LIMIT = 30;
-const sessionRuntimes = { codex: 'codex', claude: 'claude-code', antigravity: 'antigravity', copilot: 'copilot' };
+const sessionRuntimes = { codex: 'codex', claude: 'claude-code', antigravity: 'antigravity', copilot: 'copilot', pi: 'pi' };
 
 function sessionFromPath() {
   const parts = location.pathname.split('/');
@@ -6231,6 +6251,8 @@ function renderNewSessionProjects() {
 function agentPresetAvailable(name) {
   const preset = AGENT_PRESETS[name];
   const providers = usage && usage.data && usage.data.providers;
+  // A local model is offered only while its server runs.
+  if (preset?.provider === 'local') return Boolean(usage?.local_models?.includes(preset.model));
   // Keep choices visible until AI usage reports whether a provider is signed in.
   if (!preset || !providers) return true;
   const provider = providers[preset.provider];
@@ -6267,6 +6289,10 @@ function usagePaceClass(score) {
   return score <= 20 ? 'pace-ahead' : 'pace-far-ahead';
 }
 
+function isLocalPreset(name) {
+  return AGENT_PRESETS[name]?.provider === 'local';
+}
+
 // Hides providers without successful AI usage data, frames usage, and disables
 // used-up presets (unless all are). Selects the saved preset or the freest one.
 function renderNewSessionAgentPresets() {
@@ -6286,7 +6312,8 @@ function renderNewSessionAgentPresets() {
     label.hidden = !available;
     label.className = !state ? '' : state.exhausted ? 'agent-preset-exhausted' : usagePaceClass(state.score);
     input.disabled = !available || Boolean(state?.exhausted && someFree);
-    label.title = !state ? ''
+    label.title = isLocalPreset(input.value) ? 'Runs on the VM, no usage limit'
+      : !state ? ''
       : state.unavailable ? 'Not offered by your plan'
       : state.exhausted ? 'Usage limit reached' + (state.reset ? `, resets ${fmtIn(state.reset)} (${fmtWhen(state.reset)})` : '')
       : state.score == null ? '' : `Pace: ${state.score > 0 ? '+' : ''}${Math.round(state.score)} pts`;
@@ -6304,8 +6331,10 @@ function renderNewSessionAgentPresets() {
   const availableInputs = inputs.filter(input => !input.closest('label').hidden);
   const wanted = availableInputs.find(input => input.value === saved)
     || availableInputs.find(input => input.value === DEFAULT_AGENT_PRESET);
+  // A local model is weaker, so it is picked by itself only when nothing else is left.
+  const cost = input => isLocalPreset(input.value) ? 1e9 : states.get(input)?.score ?? 0;
   const pick = wanted && !wanted.disabled ? wanted : availableInputs.filter(input => !input.disabled)
-    .sort((a, b) => (states.get(a)?.score ?? 0) - (states.get(b)?.score ?? 0))[0];
+    .sort((a, b) => cost(a) - cost(b))[0];
   if (pick) pick.checked = true;
 }
 
@@ -7793,6 +7822,7 @@ function buildContinueSessionPrefix(meta) {
     claude: 'Claude Code',
     codex: 'Codex',
     copilot: 'GitHub Copilot CLI',
+    pi: 'Pi',
   }[runtime] || runtime;
   return [
     `Continue the work from the ${runtimeLabel} session "${title}" (ID: ${id}).`,
@@ -9471,9 +9501,10 @@ const VM_SETUP_AGENTS = [
   { id: 'codex', label: 'Codex' },
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'claude', label: 'Claude' },
+  { id: 'maple', label: 'Maple (local model, 5.5 GB download, needs 8 GB RAM, better 12)', optional: true, minRamGb: 8 },
 ];
 let vmSetupRamGb = 6;
-let vmSetupAgents = new Set(VM_SETUP_AGENTS.map(agent => agent.id));
+let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
 let vmOnboardingState = '';
 
 function setVmSetupRam(value) {
@@ -9485,6 +9516,21 @@ function setVmSetupRam(value) {
     output.classList.toggle('setup-ram-warning', overHalfHost);
   }
   document.getElementById('setup-ram')?.classList.toggle('setup-ram-warning', overHalfHost);
+  for (const agent of VM_SETUP_AGENTS) {
+    const input = document.getElementById(`setup-agent-${agent.id}`);
+    if (!input) continue;
+    input.disabled = !vmSetupAgentFits(agent);
+    input.checked = vmSetupAgentChosen(agent);
+  }
+}
+
+// An agent that needs more memory is greyed out; its choice returns with the memory.
+function vmSetupAgentFits(agent) {
+  return vmSetupRamGb >= (agent.minRamGb || 0);
+}
+
+function vmSetupAgentChosen(agent) {
+  return vmSetupAgents.has(agent.id) && vmSetupAgentFits(agent);
 }
 
 function vmSetupRamMax() {
@@ -9648,7 +9694,8 @@ function updateVmOnboarding() {
         <legend>Install coding agents</legend>
         ${VM_SETUP_AGENTS.map(agent => `
           <label class="setup-agent-option">
-            <input type="checkbox" ${vmSetupAgents.has(agent.id) ? 'checked' : ''}
+            <input type="checkbox" id="setup-agent-${agent.id}"
+              ${vmSetupAgentChosen(agent) ? 'checked' : ''} ${vmSetupAgentFits(agent) ? '' : 'disabled'}
               onchange="setVmSetupAgent('${agent.id}', this.checked)">
             ${agent.label}
           </label>`).join('')}
@@ -10278,7 +10325,7 @@ async function runVmAction(action) {
     const payload = { name: 'default' };
     if (action === 'build' && activeTab === 'setup' && vmOnboardingState === 'active') {
       payload.ram_gb = vmSetupRamGb;
-      payload.install_agents = [...vmSetupAgents];
+      payload.install_agents = VM_SETUP_AGENTS.filter(vmSetupAgentChosen).map(agent => agent.id);
       payload.start_after_build = true;
     }
     const res = await fetch('/api/ui/vm/' + action, {
@@ -11194,8 +11241,7 @@ def make_handler(
                     data = {"directory": directory, "prompt": prompt}
                     model = payload.get("model")
                     if model is not None:
-                        if (runtime != "antigravity"
-                                or model not in ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium")):
+                        if (runtime, model) not in {preset[1:] for preset in AGENT_PRESETS.values()}:
                             raise ValueError("Unknown session model")
                         data["model"] = model
                     metadata = validate_session_metadata(payload.get("metadata"))

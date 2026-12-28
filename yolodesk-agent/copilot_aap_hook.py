@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """GitHub Copilot CLI preToolUse hook: ask Yolodesk's AAP API before every tool call.
 
+pi_yolodesk_extension.js runs it for Pi too, with the runtime "pi" as its argument.
+
 aap has no Copilot runtime, so this adapter speaks the AAP HTTP API itself and
 tags requests with runtime "copilot". Copilot passes the event as JSON on stdin
 and takes {"permissionDecision": "allow" | "deny"} on stdout. It denies a call
@@ -121,15 +123,16 @@ def request_json(method, url, token, body=None, idempotency_key=None, timeout=15
         return json.loads(response.read() or b"{}")
 
 
-def decide(event, base_url, token, *, now=time.monotonic, sleep=time.sleep, http=request_json):
+def decide(event, base_url, token, *, runtime="copilot", now=time.monotonic, sleep=time.sleep,
+           http=request_json):
     """Return (decision, reason). Never raises for a transport error: it retries, then denies."""
     tool, arguments, session_id, cwd = tool_call(event)
-    context = {"runtime": "copilot"}
+    context = {"runtime": runtime}
     if session_id:
         context["session_id"] = session_id
     if cwd:
         context["cwd"] = cwd
-    model = tool_call_model(event)
+    model = tool_call_model(event) if runtime == "copilot" else event.get("model")
     if model:
         context["model"] = model
     payload = {"tool": tool, "arguments": arguments, "context": context,
@@ -167,13 +170,13 @@ def decide(event, base_url, token, *, now=time.monotonic, sleep=time.sleep, http
     return "allow", note
 
 
-def main(stdin=sys.stdin, stdout=sys.stdout):
+def main(stdin=sys.stdin, stdout=sys.stdout, runtime="copilot"):
     try:
         event = json.loads(stdin.read() or "{}")
         if not isinstance(event, dict):
             raise ValueError("event is not an object")
         base_url, token = load_config()
-        decision, reason = decide(event, base_url, token)
+        decision, reason = decide(event, base_url, token, runtime=runtime)
     except Exception as exc:  # fail closed on anything unexpected
         print(f"yolodesk copilot hook: {type(exc).__name__}: {exc}", file=sys.stderr)
         decision, reason = "deny", FAIL_CLOSED
@@ -186,4 +189,4 @@ def main(stdin=sys.stdin, stdout=sys.stdout):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(runtime="pi" if sys.argv[1:] == ["pi"] else "copilot"))

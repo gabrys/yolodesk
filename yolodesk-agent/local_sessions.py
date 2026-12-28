@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import time
 from urllib.parse import unquote, urlsplit
 
 
@@ -21,8 +22,8 @@ PING_DIR_PREFIX = "yolodesk-ping-"
 INTERNAL_DIR_PREFIXES = (REVIEW_DIR_PREFIX, PING_DIR_PREFIX)
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 RUNTIMES = {"codex": "codex", "claude": "claude", "claude-code": "claude", "agy": "antigravity",
-            "copilot": "copilot"}
-SESSION_RUNTIMES = ("codex", "claude", "antigravity", "copilot")
+            "copilot": "copilot", "pi": "pi"}
+SESSION_RUNTIMES = ("codex", "claude", "antigravity", "copilot", "pi")
 
 
 def is_review_path(path):
@@ -103,18 +104,32 @@ def open_paths(pid):
             continue
 
 
-def claude_live_id(root, pane):
+def live_session(directory, pane):
+    """Record a CLI process wrote about its session as <pid>.json; {} when stale or missing."""
     try:
-        data = json.loads((root / "sessions" / f"{pane.pid}.json").read_text())
+        data = json.loads((directory / f"{pane.pid}.json").read_text())
         if data.get("pid") != pane.pid:
-            return None
+            return {}
         if data.get("procStart") is not None:
             stat = (Path("/proc") / str(pane.pid) / "stat").read_text()
             if str(data["procStart"]) != stat.rsplit(") ", 1)[1].split()[19]:
-                return None
-        return data.get("sessionId")
+                return {}
+        return data
     except (OSError, ValueError, AttributeError, IndexError):
-        return None
+        return {}
+
+
+def claude_live_id(root, pane):
+    return live_session(root / "sessions", pane).get("sessionId")
+
+
+def pi_live(pane):
+    """What pi_yolodesk_extension.js wrote: sessionId and cwd."""
+    return live_session(metadata_dir().parent / "pi-live", pane)
+
+
+def pi_live_id(root, pane):
+    return pi_live(pane).get("sessionId")
 
 
 def antigravity_live_id(root, pane):
@@ -461,11 +476,11 @@ def codex(root, panes=()):
 
 
 def prompt_title(text):
-    """Name an untitled session after its first prompt, minus a leading yolodesk metadata line."""
+    """Name an untitled session after its first prompt, minus the metadata yolodesk puts around it."""
     first, _, rest = text.strip().partition("\n")
     try:
         if isinstance(json.loads(first), dict):
-            text = rest
+            text = re.split(r"(?:^|\n\n)Session metadata file: ", rest.strip())[0]
     except (ValueError, RecursionError):
         pass
     return " ".join(text.split())[:100]
@@ -833,6 +848,99 @@ def copilot(root, panes=()):
     return rows
 
 
+def pi_root():
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
+
+
+def pi_session_files(root):
+    """(session ID, path) of each <timestamp>_<session ID>.jsonl."""
+    for path in (root / "sessions").glob("*/*.jsonl"):
+        identifier = path.stem.rpartition("_")[2].lower()
+        if re.fullmatch(UUID, identifier):
+            yield identifier, path
+
+
+@lru_cache(maxsize=128)
+def pi_session(path, modified_ns, size):
+    cwd = title = first_prompt = ""
+    activity = None
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                entry = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("type")
+            if kind == "session" and isinstance(entry.get("cwd"), str):
+                cwd = entry["cwd"]
+            elif kind == "session_info":
+                title = entry["name"] if isinstance(entry.get("name"), str) else ""
+            message = entry.get("message")
+            if kind != "message" or not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            if role == "user":
+                content = message.get("content")
+                if isinstance(content, list):
+                    content = " ".join(part["text"] for part in content
+                                       if isinstance(part, dict) and isinstance(part.get("text"), str))
+                if isinstance(content, str):
+                    first_prompt = first_prompt or prompt_title(content)
+            if role in ("user", "toolResult"):
+                activity = "working"
+            elif role == "assistant":
+                activity = "working" if message.get("stopReason") == "toolUse" else "ready"
+    if is_review_path(cwd):
+        return None
+    row = session("pi", shorten_home(cwd), title or first_prompt, modified_ns / 1e9,
+                  identifier=path.stem.rpartition("_")[2])
+    if activity:
+        row["activity"] = activity
+    return row
+
+
+def pi(root, panes=()):
+    addresses = pane_addresses(panes, lambda pane: pi_live_id(root, pane))
+    hidden = hidden_session_ids()
+    files = []
+    for key, path in pi_session_files(root):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        files.append((stat.st_mtime_ns, path, stat.st_size, key))
+    rows = []
+    recent_count = 0
+    for modified_ns, path, size, key in sorted(files, reverse=True):
+        address = addresses.get(key)
+        if address is None and (recent_count >= RECENT_LIMIT or key in hidden):
+            continue
+        try:
+            row = pi_session(path, modified_ns, size)
+        except OSError:
+            continue
+        if not row:
+            continue
+        meta = read_session_metadata(key)
+        row = {**row, "metadata": meta, "name": metadata_title(meta) or row["name"]}
+        if address is not None:
+            rows.append({**row, "tmux_pane": address})
+            del addresses[key]
+        elif row["name"].strip().lower() not in ("", "untitled"):
+            recent_count += 1
+            rows.append({k: v for k, v in row.items() if k != "activity"})
+    # Pi writes the session file only with the model's first reply.
+    for pane in panes:
+        live = pi_live(pane)
+        key = str(live.get("sessionId")).lower()
+        if addresses.get(key) == pane.address:
+            rows.append(session("pi", shorten_home(live.get("cwd")), "", time.time(), tmux_pane=pane.address,
+                                identifier=key))
+    return rows
+
+
 def session_sources():
     home = Path.home()
     return (
@@ -840,6 +948,7 @@ def session_sources():
         (claude, Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")),
         (antigravity, home / ".gemini"),
         (copilot, copilot_root()),
+        (pi, pi_root()),
     )
 
 
@@ -851,8 +960,8 @@ def is_running(runtime, identifier):
         if len(fields) != 2 or RUNTIMES.get(fields[1]) != reader.__name__:
             continue
         pane = Pane("", int(fields[0]))
-        if runtime in ("claude", "copilot"):
-            live_id = (claude_live_id if runtime == "claude" else copilot_live_id)(root, pane)
+        if runtime in ("claude", "copilot", "pi"):
+            live_id = {"claude": claude_live_id, "copilot": copilot_live_id, "pi": pi_live_id}[runtime](root, pane)
             if isinstance(live_id, str) and live_id.lower() == identifier:
                 return True
         else:
@@ -866,7 +975,7 @@ def is_running(runtime, identifier):
 def find_session_pane(runtime, identifier, address):
     reader, root = next((reader, root) for reader, root in session_sources() if reader.__name__ == runtime)
     identify = {"codex": codex_live_id, "claude": claude_live_id, "antigravity": antigravity_live_id,
-                "copilot": copilot_live_id}[reader.__name__]
+                "copilot": copilot_live_id, "pi": pi_live_id}[reader.__name__]
     root = root.expanduser().resolve()
     for pane in tmux_panes().get(runtime, ()):
         if pane.address == address:
@@ -888,7 +997,7 @@ def session_at_pane(runtime, address):
 def find_session_runtimes(session_ids):
     """Locate which runtimes currently store any of the given lowercase UUIDs."""
     wanted = {sid.lower() for sid in session_ids if isinstance(sid, str) and re.fullmatch(UUID, sid, re.I)}
-    found = {"antigravity": set(), "codex": set(), "claude": {}, "copilot": {}}
+    found = {"antigravity": set(), "codex": set(), "claude": {}, "copilot": {}, "pi": {}}
     if not wanted:
         return found
     placeholders = ",".join("?" for _ in wanted)
@@ -940,6 +1049,10 @@ def find_session_runtimes(session_ids):
                 for _, path, _ in copilot_session_dirs(root):
                     if path.name.lower() in wanted:
                         found["copilot"][path.name.lower()] = path
+            elif runtime == "pi":
+                for key, path in pi_session_files(root):
+                    if key in wanted:
+                        found["pi"].setdefault(key, []).append(path)
         except (OSError, sqlite3.Error, ValueError):
             logging.exception("Could not inspect %s sessions for cleanup", runtime)
     return found

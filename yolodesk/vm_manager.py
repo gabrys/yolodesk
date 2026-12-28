@@ -41,7 +41,11 @@ FIRST_USE_AGENT_STEPS = {
     "codex": "codex",
     "antigravity": "antigravity",
     "claude": "claude-code",
+    "maple": "maple",
 }
+# Too big to install unless it was chosen.
+OPTIONAL_BOOT_STEPS = {"maple"}
+MAPLE_MIN_RAM_GB = 8
 DEFAULT_VM_NAME = "default"
 MAX_LOG_LINES = 400
 _BASE_IMAGE_DOWNLOAD_LOCK = threading.Lock()
@@ -927,6 +931,8 @@ class ManagedVM:
             raise ValueError("install_agents must contain only supported agent names")
         if len(set(install_agents)) != len(install_agents):
             raise ValueError("install_agents must not contain duplicates")
+        if "maple" in install_agents and ram_gb < MAPLE_MIN_RAM_GB:
+            raise ValueError(f"Maple needs at least {MAPLE_MIN_RAM_GB} GB of VM memory")
         if self.base_image_path().exists():
             raise ValueError("First-use options can only be changed before building the VM")
 
@@ -953,7 +959,7 @@ class ManagedVM:
 
     def _selected_boot_steps(self, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not self.setup_options_path.exists():
-            return steps
+            return [step for step in steps if step.get("name") not in OPTIONAL_BOOT_STEPS]
         options = json.loads(self.setup_options_path.read_text(encoding="utf-8"))
         agents = options.get("install_agents") if isinstance(options, dict) else None
         if not isinstance(agents, list) or any(
@@ -1844,7 +1850,7 @@ class ManagedVM:
             return
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for item in sorted(self.guest_agent_dir.glob("*.py")):
+            for item in sorted([*self.guest_agent_dir.glob("*.py"), *self.guest_agent_dir.glob("*.js")]):
                 tar.add(item, arcname=item.name)
         self._remote(
             "sudo mkdir -p /opt/yolodesk/agent && sudo tar -xzf - -C /opt/yolodesk/agent",

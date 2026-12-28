@@ -1,0 +1,275 @@
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT = ROOT.parent / "yolodesk-agent"
+EXTENSION = AGENT / "pi_yolodesk_extension.js"
+
+with patch.object(sys, "path", [str(AGENT), str(ROOT), *sys.path]):
+    import copilot_aap_hook
+    import local_sessions
+    import yolodesk
+    import yolodesk_agent
+
+SESSION_ID = "0cb916db-26aa-40f2-86b5-1ba81b225fd2"
+NEW_ID = "11111111-1111-4111-8111-111111111111"
+PI_ARGS = ["/usr/bin/pi", "--no-extensions", "--extension", str(EXTENSION), "--no-mcp", "--no-approve", "--offline",
+           "--tools", "read,bash,edit,write", "--model", "yolodesk/maple"]
+
+
+def message(role, **fields):
+    return {"type": "message", "message": {"role": role, **fields}}
+
+
+class PiTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "pi"
+        env = patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.root), "XDG_STATE_HOME": str(self.tmp / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def write_session(self, *entries, identifier=SESSION_ID, cwd="/srv/app"):
+        directory = self.root / "sessions" / "--srv-app--"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"2026-12-27T20-00-00-000Z_{identifier}.jsonl"
+        header = {"type": "session", "version": 3, "id": identifier, "cwd": cwd}
+        path.write_text("".join(json.dumps(entry) + "\n" for entry in (header, *entries)))
+        return path
+
+    def write_live(self, pid, **fields):
+        directory = self.tmp / "state" / "yolodesk-agent" / "pi-live"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": SESSION_ID, **fields}))
+
+
+class PiSessionTests(PiTestCase):
+    def test_closed_session_is_named_after_its_prompt_or_name(self):
+        prompt = [{"type": "text", "text": '{"project": "demo"}\n\nFix the\nlogin\n\nSession metadata file: /x.json'}]
+        self.write_session(message("system", content=""), message("user", content=prompt),
+                           message("assistant", stopReason="stop"))
+        self.write_session(identifier=NEW_ID)  # no messages
+        self.write_session(message("user", content="review"), identifier=NEW_ID.replace("1", "2"),
+                           cwd="/tmp/yolodesk-review-x")
+        rows = local_sessions.pi(self.root)
+        self.assertEqual([(r["runtime"], r["session_id"], r["cwd"], r["name"]) for r in rows],
+                         [("pi", SESSION_ID, "/srv/app", "Fix the login")])
+        self.assertNotIn("activity", rows[0])
+        self.write_session(message("user", content="hi"), {"type": "session_info", "name": "Login bug"})
+        self.assertEqual(local_sessions.pi(self.root)[0]["name"], "Login bug")
+
+    def test_running_session_reports_pane_and_activity(self):
+        pane = local_sessions.Pane("1:%3", os.getpid())
+        self.write_live(os.getpid(), cwd="/srv/app")
+        # Before the model's first reply there is no session file.
+        row, = local_sessions.pi(self.root, [pane])
+        self.assertEqual((row["session_id"], row["tmux_pane"], row["cwd"]), (SESSION_ID, "1:%3", "/srv/app"))
+        for last, activity in ((message("user", content="hi"), "working"),
+                               (message("assistant", stopReason="toolUse"), "working"),
+                               (message("toolResult", content=[]), "working"),
+                               (message("assistant", stopReason="aborted"), "ready")):
+            self.write_session(message("user", content="hi"), last)
+            local_sessions.pi_session.cache_clear()
+            row, = local_sessions.pi(self.root, [pane])
+            self.assertEqual((row["tmux_pane"], row["activity"]), ("1:%3", activity))
+
+    def test_live_record_of_an_earlier_process_is_ignored(self):
+        self.write_live(os.getpid(), procStart="1")
+        self.assertIsNone(local_sessions.pi_live_id(self.root, local_sessions.Pane("1:%3", os.getpid())))
+
+    def test_cleanup_removes_a_hidden_session(self):
+        path = self.write_session(message("user", content="hi"))
+        meta = local_sessions.session_metadata_path(SESSION_ID)
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"hidden": True}))
+        with patch.object(local_sessions, "is_running", return_value=False):
+            yolodesk_agent.cleanup_hidden_sessions()
+        self.assertFalse(path.exists())
+        self.assertFalse(meta.exists())
+
+    def test_server_accepts_pi_sessions(self):
+        self.assertEqual(yolodesk.SESSION_RUNTIMES, local_sessions.SESSION_RUNTIMES)
+
+
+class PiLaunchTests(PiTestCase):
+    def launch(self, session_cwd="~", props={"is_sleeping": False}, **job):
+        launched = []
+
+        def fake_tmux(*args):
+            launched.append(args)
+            return "123:%7\n"
+
+        with (
+            patch.object(local_sessions, "collect", return_value=[
+                {"runtime": "pi", "session_id": SESSION_ID, "name": "x", "cwd": session_cwd}]),
+            patch.object(local_sessions, "is_running", return_value=False),
+            patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/pi"),
+            patch.object(yolodesk_agent.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
+            patch.object(yolodesk_agent, "preview_tmux", side_effect=fake_tmux),
+            patch.object(yolodesk_agent, "maple_props", return_value=props),
+            patch.object(yolodesk_agent, "available_ram_gb", return_value=3.0),
+            patch.object(yolodesk_agent.uuid, "uuid4", return_value=uuid.UUID(NEW_ID)),
+        ):
+            yolodesk_agent.launch_session({"id": "a" * 32, "runtime": "pi", **job})
+        return json.loads(base64.urlsafe_b64decode(launched[-1][-1]))
+
+    def test_start_runs_in_the_project_with_the_gate(self):
+        metadata = {"directories": ["/nonexistent", str(self.tmp)]}
+        cwd, argv = self.launch(action="start", prompt="Fix it", model="maple", metadata=metadata)
+        self.assertEqual(cwd, str(self.tmp))
+        self.assertEqual(argv[:-1], [*PI_ARGS, "--session-id", NEW_ID, "--"])
+        self.assertIn("\n\nFix it\n\nSession metadata file: ", argv[-1])
+        cwd, argv = self.launch(action="start", prompt="@notes")
+        self.assertEqual((cwd, argv[-2:]), (os.path.expanduser("~"), ["--", " @notes"]))
+
+    def test_resume_returns_to_the_session_directory(self):
+        cwd, argv = self.launch(str(self.tmp), action="resume", session_id=SESSION_ID, prompt="Go on")
+        self.assertEqual((cwd, argv), (str(self.tmp), [*PI_ARGS, "--session", SESSION_ID, "--", "Go on"]))
+        with self.assertRaisesRegex(ValueError, "no longer exists"):
+            self.launch("/nonexistent", action="resume", session_id=SESSION_ID)
+
+    def test_no_start_without_the_extension_or_with_another_model(self):
+        with patch.object(yolodesk_agent, "PI_EXTENSION", self.tmp / "missing.js"):
+            with self.assertRaisesRegex(ValueError, "extension is missing"):
+                self.launch(action="start", prompt="")
+            with self.assertRaisesRegex(ValueError, "extension is missing"):
+                self.launch(str(self.tmp), action="resume", session_id=SESSION_ID)
+        with self.assertRaisesRegex(ValueError, "Unknown session model"):
+            self.launch(action="start", prompt="", model="other")
+
+
+    def test_no_start_without_the_model_server_or_memory_to_wake_it(self):
+        with self.assertRaisesRegex(ValueError, "not ready"):
+            self.launch(props=None, action="start", prompt="")
+        with self.assertRaisesRegex(ValueError, "needs 6.5 GB of free memory, but only 3.0 GB"):
+            self.launch(props={"is_sleeping": True}, action="start", prompt="")
+
+
+class MapleAvailabilityTests(PiTestCase):
+    def test_agent_offers_maple_only_with_pi_and_a_running_server(self):
+        for pi, props, models in (("/usr/bin/pi", {}, ["maple"]), ("/usr/bin/pi", None, []), (None, {}, [])):
+            with (patch.object(yolodesk_agent.shutil, "which", return_value=pi),
+                  patch.object(yolodesk_agent, "maple_props", return_value=props)):
+                self.assertEqual(yolodesk_agent.local_models(), models)
+        with patch.object(yolodesk_agent, "MAPLE_URL", "http://127.0.0.1:1"):
+            self.assertIsNone(yolodesk_agent.maple_props())
+
+    def test_server_passes_on_models_of_active_hosts(self):
+        now = [1000.0]
+        cache = yolodesk.UsageCache(clock=lambda: now[0])
+
+        def report(**fields):
+            cache.ingest({"hostname": "vm", "measured_at": now[0], "usage_measured_at": None, "providers": {}, **fields})
+
+        report(local_models=["maple"])
+        self.assertEqual(cache.snapshot()["local_models"], ["maple"])
+        now[0] += yolodesk.HOST_ACTIVE_SECONDS + 1
+        self.assertEqual(cache.snapshot()["local_models"], [])
+        report()  # an older agent
+        self.assertEqual(cache.snapshot()["local_models"], [])
+        now[0] += 1
+        for bad in ("maple", [1], ["a b"]):
+            with self.assertRaisesRegex(ValueError, "Invalid local models"):
+                report(local_models=bad)
+
+    def test_launcher_shows_maple_only_when_reported(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        page = yolodesk.UI_HTML
+        source = page[page.index("function agentPresetAvailable("):page.index("function agentPresetUsage(")]
+        script = f"""const AGENT_PRESETS = {yolodesk.ui_agent_presets_json()};
+let usage = null;
+{source}
+const seen = [];
+for (usage of [null, {{data: null, local_models: []}}, {{data: null, local_models: ["maple"]}},
+               {{data: {{providers: {{}}}}, local_models: ["maple"]}}])
+  seen.push([agentPresetAvailable("maple"), agentPresetAvailable("codex")]);
+console.log(JSON.stringify(seen));"""
+        result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [[False, True], [False, True], [True, True], [True, False]])
+
+
+class PiGateTests(PiTestCase):
+    def test_hook_tags_requests_as_pi_with_its_model(self):
+        bodies = []
+
+        def http(method, url, token, body, key, timeout):
+            bodies.append(body)
+            return {"id": "r1", "status": "denied"}
+
+        event = {"toolName": "read", "toolArgs": {"path": "a"}, "sessionId": SESSION_ID, "cwd": "/srv", "model": "maple"}
+        copilot_aap_hook.decide(event, "http://127.0.0.1:1", "tok", runtime="pi", http=http)
+        self.assertEqual(bodies[0]["context"],
+                         {"runtime": "pi", "session_id": SESSION_ID, "cwd": "/srv", "model": "maple"})
+        out = io.StringIO()
+        with patch.object(copilot_aap_hook, "config_path", return_value=self.tmp / "missing.json"):
+            copilot_aap_hook.main(io.StringIO(json.dumps(event)), out, runtime="pi")
+        self.assertEqual(json.loads(out.getvalue())["permissionDecision"], "deny")
+
+    def node(self, script):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        module = self.tmp / "extension.mjs"
+        shutil.copy(EXTENSION, module)
+        result = subprocess.run([node, "--input-type=module", "-e",
+                                 f"import * as x from {json.dumps(module.as_uri())};\n{script}"],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_only_an_explicit_allow_passes(self):
+        def answer(code):
+            return ["/bin/sh", "-c", code]
+
+        cases = [
+            (answer("""echo '{"permissionDecision": "allow"}'"""), True),
+            (answer("""echo '{"permissionDecision": "deny"}'"""), False),
+            (answer("""echo '{"permissionDecision": "allow"}'; exit 1"""), False),
+            (answer("echo broken"), False),
+            (answer("echo null"), False),
+            (answer("true"), False),
+            (["/nonexistent"], False),
+        ]
+        results = self.node(f"""const out = [];
+for (const command of {json.dumps([command for command, _ in cases])})
+  out.push((await x.askYolodesk({{toolName: "bash"}}, undefined, command)).allowed);
+const abort = new AbortController();
+setTimeout(() => abort.abort(), 50);
+out.push((await x.askYolodesk({{}}, abort.signal, ["/bin/sleep", "20"])).allowed);
+console.log(JSON.stringify(out));""")
+        self.assertEqual(results, [*(allowed for _, allowed in cases), False])
+
+    def test_workspace_paths_point_at_the_session_directory(self):
+        cases = [
+            ({"path": "/workspace/a.py"}, "/srv/app", {"path": "/srv/app/a.py"}),
+            ({"path": "/workspace"}, "/srv/app", {"path": "/srv/app"}),
+            ({"path": "/workspaces/a"}, "/srv/app", {"path": "/workspaces/a"}),
+            ({"command": "cd /workspace && cat '/workspace/a' /x/workspace/b /workspace-old"}, "/srv/app",
+             {"command": "cd /srv/app && cat '/srv/app/a' /x/workspace/b /workspace-old"}),
+            ({"command": "ls /workspace"}, "/srv/my app", {"command": "ls /workspace"}),
+            ({"path": "a", "content": "/workspace"}, "/srv/app", {"path": "a", "content": "/workspace"}),
+        ]
+        results = self.node(f"""const cases = {json.dumps([case[:2] for case in cases])};
+for (const [input, cwd] of cases) x.mapWorkspace(input, cwd);
+console.log(JSON.stringify(cases.map(c => c[0])));""")
+        self.assertEqual(results, [expected for _, _, expected in cases])
+
+
+if __name__ == "__main__":
+    unittest.main()

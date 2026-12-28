@@ -159,9 +159,20 @@ class FirstUseSetupTests(unittest.TestCase):
     def test_default_agent_steps_remain_when_no_first_use_options_exist(self):
         config = vm_manager.parse_vm_config(self.vm.get_config_toml())
         self.assertEqual(
-            self.vm._selected_boot_steps(config["boot"]["steps"]),
-            config["boot"]["steps"],
+            [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
+            ["codex", "copilot", "claude-code", "antigravity"],
         )
+
+    def test_maple_step_runs_only_when_chosen_and_serves_where_the_agent_looks(self):
+        self.vm._save_first_use_options(12, ["codex", "maple"])
+        steps = self.vm._selected_boot_steps(vm_manager.parse_vm_config(self.vm.get_config_toml())["boot"]["steps"])
+        self.assertEqual([step["name"] for step in steps], ["codex", "maple"])
+        script = vm_manager._boot_step_script(steps[1])
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        subprocess.run(["bash", "-n"], input=steps[1]["run"], text=True, check=True)
+        self.assertIn("--host 127.0.0.1 --port 8036", steps[1]["run"])
+        agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
+        self.assertIn('MAPLE_URL = "http://127.0.0.1:8036"', agent)
 
     def test_invalid_first_use_options_do_not_change_vm_config(self):
         original = self.vm.get_config_toml()
@@ -171,6 +182,7 @@ class FirstUseSetupTests(unittest.TestCase):
             (True, ["copilot"]),
             (6, ["unknown"]),
             (6, ["copilot", "copilot"]),
+            (7, ["maple"]),
         ):
             with self.subTest(ram_gb=ram_gb, agents=agents), self.assertRaises(ValueError):
                 self.vm._save_first_use_options(ram_gb, agents)

@@ -973,8 +973,8 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("vmSetupRamGb > hostRamGb / 2", page_html)
                 self.assertIn(">50% host RAM", page_html)
                 self.assertIn("let vmSetupRamGb = 6;", page_html)
-                self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.map(agent => agent.id));", page_html)
-                for agent in ("copilot", "codex", "antigravity", "claude"):
+                self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));", page_html)
+                for agent in ("copilot", "codex", "antigravity", "claude", "maple"):
                     self.assertIn(f"{{ id: '{agent}'", page_html)
                 self.assertIn("Authorize GitHub in it", page_html)
                 self.assertIn("setup: '/setup'", page_html)
@@ -1382,6 +1382,7 @@ class YolodeskTest(unittest.TestCase):
             "codex": ["codex"],
             "copilot": [],
             "gemini": ["Gemini Models"],
+            "maple": [],
         })
         self.assertEqual([g["name"] for g in yolodesk.quota_groups(data, "claude", "sonnet")],
                          ["All models", "Sonnet only"])
@@ -2556,6 +2557,8 @@ class YolodeskTest(unittest.TestCase):
         self.assertIn("const agent = sessionAgentLabel(session);", page_html)
         self.assertIn(".pill.agy-claude {", page_html)
         self.assertIn(".pill.gemini {", page_html)
+        self.assertEqual(presets["maple"], {"provider": "local", "runtime": "pi", "model": "maple"})
+        self.assertIn(".pill.maple,", page_html)
         # Usage frames and disables agents, refreshed with every usage fetch.
         self.assertIn("renderHeaderUsage();\n  renderNewSessionAgentPresets();", page_html)
         self.assertIn("label.hidden = !available;", page_html)

@@ -25,7 +25,7 @@ import time
 import tomllib
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
 
 import ai_usage
@@ -72,6 +72,7 @@ def build_report(usage):
     return {
         "measured_at": time.time(),
         "sessions": local_sessions.collect(),
+        "local_models": local_models(),
         **(usage or {"usage_measured_at": None, "providers": {}}),
     }
 
@@ -444,11 +445,10 @@ def validate_session_metadata(metadata):
 
 
 def launch_model(job):
-    """Model chosen for a new agy session, or None."""
+    """Model chosen for a new session, or None."""
     model = job.get("model") if job.get("action") == "start" else None
-    if model is not None and (
-            job.get("runtime") != "antigravity"
-            or model not in ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium")):
+    models = {"antigravity": ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"), "pi": ("maple",)}
+    if model is not None and model not in models.get(job.get("runtime"), ()):
         raise ValueError("Unknown session model.")
     return model
 
@@ -513,9 +513,78 @@ def copilot_permission_args():
     return ["--allow-all"] if hook.is_file() else []
 
 
+PI_EXTENSION = Path(__file__).resolve().with_name("pi_yolodesk_extension.js")
+
+
+# llama-server with Maple; pi_yolodesk_extension.js uses the same address.
+MAPLE_URL = "http://127.0.0.1:8036"
+MAPLE_RAM_GB = 6.5
+
+
+def maple_props():
+    """The model server's properties, or None when it is down or still downloading or loading
+    the model (HTTP 503). Asking does not wake a sleeping server."""
+    try:
+        with build_opener(ProxyHandler({})).open(MAPLE_URL + "/props", timeout=2) as response:
+            data = json.load(response)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, HTTPError):
+            exc.close()
+        return None
+
+
+def local_models():
+    """Local models a session can use now; Yolodesk offers their agent presets."""
+    ready = shutil.which("pi") and PI_EXTENSION.is_file() and maple_props() is not None
+    return ["maple"] if ready else []
+
+
+def available_ram_gb():
+    match = re.search(r"^MemAvailable:\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.M)
+    return int(match[1]) / 2**20
+
+
+def check_maple():
+    props = maple_props()
+    if props is None:
+        raise ValueError("Maple is not ready: its server is down, or still downloading or loading the model.")
+    # An idle server gives its memory back and loads the model again for the next prompt.
+    if props.get("is_sleeping") and available_ram_gb() < MAPLE_RAM_GB:
+        raise ValueError(f"Maple needs {MAPLE_RAM_GB:g} GB of free memory, but only "
+                         f"{available_ram_gb():.1f} GB is available. Close other programs or give the VM more RAM.")
+
+
+def pi_args():
+    """Pi never asks before running a tool: the extension is its only approval gate. Other
+    extensions, MCP servers and the project's own Pi settings stay off."""
+    if not PI_EXTENSION.is_file():
+        raise ValueError("Yolodesk's Pi extension is missing on the agent.")
+    check_maple()
+    return ["--no-extensions", "--extension", str(PI_EXTENSION), "--no-mcp", "--no-approve", "--offline",
+            "--tools", "read,bash,edit,write", "--model", "yolodesk/maple"]
+
+
+def pi_start_directory(metadata):
+    """The project's first existing directory: a small model does not find it from ~ by itself."""
+    directories = (metadata or {}).get("directories")
+    for directory in directories if isinstance(directories, list) else ():
+        if isinstance(directory, str) and "\0" not in directory:
+            path = os.path.expanduser(directory)
+            if os.path.isabs(path) and os.path.isdir(path):
+                return os.path.abspath(path)
+    return os.path.abspath(os.path.expanduser("~"))
+
+
+def pi_prompt_args(prompt):
+    # Pi reads an argument starting with @ as a file, even after --.
+    return ["--", f" {prompt}" if prompt.startswith("@") else prompt]
+
+
 def launch_session(job):
     action, runtime, job_id = (job.get(key) for key in ("action", "runtime", "id"))
-    commands = {"codex": "codex", "claude": "claude", "antigravity": "agy", "copilot": "copilot"}
+    commands = {"codex": "codex", "claude": "claude", "antigravity": "agy", "copilot": "copilot",
+                "pi": "pi"}
     if runtime not in commands or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
         raise ValueError("Invalid session launch.")
     executable = shutil.which(commands[runtime])
@@ -541,6 +610,11 @@ def launch_session(job):
             raise ValueError("This session is already running outside the Yolodesk tmux session.")
         # Always resume from ~ (like start); project directories are only metadata.
         cwd = os.path.abspath(os.path.expanduser("~"))
+        if runtime == "pi":
+            # Pi finds a session by its ID only from the directory it was started in.
+            cwd = os.path.abspath(os.path.expanduser(session["cwd"]))
+            if not os.path.isdir(cwd):
+                raise ValueError("The directory of this session no longer exists.")
         try:
             trust_session_directory(runtime, cwd)
         except (OSError, ValueError) as exc:
@@ -550,6 +624,7 @@ def launch_session(job):
             "claude": ["--resume", identifier],
             "antigravity": ["--conversation", identifier],
             "copilot": [*copilot_permission_args(), f"--resume={identifier}"],
+            "pi": [*pi_args(), "--session", identifier] if runtime == "pi" else [],
         }[runtime]
         # A message typed into a closed session's view is its first prompt after reopening.
         prompt = job.get("prompt")
@@ -561,6 +636,7 @@ def launch_session(job):
                 "claude": ["--", prompt],
                 "antigravity": [f"--prompt-interactive={prompt}"],
                 "copilot": [f"--interactive={prompt}"],
+                "pi": pi_prompt_args(prompt),
             }[runtime])
     elif action == "start":
         prompt = job.get("prompt")
@@ -571,13 +647,13 @@ def launch_session(job):
         if metadata and model is not None:
             # agy saves this JSON itself, so it must carry the model too.
             metadata, _ = validate_session_metadata({**metadata, "model": model})
-        cwd = os.path.abspath(os.path.expanduser("~"))
+        cwd = pi_start_directory(metadata) if runtime == "pi" else os.path.abspath(os.path.expanduser("~"))
         claude_session_id = None
         codex_session_id = None
         self_save_metadata_dir = None
-        if runtime == "copilot":
+        if runtime in ("copilot", "pi"):
             # Always name the session: its ID on the command line maps the pane before
-            # copilot has opened any file of the session.
+            # copilot has opened any file of the session, and pi needs a UUID.
             claude_session_id = str(uuid.uuid4())
             if metadata:
                 metadata_path = local_sessions.session_metadata_path(claude_session_id)
@@ -602,17 +678,21 @@ def launch_session(job):
             args = ["resume", "--no-daemon", codex_session_id] if codex_session_id else ["--no-daemon"]
         elif runtime == "copilot":
             args = copilot_permission_args()
+        elif runtime == "pi":
+            args = pi_args()
         else:
             args = []
         if claude_session_id is not None:
             args.extend(["--session-id", claude_session_id])
-        if model is not None:
+        if model is not None and runtime != "pi":
             args.extend(["--model", model])
         if prompt:
             if runtime == "antigravity":
                 args.append(f"--prompt-interactive={prompt}")
             elif runtime == "copilot":
                 args.append(f"--interactive={prompt}")
+            elif runtime == "pi":
+                args.extend(pi_prompt_args(prompt))
             else:
                 args.extend(["--", prompt])
     else:
@@ -897,6 +977,8 @@ def cleanup_hidden_sessions():
                     [codex_bin, "delete", "--force", sid],
                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True,
                 )
+            for jsonl_path in found["pi"].get(sid, ()):
+                jsonl_path.unlink(missing_ok=True)
             for jsonl_path in found["claude"].get(sid, ()):
                 jsonl_path.unlink(missing_ok=True)
                 sidecar = jsonl_path.with_suffix("")

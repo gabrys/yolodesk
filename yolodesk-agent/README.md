@@ -118,7 +118,7 @@ From this directory, on the CLI host:
 ```sh
 install -d -m 700 ~/.config/yolodesk-agent
 install -d ~/.local/share/yolodesk-agent ~/.config/systemd/user
-install -m 644 ai_usage.py copilot_aap_hook.py yolodesk_agent.py local_sessions.py review_python.py ~/.local/share/yolodesk-agent/
+install -m 644 ai_usage.py copilot_aap_hook.py pi_yolodesk_extension.js yolodesk_agent.py local_sessions.py review_python.py ~/.local/share/yolodesk-agent/
 install -m 644 yolodesk-agent.service ~/.config/systemd/user/
 ```
 

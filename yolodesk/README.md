@@ -84,6 +84,12 @@ In a VM, Copilot has no login of its own: Yolodesk passes it the GitHub CLI's
 token after the gh login in the VM tab and on every VM start, so gh must be
 signed in with an account that has Copilot. Failures are in the VM log.
 
+The `maple` agent preset runs a local CPU-only model in the Pi CLI, with every
+tool call approved through the same hook. It shows up in New session while the
+model server runs on the agent's host. A managed VM installs it when
+Maple is checked in the first-use setup; see [docs/maple.md](docs/maple.md).
+Update the server before the agent.
+
 Yolodesk itself does no authentication: keep it on a loopback address and let
 the reverse proxy guard every path. The adapter sends its token as
 `Authorization: Bearer <token>`, so accept that bearer token on `/api/aap/*`

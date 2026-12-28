@@ -127,6 +127,40 @@ su - flynn -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
 if [ -e /home/flynn/.local/bin/agy ]; then cp -a /home/flynn/.local/bin/agy /opt/yolodesk/bin/agy; fi
 if [ -d /home/flynn/.gemini/antigravity-cli ]; then mkdir -p /opt/yolodesk/antigravity && cp -a /home/flynn/.gemini/antigravity-cli/. /opt/yolodesk/antigravity/; fi
 '''
+
+# Local model for the "maple" agent preset. Runs only when chosen in the first-use setup.
+# llama-server downloads the 5.5 GB model itself, in the background, and uses 6 GB of RAM.
+[[boot.steps]]
+name = "maple"
+order = 1
+run = '''
+set -euo pipefail
+npm install -g @earendil-works/pi-coding-agent@1.12.0
+ln -sfn /opt/yolodesk/tools/node/bin/pi /opt/yolodesk/bin/pi
+cd /opt/yolodesk/tools
+if [ ! -x llama-b13735/llama-server ]; then
+  curl -fsSL -o llama.tar.gz https://github.com/ggml-org/llama.cpp/releases/download/b13735/llama-b13735-bin-ubuntu-x64.tar.gz
+  echo "225f8bc8050b5a897390e2d686dff5c61603c1f830351d2c2563855ad09f9dd5  llama.tar.gz" | sha256sum -c
+  tar -xzf llama.tar.gz --no-same-owner
+  rm llama.tar.gz
+fi
+install -d -o flynn -g flynn /persist/yolodesk/maple
+# From six CPUs on, one left free makes the model faster.
+threads=$(nproc)
+if [ "$threads" -gt 4 ]; then threads=$((threads - 1)); fi
+cat > /etc/systemd/system/yolodesk-maple.service <<EOF
+[Unit]
+Description=Maple model server
+
+[Service]
+User=flynn
+ExecStart=/opt/yolodesk/tools/llama-b13735/llama-server -m /persist/yolodesk/maple/maple.gguf -mu https://huggingface.co/deepgrove/maple-preview-GGUF/resolve/f5466f918e0c50cdb9d4d47a6f35813509a42a30/maple-preview-TQ2_0-head-Q4_K.gguf --alias maple -t $threads -c 32768 -np 1 --jinja -cram 0 -ctxcp 4 --sleep-idle-seconds 600 --host 127.0.0.1 --port 8036
+Restart=on-failure
+RestartSec=30
+EOF
+systemctl daemon-reload
+systemctl restart yolodesk-maple
+'''
 """
 
 
