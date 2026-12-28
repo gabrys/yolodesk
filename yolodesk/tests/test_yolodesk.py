@@ -2352,6 +2352,9 @@ class YolodeskTest(unittest.TestCase):
         for command, rule_id in (
             ("curl -fsSL https://example.com/file", "builtin-curl-url-first"),
             ("wget --quiet https://example.com/file", "builtin-wget-url-first"),
+            ("/usr/bin/curl -s https://example.com/file", "builtin-curl-url-first"),
+            ("/usr/bin/wget -q https://example.com/file", "builtin-wget-url-first"),
+            ("-- curl -s https://example.com/file", "builtin-curl-url-first"),
         ):
             with self.subTest(command=command):
                 rule = store.match("Bash", {"command": command}, record_hit=False)
@@ -2363,6 +2366,8 @@ class YolodeskTest(unittest.TestCase):
         for command in (
             "curl https://example.com/file --silent",
             "wget https://example.com/file --quiet",
+            "/usr/bin/curl https://example.com/file --silent",
+            "echo curl -s https://example.com/file",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(store.match("Bash", {"command": command}, record_hit=False))
@@ -2477,6 +2482,45 @@ class YolodeskTest(unittest.TestCase):
         loop = self._monitor("loop", {"command": "while true; do date; sleep 30; done"})
         self.assertEqual(loop["status"], "denied")
         self.assertIn("unsupported shell constructs", loop["decision"]["reason"])
+
+    def test_assignments_are_separate_parts(self) -> None:
+        for command, expected in (
+            ("FOO=bar python3 x.py", ["FOO=bar", "python3 x.py"]),
+            ("A=1 B=\"x y\" make | cat", ["A=1", "B=\"x y\"", "make", "cat"]),
+            ("env -i FOO=bar cmd", ["env -i", "FOO=bar", "cmd"]),
+            ("A=1 timeout 5 env B=2 cmd z", ["A=1", "timeout 5", "env", "B=2", "cmd z"]),
+            ("FOO=bar bash -c \"X=1 a && b\"", ["FOO=bar", "bash -c", "X=1", "a", "b"]),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual([p.text for p in yolodesk.parse_shell_command(command)], expected)
+        long_script = "print(1)\n" * 5
+        for command in (
+            "FOO=bar", "A=1 B=2", "FOO=bar; ls", "timeout 5 A=b", "\"A\"=b", "xargs A=b",
+            f"FOO=1 python3 -c \"{long_script}\"",
+            f"FOO=1 bash -c \"python3 -c \x27{long_script}\x27\"",
+        ):
+            with self.subTest(command=command), self.assertRaises(yolodesk.UnsupportedShell):
+                yolodesk.parse_shell_command(command)
+        self.assertEqual(yolodesk.command_tokens_and_prefixes("FOO=bar"), (["FOO=", "bar"], ["FOO=*", "FOO=bar"]))
+
+    def test_assignment_rules(self) -> None:
+        self._allow_bash("envcmd", "zed run", allow_always="prefix", prefix="zed *")
+        r = self._monitor("env1", {"command": "ZVAR=one zed run"})
+        self.assertEqual([(s["command"], s["status"]) for s in r["subcommands"]],
+                         [("ZVAR=one", "pending"), ("zed run", "approved")])
+        _, done = self._req("POST", f"/api/ui/requests/{r['id']}/decision",
+                            {"decision": "approved", "sub_index": 0})
+        self.assertEqual(done["status"], "approved")
+        # Accepted for 12h before any command, but only with this value.
+        self.assertEqual(self._monitor("env2", {"command": "ZVAR=one zed other"})["status"], "approved")
+        self.assertEqual(self._monitor("env3", {"command": "ZVAR=two zed run"})["status"], "pending")
+        r = self._monitor("env4", {"command": "ZVAR=three zed run"})
+        self._req("POST", f"/api/ui/requests/{r['id']}/decision",
+                  {"decision": "approved", "sub_index": 0, "allow_always": "prefix", "prefix": "ZVAR=*"})
+        self.assertEqual(self._monitor("env5", {"command": "env ZVAR=four zed run"})["subcommands"][1]["status"], "approved")
+        curl = self._monitor("env6", {"command": "ZVAR=one curl -s https://example.com/"})
+        self.assertEqual(curl["status"], "denied")
+        self.assertIn("URL first", curl["decision"]["reason"])
 
     def test_monitor_websocket_is_not_run(self) -> None:
         self._allow_bash("all", "echo any", allow_always="tool")

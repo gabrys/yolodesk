@@ -154,7 +154,7 @@ _XARGS_LONG_ARG_OPTS = {
 class ShellCommand:
     text: str
     words: list[str]
-    assignments: int
+    assignments: int  # 1 for a `NAME=VALUE` part, 0 for a command
     operator_after: str = ""
 
 
@@ -286,12 +286,15 @@ def _is_nested_shell(words: list[str]) -> bool:
     return len(words) >= 3 and Path(words[0]).name in _NESTED_SHELLS and words[1] in {"-c", "-lc"}
 
 
-def parse_shell_command(command: str) -> list[ShellCommand]:
+def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list[ShellCommand]:
     """Parse the supported shell subset without evaluation; retain source/operators.
 
     This deliberately rejects full Bash syntax. Normalized words omit only the
     supported descriptor duplications and output redirections to /dev/null.
     `bash -c SCRIPT` yields the `bash -c` wrapper, then the commands in SCRIPT.
+    `NAME=VALUE cmd` and `env NAME=VALUE cmd` yield each assignment as a part of
+    its own. A lone assignment is rejected unless `allow_assignment` is set,
+    which is for parsing such a part again.
     """
     tokens: list[tuple[str, str, int, int]] = []
     decoded_words: dict[int, str] = {}
@@ -366,13 +369,21 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
 
     def emit(end: int, operator: str):
         nonlocal words, word_spans, assignments, has_redirect
-        if len(words) <= assignments:
+        lone_assignment = (
+            allow_assignment and assignments == len(words) == 1
+            and not operator and not result and not has_redirect
+        )
+        if len(words) <= assignments and not lone_assignment:
             raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)
 
-        carried_words = list(words[:assignments])
-        carried_texts = [command[word_spans[k][0]:word_spans[k][1]] for k in range(assignments)]
         idx = assignments
-        pending_wrappers: list[ShellCommand] = []
+        pending_wrappers = [ShellCommand(_format_assignment(k), [words[k]], 1, "") for k in range(assignments)]
+        if lone_assignment:
+            result.extend(pending_wrappers)
+            words = []
+            word_spans = []
+            assignments = 0
+            return
         env_modified = bool(assignments)
         from_timeout = False
         from_xargs = False
@@ -403,8 +414,7 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
                 if cmd_idx > opt_end:
                     env_modified = True
                     for k in range(opt_end, cmd_idx):
-                        carried_words.append(words[k])
-                        carried_texts.append(_format_assignment(k))
+                        pending_wrappers.append(ShellCommand(_format_assignment(k), [words[k]], 1, ""))
                 idx = cmd_idx
                 from_timeout = False
                 continue
@@ -423,6 +433,10 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
             break
 
         shell_idx = idx + 1 if from_timeout and words[idx:idx + 1] == ["--"] else idx
+        if any(_ASSIGNMENT.match(word) for word in words[shell_idx:shell_idx + 1]):
+            # A program named like an assignment (`timeout 5 A=b`, `"A"=b`)
+            # must not pass as an approved assignment.
+            raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)
         if from_xargs and (
             Path(words[shell_idx]).name in _NESTED_SHELLS
             or _python_c_parts(words[shell_idx:]) is not None
@@ -442,13 +456,7 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
                 python = _python_c_parts(part.words[part.assignments:])
                 if env_modified and python is not None and is_reviewable_python_script(python[0]):
                     raise UnsupportedShell(PYTHON_C_EXTRAS_REASON)
-                # The environment of the nested shell reaches every command in it.
-                result.append(ShellCommand(
-                    " ".join([*carried_texts, part.text]),
-                    [*carried_words, *part.words],
-                    len(carried_words) + part.assignments,
-                    part.operator_after,
-                ))
+                result.append(part)
             words = []
             word_spans = []
             assignments = 0
@@ -470,12 +478,9 @@ def parse_shell_command(command: str) -> list[ShellCommand]:
 
         if pending_wrappers:
             result.extend(pending_wrappers)
-            cmd_tail = command[word_spans[idx][0]:end].strip()
-            env_text = " ".join(carried_texts)
-            cmd_text = f"{env_text} {cmd_tail}" if env_text else cmd_tail
-            result.append(ShellCommand(cmd_text, [*carried_words, *words[idx:]], len(carried_words), operator))
+            result.append(ShellCommand(command[word_spans[idx][0]:end].strip(), words[idx:], 0, operator))
         else:
-            result.append(ShellCommand(command[start:end].strip(), words, assignments, operator))
+            result.append(ShellCommand(command[start:end].strip(), words, 0, operator))
         words = []
         word_spans = []
         assignments = 0
@@ -677,32 +682,31 @@ def command_tokens_and_prefixes(command: str) -> tuple[list[str], list[str]]:
     if not command or not command.strip():
         return [], []
     try:
-        parts = parse_shell_command(command)
+        parts = parse_shell_command(command, allow_assignment=True)
         if len(parts) != 1:
             return [], []
         words = parts[0].words
-        assignment_count = parts[0].assignments
     except ValueError:
         return [], []
+    if parts[0].assignments:
+        name, _, value = words[0].partition("=")
+        if not value:
+            return [f"{name}="], [f"{name}="]
+        return [f"{name}=", value], [f"{name}=*", shlex.quote(words[0])]
     if not words:
         return [], []
 
     tokens: list[str] = []
     prefixes: list[str] = []
     prior_words: list[str] = []
-    for index, word in enumerate(words):
+    for word in words:
         segs = _split_word_segments(word)
         acc = ""
         for seg in segs:
             acc += seg
             tokens.append(seg)
-            if index >= assignment_count:
-                prefixes.append(_with_trailing_wildcard(shlex.join([*prior_words, acc])))
+            prefixes.append(_with_trailing_wildcard(shlex.join([*prior_words, acc])))
         prior_words.append(word)
-    # The token bar pairs tokens with prefixes. Group assignments with the
-    # executable rather than exposing assignment-only approval buttons.
-    if assignment_count:
-        tokens = [" ".join(tokens[:assignment_count + 1]), *tokens[assignment_count + 1:]]
     return tokens, prefixes
 
 
@@ -711,21 +715,20 @@ def suggest_command_prefixes(command: str) -> list[str]:
     if not command or not command.strip():
         return []
     try:
-        parts = parse_shell_command(command)
+        parts = parse_shell_command(command, allow_assignment=True)
         if len(parts) != 1:
             return []
         tokens = parts[0].words
-        offset = parts[0].assignments
     except ValueError:
         return []
     if not tokens:
         return []
     prefixes: list[str] = []
-    if len(tokens) >= offset + 2:
-        prefixes.append(shlex.join(tokens[:offset + 2]))
-    prefixes.append(shlex.join(tokens[:offset + 1]))
-    if len(tokens) >= offset + 3:
-        prefixes.append(shlex.join(tokens[:offset + 3]))
+    if len(tokens) >= 2:
+        prefixes.append(shlex.join(tokens[:2]))
+    prefixes.append(shlex.join(tokens[:1]))
+    if len(tokens) >= 3:
+        prefixes.append(shlex.join(tokens[:3]))
     # Deduplicate preserving order
     seen: set[str] = set()
     return [p for p in prefixes if not (p in seen or seen.add(p))]
@@ -753,7 +756,7 @@ def _command_matches_prefix(command: str, prefix: str) -> bool:
     if not cmd or not pref:
         return False
     try:
-        parts = parse_shell_command(cmd)
+        parts = parse_shell_command(cmd, allow_assignment=True)
         if len(parts) != 1:
             return False
         cmd_tokens = parts[0].words
@@ -762,14 +765,6 @@ def _command_matches_prefix(command: str, prefix: str) -> bool:
         return False
     if not pref_tokens:
         return False
-    prefix_assignments = 0
-    for token in pref_tokens:
-        if not _ASSIGNMENT.match(token):
-            break
-        prefix_assignments += 1
-    if prefix_assignments != parts[0].assignments:
-        return False
-
     return _match_token_sequence(pref_tokens, cmd_tokens)
 
 
@@ -1338,6 +1333,31 @@ BUILTIN_COMMAND_RULES = (
 )
 
 
+def _match_builtin_command_rule(tool: str, arguments: dict[str, Any]) -> Rule | None:
+    """Match built-in rules on the program itself: unlike saved rules, they
+    also cover `/usr/bin/curl ...` and the `-- curl ...` left after unpacking
+    `timeout 5 -- curl ...`."""
+    command = arguments.get("command") or arguments.get("CommandLine")
+    if canonical_tool(tool) != "run" or not isinstance(command, str):
+        return None
+    try:
+        parts = parse_shell_command(command)
+    except UnsupportedShell:
+        return None
+    if len(parts) != 1:
+        return None
+    words = parts[0].words
+    if words[:1] == ["--"]:
+        words = words[1:]
+    if not words:
+        return None
+    words = [Path(words[0]).name, *words[1:]]
+    for rule in BUILTIN_COMMAND_RULES:
+        if _match_token_sequence(shlex.split(rule.prefix), words):
+            return rule
+    return None
+
+
 class RuleStore:
     """Thread-safe JSON-backed rule store."""
 
@@ -1380,9 +1400,9 @@ class RuleStore:
         """The most specific matching rule wins; on equal specificity deny
         beats allow, then the newest rule wins. So [deny `git *`] +
         [allow `git status *`] allows `git status` but no other git command."""
-        for rule in BUILTIN_COMMAND_RULES:
-            if rule.matches(tool, arguments):
-                return rule
+        builtin = _match_builtin_command_rule(tool, arguments)
+        if builtin is not None:
+            return builtin
         with self._lock:
             self._prune_expired_locked()
             best: Rule | None = None
