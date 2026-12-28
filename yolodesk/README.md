@@ -97,6 +97,10 @@ model server runs on the agent's host. A managed VM installs it when
 Maple is checked in the first-use setup; see [docs/maple.md](docs/maple.md).
 Update the server before the agent.
 
+The `or-…` agent presets run OpenRouter models in the same Pi CLI. Paste the API key,
+set a weekly budget and edit the presets under Accounts in the VM tab; see
+[docs/openrouter.md](docs/openrouter.md).
+
 Set `YOLODESK_AAP_BEARER_TOKEN` in the server's environment to the same token.
 The server checks it on `/api/aap/*` and answers 503 there when it is not set.
 Managed VMs use their own internal token.

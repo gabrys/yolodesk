@@ -10,9 +10,9 @@ Agent zgłasza `local_models: ["maple"]`, gdy na hoście jest `pi`, plik `pi_yol
 
 Instaluje go krok `maple` w `[[boot.steps]]`, tylko gdy przy pierwszej konfiguracji zaznaczono Maple. Opcja jest wyszarzona, gdy VM ma dostać mniej niż 8 GB RAM; zalecane jest 12 GB.
 
-Krok instaluje Pi i llama.cpp w przypiętych wersjach. Model (5,5 GB, przypięta rewizja) pobiera sam `llama-server` przy pierwszym uruchomieniu, w tle, więc start VM na niego nie czeka. Preset pojawia się, gdy model jest gotowy. Przerwane pobieranie jest wznawiane. Postęp widać w VM po rozmiarze plików w `/persist/yolodesk/maple`. To dysk danych, więc reset systemu nie usuwa modelu.
+Krok instaluje llama.cpp w przypiętej wersji, a Pi osobny krok `pi`. Model (5,5 GB, przypięta rewizja) pobiera sam `llama-server` przy pierwszym uruchomieniu, w tle, więc start VM na niego nie czeka. Preset pojawia się, gdy model jest gotowy. Przerwane pobieranie jest wznawiane. Postęp widać w VM po rozmiarze plików w `/persist/yolodesk/maple`. To dysk danych, więc reset systemu nie usuwa modelu.
 
-Na istniejącej VM checkboxa już nie ma. Trzeba skopiować krok `maple` z `DEFAULT_CONFIG_TOML` w [`vm_builder.py`](../vm_builder.py) do `config.toml` (karta VM), **zmienić mu nazwę**, np. na `maple-local`, ustawić `ram_gb` i zrestartować VM. Krok o nazwie `maple` jest pomijany, jeśli nie wybrano go w checkboxie.
+Na istniejącej VM checkboxa już nie ma. Trzeba skopiować kroki `pi` i `maple` z `DEFAULT_CONFIG_TOML` w [`vm_builder.py`](../vm_builder.py) do `config.toml` (karta VM), **zmienić nazwę tego drugiego**, np. na `maple-local`, ustawić `ram_gb` i zrestartować VM. Krok o nazwie `maple` jest pomijany, jeśli nie wybrano go w checkboxie.
 
 Usługa `yolodesk-maple` trzyma tylko `llama-server`, na localhost. Zajmuje on około 6 GB RAM, a po 10 minutach bezczynności zasypia i oddaje pamięć. Budzi go następny prompt.
 

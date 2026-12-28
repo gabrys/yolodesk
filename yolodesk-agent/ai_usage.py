@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AI Usage Monitor — Codex, Claude Code, Antigravity, Copilot CLI.
+AI Usage Monitor — Codex, Claude Code, Antigravity, Copilot CLI, OpenRouter.
 
 Python 3.9+, standard library only.
 
@@ -30,6 +30,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 
@@ -44,6 +46,8 @@ CLAUDE_TIMEOUT = 60
 AGY_TIMEOUT = 60
 AGY_LOGIN_PROMPT = "Authentication required"
 COPILOT_TIMEOUT = 30
+OPENROUTER_TIMEOUT = 20
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 
 FIVE_HOURS = dt.timedelta(hours=5)
 SIX_HOURS = dt.timedelta(hours=6)
@@ -69,6 +73,7 @@ ANSI = {
     "claude": "\033[95m",
     "agy": "\033[92m",
     "copilot": "\033[96m",
+    "openrouter": "\033[93m",
 }
 
 
@@ -84,6 +89,9 @@ class UsageWindow:
     reset_text: Optional[str] = None
     duration: Optional[dt.timedelta] = None
     disabled: bool = False
+    # Spending in USD, for a provider without a quota of its own. Yolodesk
+    # turns it into a percentage of the weekly budget set there.
+    spent_usd: Optional[float] = None
 
     def expected(self, now, deadline=None):
         """
@@ -1052,6 +1060,80 @@ def fetch_copilot():
 
 
 # ------------------------------------------------------------
+# OpenRouter — spending of the API key stored in Pi
+# ------------------------------------------------------------
+
+def openrouter_key():
+    """The OpenRouter key Pi uses, or None when it has none."""
+    root = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
+    try:
+        stored = json.loads((root / "auth.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stored = None
+
+    if not (isinstance(stored, dict) and stored.get("openrouter")) and not os.environ.get("OPENROUTER_API_KEY"):
+        return None
+
+    process = subprocess.run(
+        ["pi", "auth", "print-api-key", "--provider", "openrouter"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=OPENROUTER_TIMEOUT,
+    )
+    return process.stdout.strip() or None if process.returncode == 0 else None
+
+
+def fetch_openrouter(now=None):
+    result = ProviderResult(name="OpenRouter", source="openrouter.ai")
+
+    try:
+        key = openrouter_key()
+
+        if key is None:
+            raise RuntimeError("Not logged in")
+
+        request = Request(OPENROUTER_KEY_URL, headers={"Authorization": f"Bearer {key}"})
+
+        try:
+            with urlopen(request, timeout=OPENROUTER_TIMEOUT) as response:
+                data = json.load(response).get("data")
+        except HTTPError as exc:
+            exc.close()
+            raise RuntimeError(
+                "The API key was rejected" if exc.code in (401, 403)
+                else f"OpenRouter answered HTTP {exc.code}"
+            ) from None
+
+        spent = data.get("usage_weekly") if isinstance(data, dict) else None
+
+        if isinstance(spent, bool) or not isinstance(spent, (int, float)):
+            raise RuntimeError("No weekly spending returned")
+
+        # OpenRouter counts weeks from Monday 00:00 UTC.
+        today = (now or now_local()).astimezone(dt.timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+
+        result.groups.append(UsageGroup(
+            name="OpenRouter",
+            models=["*"],
+            windows=[UsageWindow(
+                label="Weekly",
+                used=None,
+                reset=today + dt.timedelta(days=7 - today.weekday()),
+                duration=ONE_WEEK,
+                spent_usd=float(spent),
+            )],
+        ))
+
+    except Exception as exc:
+        result.error = str(exc)
+
+    return result
+
+
+# ------------------------------------------------------------
 # Parallel data collection
 # ------------------------------------------------------------
 
@@ -1061,6 +1143,7 @@ FETCHERS = {
     "claude": fetch_claude,
     "codex": fetch_codex,
     "copilot": fetch_copilot,
+    "openrouter": fetch_openrouter,
 }
 
 NAMES = {
@@ -1068,6 +1151,7 @@ NAMES = {
     "claude": "Claude",
     "codex": "Codex",
     "copilot": "Copilot",
+    "openrouter": "OpenRouter",
 }
 
 # Summary line: this many agent presets furthest above target,
@@ -1227,6 +1311,9 @@ def render_window(
     label = f"  {item['label']:<{label_width}}"
 
     used = item["used_percent"]
+
+    if used is None and item.get("spent_usd") is not None:
+        return f"{label}  ${item['spent_usd']:.2f} spent"
 
     if used is None:
         return f"{label}  unavailable"
@@ -1757,6 +1844,7 @@ def usage_data(only=None, now=None, results=None, *, use_history=True):
             # above is the pacing deadline, which can be earlier.
             "window_reset": iso(item.reset),
             "duration_s": int(item.duration.total_seconds()) if item.duration else None,
+            **({"spent_usd": item.spent_usd} if item.spent_usd is not None else {}),
         }
 
     return {

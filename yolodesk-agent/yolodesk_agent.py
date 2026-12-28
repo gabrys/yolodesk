@@ -64,7 +64,8 @@ class NoRedirect(HTTPRedirectHandler):
 def collect_usage():
     measured_at = time.time()
     data = ai_usage.usage_data(use_history=False)
-    return {"usage_measured_at": measured_at, "providers": data["providers"]}
+    return {"usage_measured_at": measured_at, "providers": data["providers"],
+            "openrouter_models": openrouter_models()}
 
 
 def build_report(usage):
@@ -449,6 +450,8 @@ def launch_model(job):
     """Model chosen for a new session, or None."""
     model = job.get("model") if job.get("action") == "start" else None
     models = {"antigravity": ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"), "pi": ("maple",)}
+    if job.get("runtime") == "pi" and is_openrouter_model(model):
+        return model
     if model is not None and model not in models.get(job.get("runtime"), ()):
         raise ValueError("Unknown session model.")
     return model
@@ -556,14 +559,79 @@ def check_maple():
                          f"{available_ram_gb():.1f} GB is available. Close other programs or give the VM more RAM.")
 
 
-def pi_args():
+# A session's OpenRouter model: Pi's provider, then OpenRouter's own ID of the model.
+OPENROUTER_MODEL_PATTERN = r"openrouter/~?[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*"
+OPENROUTER_REFRESH_SECONDS = 24 * 60 * 60
+OPENROUTER_LIST_SECONDS = 60 * 60
+_openrouter = {"stamp": None, "refreshed": 0.0, "listed": 0.0, "models": []}
+
+
+def is_openrouter_model(model):
+    return (isinstance(model, str) and len(model) <= 120
+            and re.fullmatch(OPENROUTER_MODEL_PATTERN, model) is not None)
+
+
+def list_openrouter_models():
+    """IDs of the models Pi offers on OpenRouter; none without a key."""
+    proc = subprocess.run(["pi", "--offline", "--no-extensions", "--list-models", "openrouter"],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    rows = (line.split() for line in proc.stdout.splitlines())
+    return [row[1] for row in rows
+            if len(row) > 1 and row[0] == "openrouter" and is_openrouter_model(f"openrouter/{row[1]}")]
+
+
+def openrouter_models():
+    """The models for the preset form in Yolodesk. Sessions run Pi offline, so its list is
+    updated here: once a day and whenever Pi's stored keys change."""
+    try:
+        stamp = (local_sessions.pi_root() / "auth.json").stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    if not shutil.which("pi") or stamp is None and not os.environ.get("OPENROUTER_API_KEY"):
+        _openrouter.update(stamp=None, refreshed=0.0, listed=0.0, models=[])
+        return []
+    now = time.time()
+    changed = stamp != _openrouter["stamp"]
+    try:
+        if changed or now - _openrouter["refreshed"] >= OPENROUTER_REFRESH_SECONDS:
+            _openrouter.update(stamp=stamp, refreshed=now, listed=0.0)
+            subprocess.run(["pi", "update", "--models"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=90, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.warning("Could not update Pi's model list: %s", exc)
+    try:
+        if now - _openrouter["listed"] >= OPENROUTER_LIST_SECONDS:
+            _openrouter.update(models=list_openrouter_models(), listed=now)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.warning("Could not list OpenRouter models: %s", exc)
+    return _openrouter["models"]
+
+
+def check_openrouter(model):
+    """Pi takes --model as a pattern and would start a similar model instead of a missing one."""
+    models = list_openrouter_models()
+    if not models:
+        raise ValueError("OpenRouter is not ready: Pi has no key for it. Add one in Accounts.")
+    if model.removeprefix("openrouter/") not in models:
+        raise ValueError(f"OpenRouter does not offer {model.removeprefix('openrouter/')} to this key. "
+                         "Change the preset in Accounts.")
+
+
+def pi_args(model=None, *, resume=False):
     """Pi never asks before running a tool: the extension is its only approval gate. Other
     extensions, MCP servers and the project's own Pi settings stay off."""
     if not PI_EXTENSION.is_file():
         raise ValueError("Yolodesk's Pi extension is missing on the agent.")
-    check_maple()
+    if not is_openrouter_model(model):
+        check_maple()
+        selected = ["--model", "yolodesk/maple"]
+    elif resume:
+        selected = []  # Pi returns to the session's last model.
+    else:
+        check_openrouter(model)
+        selected = ["--model", model]
     return ["--no-extensions", "--extension", str(PI_EXTENSION), "--no-mcp", "--no-approve", "--offline",
-            "--tools", "read,bash,edit,write", "--model", "yolodesk/maple"]
+            "--tools", "read,bash,edit,write", *selected]
 
 
 def pi_prompt_args(prompt):
@@ -626,7 +694,8 @@ def launch_session(job):
             "claude": ["--resume", identifier],
             "antigravity": ["--conversation", identifier],
             "copilot": [*copilot_permission_args(), f"--resume={identifier}"],
-            "pi": [*pi_args(), "--session", identifier] if runtime == "pi" else [],
+            "pi": [*pi_args(local_sessions.read_session_metadata(identifier).get("model"), resume=True),
+                   "--session", identifier] if runtime == "pi" else [],
         }[runtime]
         # A message typed into a closed session's view is its first prompt after reopening.
         prompt = job.get("prompt")
@@ -681,7 +750,7 @@ def launch_session(job):
         elif runtime == "copilot":
             args = copilot_permission_args()
         elif runtime == "pi":
-            args = pi_args()
+            args = pi_args(model)
         else:
             args = []
         if claude_session_id is not None:

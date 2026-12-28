@@ -156,7 +156,7 @@ class FirstUseSetupTests(unittest.TestCase):
         self.assertEqual(config["resources"]["ram_gb"], 8)
         self.assertEqual(
             [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
-            ["copilot", "claude-code"],
+            ["copilot", "claude-code", "pi"],
         )
 
     def test_first_use_options_can_be_changed_after_prefetch_before_first_start(self):
@@ -169,7 +169,7 @@ class FirstUseSetupTests(unittest.TestCase):
         self.assertEqual(config["resources"]["ram_gb"], 12)
         self.assertEqual(
             [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
-            ["codex", "maple"],
+            ["codex", "pi", "maple"],
         )
 
         self.vm.system_disk.touch()
@@ -206,17 +206,17 @@ class FirstUseSetupTests(unittest.TestCase):
         config = vm_manager.parse_vm_config(self.vm.get_config_toml())
         self.assertEqual(
             [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
-            ["codex", "copilot", "claude-code", "antigravity"],
+            ["codex", "copilot", "claude-code", "antigravity", "pi"],
         )
 
     def test_maple_step_runs_only_when_chosen_and_serves_where_the_agent_looks(self):
         self.vm._save_first_use_options(12, ["codex", "maple"])
         steps = self.vm._selected_boot_steps(vm_manager.parse_vm_config(self.vm.get_config_toml())["boot"]["steps"])
-        self.assertEqual([step["name"] for step in steps], ["codex", "maple"])
+        self.assertEqual([step["name"] for step in steps], ["codex", "pi", "maple"])
         script = vm_manager._boot_step_script(steps[1])
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
-        subprocess.run(["bash", "-n"], input=steps[1]["run"], text=True, check=True)
-        self.assertIn("--host 127.0.0.1 --port 8036", steps[1]["run"])
+        subprocess.run(["bash", "-n"], input=steps[2]["run"], text=True, check=True)
+        self.assertIn("--host 127.0.0.1 --port 8036", steps[2]["run"])
         agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
         self.assertIn('MAPLE_URL = "http://127.0.0.1:8036"', agent)
 
@@ -511,7 +511,7 @@ class AuthStatusTests(unittest.TestCase):
         off = {"authenticated": False, "detail": "Not logged in"}
         self.assertEqual(json.loads(output.getvalue()), {
             "gh": {"authenticated": True, "detail": "octo", "login": "octo"},
-            "claude": off, "agy": off, "codex": off,
+            "claude": off, "agy": off, "codex": off, "openrouter": off,
         })
 
     def test_gh_login_and_agy_email_are_parsed_from_auth_status(self):

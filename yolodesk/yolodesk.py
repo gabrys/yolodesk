@@ -48,6 +48,9 @@ SESSION_ID_PATTERN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 # Older agents report "<window index>:<pane index>"; accept both while they are upgraded.
 TMUX_PANE_PATTERN = r"[0-9]{1,10}:%?[0-9]{1,10}"
 MODEL_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,119}"
+# OpenRouter's own model ID, such as ~moonshotai/kimi-latest; in a session it follows "openrouter/".
+OPENROUTER_MODEL_PATTERN = r"~?[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*"
+SESSION_MODEL_PATTERN = rf"{MODEL_PATTERN}|openrouter/{OPENROUTER_MODEL_PATTERN}"
 TERMINAL_STATUSES = {"approved", "denied", "expired", "cancelled"}
 # An approved decision must be consumed (the call started) within this window.
 AAP_APPROVAL_VALIDITY_SECONDS = 600.0
@@ -1632,7 +1635,7 @@ REVIEW_SWITCH_TOLERANCE = 1
 
 def model_family(model: str) -> str | None:
     """Model family of a model name such as gemini-4-hydrogen-medium."""
-    name = model.lower()
+    name = model.lower().rpartition("/")[2]  # OpenRouter: vendor/model
     if "gemini" in name:
         return "gemini"
     if "gpt" in name:
@@ -2044,6 +2047,100 @@ class ProjectStore:
             return True
 
 
+DEFAULT_OPENROUTER_PRESETS = {"or-kimi": "~moonshotai/kimi-latest"}
+DEFAULT_OPENROUTER_WEEKLY_BUDGET_USD = 10.0
+
+
+def normalize_openrouter_preset(name: Any, model: Any) -> tuple[str, str]:
+    """A preset's name, always or-..., and its OpenRouter model ID."""
+    if not isinstance(name, str) or not isinstance(model, str):
+        raise ValueError("A preset needs a name and a model.")
+    name = "or-" + name.strip().lower().removeprefix("or-")
+    if not re.fullmatch(r"or-[a-z0-9][a-z0-9._-]{0,36}", name):
+        raise ValueError("Preset names use letters, digits, dots, dashes and underscores, such as or-kimi.")
+    model = model.strip().removeprefix("openrouter/")
+    if len(model) > 100 or not re.fullmatch(OPENROUTER_MODEL_PATTERN, model):
+        raise ValueError("Enter an OpenRouter model ID, such as ~moonshotai/kimi-latest.")
+    return name, model
+
+
+def normalize_weekly_budget(raw: Any) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 < raw <= 100_000:
+        raise ValueError("The weekly budget must be an amount in USD above 0.")
+    return round(float(raw), 2)
+
+
+class OpenRouterStore:
+    """Agent presets on OpenRouter models and the weekly budget their usage is shown against."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._presets = dict(DEFAULT_OPENROUTER_PRESETS)
+        self._budget = DEFAULT_OPENROUTER_WEEKLY_BUDGET_USD
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        if isinstance(data.get("presets"), dict):
+            self._presets = {}
+            for name, model in data["presets"].items():
+                try:
+                    name, model = normalize_openrouter_preset(name, model)
+                except ValueError:
+                    continue
+                self._presets[name] = model
+        try:
+            self._budget = normalize_weekly_budget(data.get("weekly_budget_usd"))
+        except ValueError:
+            pass
+
+    def _save(self, presets: dict[str, str], budget: float) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"presets": presets, "weekly_budget_usd": budget}, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+        self._presets, self._budget = presets, budget
+
+    def presets(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._presets)
+
+    def weekly_budget(self) -> float:
+        with self._lock:
+            return self._budget
+
+    def set_weekly_budget(self, budget: Any) -> None:
+        budget = normalize_weekly_budget(budget)
+        with self._lock:
+            self._save(self._presets, budget)
+
+    def save_preset(self, name: Any, model: Any, previous: Any = None) -> str:
+        """Add a preset, or change the one named `previous`, keeping its place."""
+        name, model = normalize_openrouter_preset(name, model)
+        with self._lock:
+            if previous is not None and previous not in self._presets:
+                raise ValueError("This preset no longer exists.")
+            if name != previous and name in self._presets:
+                raise ValueError(f"There already is a preset named {name}.")
+            if previous is None:
+                presets = {**self._presets, name: model}
+            else:
+                presets = {name if key == previous else key: model if key == previous else value
+                           for key, value in self._presets.items()}
+            self._save(presets, self._budget)
+        return name
+
+    def delete_preset(self, name: str) -> bool:
+        with self._lock:
+            if name not in self._presets:
+                return False
+            self._save({key: value for key, value in self._presets.items() if key != name}, self._budget)
+            return True
+
+
 class ApprovalHub:
     """In-memory AAP request queue with long-polling and SSE notifications."""
 
@@ -2052,6 +2149,7 @@ class ApprovalHub:
     ) -> None:
         self.rules = rules
         self.projects = ProjectStore(self.rules.path.with_name("projects.json"))
+        self.openrouter = OpenRouterStore(self.rules.path.with_name("openrouter.json"))
         self.remote_review = remote_review
         # `--agent <name>` is appended per review by choose_review_agent().
         self.review_cmd: list[str] = [
@@ -2821,6 +2919,13 @@ class ApprovalHub:
             model = self._session_model(runtime, context.get("session_id"))
         return choose_review_agent(runtime, data, model, previous=previous)
 
+    def agent_presets(self) -> dict[str, tuple[str, str, str | None]]:
+        """The built-in agent presets and the user's OpenRouter ones."""
+        return {**AGENT_PRESETS, **{
+            name: ("openrouter", "pi", f"openrouter/{model}")
+            for name, model in self.openrouter.presets().items()
+        }}
+
     def _session_metadata(self, runtime: str, session_id: Any) -> dict[str, Any]:
         """Metadata of the reported session the request comes from, or {}."""
         if self.usage is None or not isinstance(session_id, str) or not session_id:
@@ -2833,7 +2938,7 @@ class ApprovalHub:
 
     def _session_model(self, runtime: str, session_id: Any) -> str | None:
         model = self._session_metadata(runtime, session_id).get("model")
-        return model if isinstance(model, str) and re.fullmatch(MODEL_PATTERN, model) else None
+        return model if isinstance(model, str) and re.fullmatch(SESSION_MODEL_PATTERN, model) else None
 
     def _request_session(self, context: dict[str, Any]) -> tuple[str, str]:
         """Project and agent preset of the session a request comes from, kept on the record
@@ -2844,7 +2949,7 @@ class ApprovalHub:
         agent_preset = metadata.get("agent_preset") or metadata.get("preset")
         return (
             project.strip()[:200] if isinstance(project, str) else "",
-            agent_preset if isinstance(agent_preset, str) and agent_preset in AGENT_PRESETS else "",
+            agent_preset if isinstance(agent_preset, str) and agent_preset in self.agent_presets() else "",
         )
 
     def consume_request(
@@ -2953,6 +3058,7 @@ class ApprovalHub:
                 "history": history[:500],
                 "rules": self.rules.list_rules(),
                 "projects": self.projects.list_projects(),
+                "agent_presets": agent_presets_view(self.agent_presets()),
             }
 
 
@@ -3150,6 +3256,8 @@ class UsageCache:
     ) -> None:
         self.path = path
         self.history = history
+        # OpenRouter has no weekly quota: its spending is shown against this budget in USD.
+        self.openrouter_budget: Any = lambda: DEFAULT_OPENROUTER_WEEKLY_BUDGET_USD
         self._clock = clock
         self._lock = threading.Lock()
         self._state: dict[str, Any] = {"measured_at": 0, "providers": {}, "hosts": {}}
@@ -3202,6 +3310,33 @@ class UsageCache:
                 }
         return merged
 
+    def _with_openrouter_budget(self, provider: dict[str, Any]) -> dict[str, Any]:
+        """The provider with its weekly spending turned into a percentage of the budget."""
+        budget = self.openrouter_budget()
+        groups = []
+        for group in provider["groups"]:
+            windows, scores = [], []
+            for window in group["windows"]:
+                spent = window.get("spent_usd")
+                if type(spent) in (int, float) and spent >= 0:
+                    used = min(100.0, spent / budget * 100)
+                    window = {**window, "used_percent": int(used + 0.5), "budget_usd": budget}
+                    if type(window.get("expected_percent")) in (int, float):
+                        scores.append(used - window["expected_percent"])
+                windows.append(window)
+            groups.append({**group, "windows": windows, **({"score": max(scores)} if scores else {})})
+        return {**provider, "groups": groups}
+
+    def openrouter_models(self) -> list[str]:
+        """Models the active hosts can start on OpenRouter."""
+        now = self._clock()
+        with self._lock:
+            hosts = list(self._state.get("hosts", {}).values())
+        return sorted({
+            model for host_state in hosts if now - host_state.get("measured_at", 0) < HOST_ACTIVE_SECONDS
+            for model in host_state.get("openrouter_models", [])
+        }, key=lambda model: model.lstrip("~"))
+
     def ingest(self, data: dict[str, Any], *, sessions: list | None = None) -> None:
         hostname = normalize_agent_hostname(data.get("hostname"))
         measured_at = data.get("measured_at")
@@ -3243,6 +3378,11 @@ class UsageCache:
                 or any(not isinstance(model, str) or not re.fullmatch(MODEL_PATTERN, model)
                        for model in local_models)):
             raise ValueError("Invalid local models")
+        openrouter_models = data.get("openrouter_models", [])
+        if (not isinstance(openrouter_models, list) or len(openrouter_models) > 3000
+                or any(not isinstance(model, str) or len(model) > 100
+                       or not re.fullmatch(OPENROUTER_MODEL_PATTERN, model) for model in openrouter_models)):
+            raise ValueError("Invalid OpenRouter models")
         # None from older agents: what is installed there is not known.
         runtimes = data.get("runtimes")
         if runtimes is not None and (
@@ -3261,6 +3401,8 @@ class UsageCache:
             ]}
             for key, provider in providers.items()
         }
+        if "openrouter" in providers:
+            providers["openrouter"] = self._with_openrouter_budget(providers["openrouter"])
 
         with self._lock:
             hosts = dict(self._state.get("hosts", {}))
@@ -3283,7 +3425,7 @@ class UsageCache:
                 }
             host_state: dict[str, Any] = {
                 "measured_at": measured_at, "usage_measured_at": usage_measured_at, "providers": records,
-                "local_models": local_models, "runtimes": runtimes,
+                "local_models": local_models, "runtimes": runtimes, "openrouter_models": openrouter_models,
             }
             if sessions is not None:
                 host_state["sessions"] = [
@@ -3514,18 +3656,22 @@ def ui_host_label() -> str:
     return (socket.gethostname() or "").strip() or "yolodesk"
 
 
-def ui_agent_presets_json() -> str:
-    """AGENT_PRESETS for the page script, safe inside <script>."""
-    presets = {
+def agent_presets_view(presets: dict[str, tuple[str, str, str | None]]) -> dict[str, dict[str, str | None]]:
+    return {
         name: {"provider": provider, "runtime": runtime, "model": model}
-        for name, (provider, runtime, model) in AGENT_PRESETS.items()
+        for name, (provider, runtime, model) in presets.items()
     }
-    return json.dumps(presets).replace("</", "<\\/")
 
 
-def render_ui_html() -> str:
+def ui_agent_presets_json(presets: dict[str, tuple[str, str, str | None]] = AGENT_PRESETS) -> str:
+    """Agent presets for the page script, safe inside <script>."""
+    return json.dumps(agent_presets_view(presets)).replace("</", "<\\/")
+
+
+def render_ui_html(presets: dict[str, tuple[str, str, str | None]] = AGENT_PRESETS) -> str:
     host = html.escape(ui_host_label())
-    return UI_HTML.replace("__YOLODESK_HOST__", host).replace("__YOLODESK_AGENT_PRESETS__", ui_agent_presets_json())
+    return UI_HTML.replace("__YOLODESK_HOST__", host).replace(
+        "__YOLODESK_AGENT_PRESETS__", ui_agent_presets_json(presets))
 
 
 UI_HTML = """<!doctype html>
@@ -3686,6 +3832,7 @@ UI_HTML = """<!doctype html>
   .pill.gemini { background: rgba(163, 113, 247, 0.18); color: #d2a8ff; }
   .pill.copilot { background: rgba(46, 160, 67, 0.18); color: #7ee787; }
   .pill.maple, .pill.pi { background: rgba(248, 81, 73, 0.16); color: #ffa198; }
+  .pill[class*=" or-"] { background: rgba(57, 197, 207, 0.16); color: #56d4dd; }
   .pill.mode-ro { background: rgba(56, 139, 253, 0.14); color: #79c0ff; border: 1px solid rgba(88, 166, 255, 0.28); }
   .pill.mode-rw { background: rgba(210, 153, 34, 0.18); color: #f0b754; border: 1px solid rgba(210, 153, 34, 0.35); }
   .project-color-0 { --proj-rgb: 46, 160, 67; --proj-fg: #56d364; }
@@ -3760,7 +3907,7 @@ UI_HTML = """<!doctype html>
   button.review-btn:hover { background: #8957e5; }
   button.review-btn:disabled { opacity: 0.65; cursor: wait; }
   .u-agy { --u: #33d17a; } .u-claude { --u: #c061cb; } .u-codex { --u: #3584e4; }
-  .u-copilot { --u: #33c7de; }
+  .u-copilot { --u: #33c7de; } .u-openrouter { --u: #e5a50a; }
   .u-status { text-transform: none; letter-spacing: 0; font-size: 12px; }
   .u-provider { margin-bottom: 18px; }
   .u-provider .panel-title > span:first-child { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
@@ -4576,6 +4723,13 @@ UI_HTML = """<!doctype html>
   .vm-auth-state.off { color: var(--amber); }
   .vm-auth-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 0 0 12px 17px; }
   .vm-auth-more button { padding: 4px 10px; font-size: 12px; }
+  .or-settings { display: grid; gap: 10px; margin: 0; padding: 0 0 12px 17px; }
+  .or-settings .vm-row { margin-top: 0; }
+  .or-settings button { padding: 4px 10px; font-size: 12px; }
+  .or-settings label { flex: none; color: var(--muted); }
+  .vm-row input.or-budget { flex: 0 0 90px; }
+  .or-preset { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+  .or-preset .meta { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #vm-auth-msg:empty { display: none; }
   .vm-details { margin-top: 8px; }
   .vm-details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
@@ -4815,7 +4969,7 @@ function renderHeaderUsage() {
   for (const [key, p] of Object.entries((data && data.providers) || {})) {
     const presetNames = Object.keys(AGENT_PRESETS)
       .filter(name => AGENT_PRESETS[name].provider === key);
-    if (presetNames.length && !presetNames.some(agentPresetAvailable)) continue;
+    if ((presetNames.length || key === 'openrouter') && !presetNames.some(agentPresetAvailable)) continue;
     if (p.error) {
       items.push(huMeter(key, p.name, null, '', p.name + ': ' + p.error));
       continue;
@@ -4829,6 +4983,7 @@ function renderHeaderUsage() {
       const tip = [groups.length === 1 ? p.name : `${p.name} · ${g.name}`].concat(g.windows.map(w => {
         if (w.used_percent == null) return `${w.label}: unavailable`;
         let t = `${w.label}: ${w.used_percent}% used`;
+        if (w.budget_usd != null) t += ` (${fmtUsageBudget(w)})`;
         if (w.expected_percent != null) t += `, pace ${w.expected_percent}%`;
         if (w.reset) t += `, resets ${fmtIn(w.reset)} (${fmtWhen(w.reset)})`;
         return t;
@@ -5043,6 +5198,11 @@ function usageChart(item) {
     `<polyline class="u-ch-line" ${ns} points="${line}"/></svg>`;
 }
 
+// OpenRouter: this week's spending against the budget set in Accounts.
+function fmtUsageBudget(item) {
+  return `$${Number(item.spent_usd).toFixed(2)} of $${Number(item.budget_usd).toFixed(2)}`;
+}
+
 // One grid row of a usage window; `first` marks the first row of a model group,
 // `charts` draws 7d+ windows as charts instead of bars.
 function usageCells(item, first, charts = false) {
@@ -5055,6 +5215,7 @@ function usageCells(item, first, charts = false) {
   if (item.reset) reset = `${esc(fmtIn(item.reset))}<span class="u-when">${esc(fmtWhen(item.reset))}</span>`;
   else if (item.reset_text) reset = esc(item.reset_text);
   else reset = `<span class="u-dim">${used === 0 ? 'not started' : 'unknown'}</span>`;
+  if (item.budget_usd != null) reset += `<span class="u-when">${esc(fmtUsageBudget(item))}</span>`;
   return label +
     (charts && isLongUsageWindow(item) ? cell('u-c-bar u-chart-cell', usageChart(item))
       : cell('u-c-bar', usageBar(used, exp))) +
@@ -5213,6 +5374,7 @@ async function fetchState() {
   const res = await fetch('/api/ui/state');
   if (!res.ok) throw new Error('Could not refresh approvals.');
   state = await res.json();
+  applyAgentPresets(state.agent_presets);
   render();
 }
 
@@ -5572,7 +5734,7 @@ const IN_APP = /\\byolodesk-app\\//.test(navigator.userAgent);
 const AUTO_DECIDE_STORAGE_KEY = 'yolodesk:auto-decide';
 const NEW_SESSION_RUNTIME_KEY = 'yolodesk:new-session-runtime';
 // Agent presets of the New session launcher: name -> {provider, runtime, model}
-// (AGENT_PRESETS in yolodesk.py).
+// (ApprovalHub.agent_presets in yolodesk.py). applyAgentPresets keeps them up to date.
 const AGENT_PRESETS = __YOLODESK_AGENT_PRESETS__;
 const DEFAULT_AGENT_PRESET = 'copilot';
 const AUTO_IDLE_MS = 10000;
@@ -6451,6 +6613,23 @@ function usagePaceClass(score) {
   return score <= 20 ? 'pace-ahead' : 'pace-far-ahead';
 }
 
+// The OpenRouter presets can be edited in Accounts, also from another browser.
+function applyAgentPresets(presets) {
+  if (!presets || JSON.stringify(presets) === JSON.stringify(AGENT_PRESETS)) return;
+  for (const name of Object.keys(AGENT_PRESETS)) delete AGENT_PRESETS[name];
+  Object.assign(AGENT_PRESETS, presets);
+  const agents = document.querySelector('#new-session-form .session-launch-agents');
+  if (agents) agents.innerHTML = renderAgentPresetInputs();
+  renderNewSessionAgentPresets();
+  renderHeaderUsage();
+  if (activeTab === 'vm') fetchOpenrouter();
+}
+
+function renderAgentPresetInputs() {
+  return Object.keys(AGENT_PRESETS).map(name => `<label><input type="radio" name="runtime" value="${esc(name)}"${
+    name === DEFAULT_AGENT_PRESET ? ' checked' : ''}><span>${esc(name)}</span></label>`).join('');
+}
+
 function isLocalPreset(name) {
   return AGENT_PRESETS[name]?.provider === 'local';
 }
@@ -6474,7 +6653,10 @@ function renderNewSessionAgentPresets() {
     label.hidden = !available;
     label.className = !state ? '' : state.exhausted ? 'agent-preset-exhausted' : usagePaceClass(state.score);
     input.disabled = !available || Boolean(state?.exhausted && someFree);
+    const openrouter = AGENT_PRESETS[input.value]?.provider === 'openrouter';
     label.title = isLocalPreset(input.value) ? 'Runs on the VM, no usage limit'
+      : openrouter && state?.exhausted ? 'Weekly OpenRouter budget used up; change it in Accounts'
+      : openrouter ? `${AGENT_PRESETS[input.value].model.replace('openrouter/', '')}, paid per use`
       : !state ? ''
       : state.unavailable ? 'Not offered by your plan'
       : state.exhausted ? 'Usage limit reached' + (state.reset ? `, resets ${fmtIn(state.reset)} (${fmtWhen(state.reset)})` : '')
@@ -6493,8 +6675,10 @@ function renderNewSessionAgentPresets() {
   const availableInputs = inputs.filter(input => !input.closest('label').hidden);
   const wanted = availableInputs.find(input => input.value === saved)
     || availableInputs.find(input => input.value === DEFAULT_AGENT_PRESET);
-  // A local model is weaker, so it is picked by itself only when nothing else is left.
-  const cost = input => isLocalPreset(input.value) ? 1e9 : states.get(input)?.score ?? 0;
+  // OpenRouter is paid per use and a local model is weaker, so they are picked by
+  // themselves only when nothing else is left.
+  const cost = input => isLocalPreset(input.value) ? 1e9
+    : AGENT_PRESETS[input.value]?.provider === 'openrouter' ? 1e8 : states.get(input)?.score ?? 0;
   const pick = wanted && !wanted.disabled ? wanted : availableInputs.filter(input => !input.disabled)
     .sort((a, b) => cost(a) - cost(b))[0];
   if (pick) pick.checked = true;
@@ -8326,8 +8510,7 @@ function renderSessionsView(app) {
           <div class="session-launch-options">
             <div class="session-launch-agents" role="group" aria-label="Agent"
               onchange="prefSet(NEW_SESSION_RUNTIME_KEY, event.target.value)">
-              ${Object.keys(AGENT_PRESETS).map(name => `<label><input type="radio" name="runtime" value="${esc(name)}"${
-                name === DEFAULT_AGENT_PRESET ? ' checked' : ''}><span>${esc(name)}</span></label>`).join('')}
+              ${renderAgentPresetInputs()}
             </div>
           </div>
           <div id="new-session-agent-status" class="meta" role="status" hidden></div>
@@ -10189,6 +10372,121 @@ async function fetchVmAuth() {
   updateVmOnboarding();
 }
 
+// Accounts > OpenRouter: the API key (kept in the VM), the weekly budget and the or-... presets.
+let openrouterSettings = null;
+let openrouterEditing = null;  // name of the preset in the form, null for a new one
+let openrouterMsg = '';
+let openrouterMsgError = false;
+let openrouterModelsShown = '';
+
+async function fetchOpenrouter() {
+  try {
+    const res = await fetch('/api/ui/openrouter', { cache: 'no-store' });
+    if (res.ok) openrouterSettings = await res.json();
+  } catch (e) { /* ignore */ }
+  updateOpenrouterCard();
+}
+
+// Sends a change; true when it was saved.
+async function sendOpenrouter(method, path, body, message) {
+  openrouterMsg = '';
+  openrouterMsgError = false;
+  let ok = false;
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = await res.json();
+    ok = res.ok;
+    openrouterMsg = ok ? message : data.error || 'Could not save.';
+  } catch (e) {
+    openrouterMsg = String(e);
+  }
+  openrouterMsgError = !ok;
+  await fetchOpenrouter();
+  return ok;
+}
+
+async function saveOpenrouterKey(remove = false) {
+  const input = document.getElementById('or-key');
+  const key = remove ? '' : input.value.trim();
+  if (!remove && !key) return;
+  if (remove && !window.confirm('Remove the OpenRouter key from the VM?')) return;
+  const button = document.getElementById('or-key-save');
+  button.disabled = true;
+  if (await sendOpenrouter('PUT', '/api/ui/vm/openrouter-key', { name: 'default', key },
+    remove ? 'Key removed.' : 'Key saved. The presets appear in New session within a minute.')) input.value = '';
+  await fetchVmAuth();
+}
+
+function saveOpenrouterBudget() {
+  const input = document.getElementById('or-budget');
+  sendOpenrouter('PUT', '/api/ui/openrouter/budget', { weekly_budget_usd: input.valueAsNumber || 0 }, 'Budget saved.');
+}
+
+async function saveOpenrouterPreset() {
+  const name = document.getElementById('or-preset-name').value;
+  const model = document.getElementById('or-preset-model').value;
+  const body = { name: name.trim() || openrouterPresetName(model), model };
+  if (openrouterEditing) body.previous = openrouterEditing;
+  if (await sendOpenrouter('POST', '/api/ui/openrouter/presets', body, 'Preset saved.')) editOpenrouterPreset(null);
+}
+
+// ~moonshotai/kimi-latest -> or-kimi
+function openrouterPresetName(model) {
+  const name = model.trim().split('/').pop().toLowerCase().replace(/-latest$/, '').replace(/[^a-z0-9._-]+/g, '-');
+  return name ? 'or-' + name : '';
+}
+
+function editOpenrouterPreset(name) {
+  const preset = (openrouterSettings?.presets || []).find(p => p.name === name);
+  openrouterEditing = preset ? name : null;
+  document.getElementById('or-preset-name').value = preset ? preset.name : '';
+  document.getElementById('or-preset-model').value = preset ? preset.model : '';
+  updateOpenrouterCard();
+}
+
+async function deleteOpenrouterPreset(name) {
+  if (!window.confirm(`Delete the preset ${name}?`)) return;
+  if (openrouterEditing === name) editOpenrouterPreset(null);
+  await sendOpenrouter('DELETE', '/api/ui/openrouter/presets/' + encodeURIComponent(name), null, 'Preset deleted.');
+}
+
+// Leaves the inputs alone: they may be in use.
+function updateOpenrouterCard() {
+  const list = document.getElementById('or-presets');
+  if (!list) return;
+  const info = vmAuth?.openrouter;
+  const signedIn = Boolean(info?.authenticated);
+  const ready = Boolean(vmAuth?.vm_ready);
+  document.getElementById('or-dot').className = 'vm-auth-dot ' + (signedIn ? 'ok' : ready ? 'off' : 'idle');
+  document.getElementById('or-current').textContent = signedIn ? info.detail
+    : !vmAuth ? '' : !ready ? 'VM not running' : 'No API key';
+  document.getElementById('or-key-save').disabled = !ready;
+  document.getElementById('or-key-remove').hidden = !signedIn;
+  const s = openrouterSettings;
+  const budget = document.getElementById('or-budget');
+  if (s && document.activeElement !== budget) budget.value = s.weekly_budget_usd;
+  const presets = s?.presets || [];
+  list.innerHTML = presets.map(p => `<div class="or-preset"><span class="pill ${esc(p.name)}">${esc(p.name)}</span>
+    <span class="meta">${esc(p.model)}</span>
+    <button type="button" class="ghost" data-name="${esc(p.name)}" onclick="editOpenrouterPreset(this.dataset.name)">Edit</button>
+    <button type="button" class="ghost" data-name="${esc(p.name)}" onclick="deleteOpenrouterPreset(this.dataset.name)">Delete</button>
+  </div>`).join('') || '<span class="meta">No presets.</span>';
+  const models = (s?.models || []).map(m => `<option value="${esc(m)}"></option>`).join('');
+  if (models !== openrouterModelsShown) {
+    document.getElementById('or-models').innerHTML = models;
+    openrouterModelsShown = models;
+  }
+  document.getElementById('or-preset-save').textContent = openrouterEditing ? 'Save' : 'Add preset';
+  document.getElementById('or-preset-cancel').hidden = !openrouterEditing;
+  const msg = document.getElementById('or-msg');
+  msg.textContent = openrouterMsg;
+  msg.className = 'vm-msg' + (openrouterMsgError ? ' err' : '');
+}
+
 async function saveVmGitConfig() {
   const nameEl = document.getElementById('vm-git-name');
   const emailEl = document.getElementById('vm-git-email');
@@ -10218,6 +10516,7 @@ async function saveVmGitConfig() {
 }
 
 function updateVmAuthCard() {
+  updateOpenrouterCard();
   const listEl = document.getElementById('vm-auth-list');
   const nameEl = document.getElementById('vm-git-name');
   const emailEl = document.getElementById('vm-git-email');
@@ -10776,6 +11075,8 @@ function renderVmView(app) {
   if (!root || root.parentElement !== app) {
     vmConfigDirty = false;
     vmGitDirty = false;
+    openrouterEditing = null;
+    openrouterModelsShown = '';
     app.innerHTML = `
       <div id="vm-view" class="layout">
         <div class="card">
@@ -10795,6 +11096,35 @@ function renderVmView(app) {
             <button type="button" class="ghost" onclick="fetchVmAuth()">Refresh</button>
           </div>
           <div id="vm-auth-list" class="vm-auth-list"></div>
+          <details id="vm-or-details" class="vm-auth-list" ontoggle="if (this.open) fetchOpenrouter()">
+            <summary class="vm-auth-row">
+              <span id="or-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
+              <strong>OpenRouter</strong>
+              <span id="or-current" class="vm-auth-account"></span>
+            </summary>
+            <div class="or-settings">
+              <div class="vm-row">
+                <input id="or-key" type="password" aria-label="OpenRouter API key" placeholder="Paste API key (sk-or-…)" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();saveOpenrouterKey();}">
+                <button id="or-key-save" type="button" class="approve" onclick="saveOpenrouterKey()">Save key</button>
+                <button id="or-key-remove" type="button" class="ghost" onclick="saveOpenrouterKey(true)" hidden>Remove key</button>
+              </div>
+              <div class="vm-row">
+                <label for="or-budget">Weekly budget, USD</label>
+                <input id="or-budget" class="or-budget" type="number" min="0.01" step="any" inputmode="decimal">
+                <button type="button" class="ghost" onclick="saveOpenrouterBudget()">Save budget</button>
+              </div>
+              <span class="meta">The budget only sets the AI usage scale and does not stop running sessions. For a hard limit, set one on the key in OpenRouter.</span>
+              <div id="or-presets"></div>
+              <div class="vm-row">
+                <input id="or-preset-model" type="text" list="or-models" aria-label="OpenRouter model" placeholder="Model, e.g. ~moonshotai/kimi-latest" autocomplete="off" spellcheck="false">
+                <datalist id="or-models"></datalist>
+                <input id="or-preset-name" type="text" aria-label="Preset name" placeholder="Name: or-…" autocomplete="off" spellcheck="false">
+                <button id="or-preset-save" type="button" class="approve" onclick="saveOpenrouterPreset()">Add preset</button>
+                <button id="or-preset-cancel" type="button" class="ghost" onclick="editOpenrouterPreset(null)" hidden>Cancel</button>
+              </div>
+              <p id="or-msg" class="vm-msg" role="status"></p>
+            </div>
+          </details>
           <details id="vm-git-details" class="vm-auth-list">
             <summary class="vm-auth-row">
               <span id="vm-git-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
@@ -10841,6 +11171,7 @@ function renderVmView(app) {
     fetchVmAuth();
     fetchVmLoginStatus();
     fetchVmRepos();
+    fetchOpenrouter();
     updateVmReposCard();
   }
   updateVmView();
@@ -11438,7 +11769,7 @@ def make_handler(
                     data = {"directory": directory, "prompt": prompt}
                     model = payload.get("model")
                     if model is not None:
-                        if (runtime, model) not in {preset[1:] for preset in AGENT_PRESETS.values()}:
+                        if (runtime, model) not in {preset[1:] for preset in hub.agent_presets().values()}:
                             raise ValueError("Unknown session model")
                         data["model"] = model
                     metadata = validate_session_metadata(payload.get("metadata"))
@@ -11946,7 +12277,7 @@ def make_handler(
 
             if (path in ("/", "/rules", "/history", "/ai-usage", "/sessions", "/projects", "/vm", "/setup")
                     or re.fullmatch(rf"/sessions/(?:{'|'.join(SESSION_RUNTIMES)})/{SESSION_ID_PATTERN}", path)):
-                body = render_ui_html().encode("utf-8")
+                body = render_ui_html(hub.agent_presets()).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -11986,6 +12317,14 @@ def make_handler(
 
             if path == "/api/ui/projects":
                 self._send_json(HTTPStatus.OK, {"projects": hub.projects.list_projects()})
+                return
+
+            if path == "/api/ui/openrouter":
+                self._send_json(HTTPStatus.OK, {
+                    "presets": [{"name": name, "model": model} for name, model in hub.openrouter.presets().items()],
+                    "weekly_budget_usd": hub.openrouter.weekly_budget(),
+                    "models": usage_cache.openrouter_models(),
+                })
                 return
 
             if path == "/api/ui/hosts":
@@ -12518,6 +12857,17 @@ def make_handler(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
+            if path == "/api/ui/openrouter/presets":
+                try:
+                    payload = self._read_json()
+                    name = hub.openrouter.save_preset(
+                        payload.get("name"), payload.get("model"), payload.get("previous"))
+                    hub._notify_ui()
+                    self._send_json(HTTPStatus.OK, {"name": name})
+                except (ValueError, TypeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
             if path == "/api/ui/projects":
                 try:
                     payload = self._read_json()
@@ -12538,6 +12888,24 @@ def make_handler(
         def do_PUT(self) -> None:
             path = urllib.parse.urlparse(self.path).path
             if not self._check_guest_access(path):
+                return
+            if path == "/api/ui/openrouter/budget":
+                try:
+                    hub.openrouter.set_weekly_budget(self._read_json().get("weekly_budget_usd"))
+                    self._send_json(HTTPStatus.OK, {"weekly_budget_usd": hub.openrouter.weekly_budget()})
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            if path == "/api/ui/vm/openrouter-key":
+                if vm_manager is None:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "VM manager unavailable."})
+                    return
+                try:
+                    payload = self._read_json()
+                    vm_manager.get(str(payload.get("name") or "default")).set_openrouter_key(payload.get("key"))
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             if path == "/api/ui/vm/repos":
                 if vm_manager is None:
@@ -12683,6 +13051,15 @@ def make_handler(
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "rule_not_found"})
                 return
 
+            if path.startswith("/api/ui/openrouter/presets/"):
+                name = urllib.parse.unquote(path[len("/api/ui/openrouter/presets/") :])
+                if hub.openrouter.delete_preset(name):
+                    hub._notify_ui()
+                    self._send_json(HTTPStatus.OK, {"deleted": name})
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "preset_not_found"})
+                return
+
             if path.startswith("/api/ui/projects/"):
                 project_id = path[len("/api/ui/projects/") :].strip("/")
                 if hub.projects.delete_project(project_id):
@@ -12704,6 +13081,7 @@ def serve(host: str, port: int, rules_path: Path, *, internal_port: int = 0) -> 
         history=UsageHistory(rules_path.with_name("usage-history.sqlite3")),
     )
     hub.usage = usage
+    usage.openrouter_budget = hub.openrouter.weekly_budget
     vm_manager = None
     try:
         from vm_manager import VMManager

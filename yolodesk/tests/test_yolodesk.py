@@ -2679,7 +2679,7 @@ class YolodeskTest(unittest.TestCase):
             page_html = resp.read().decode("utf-8")
         self.assertNotIn("__YOLODESK_AGENT_PRESETS__", page_html)
         presets = json.loads(re.search(r"const AGENT_PRESETS = (.*);", page_html).group(1))
-        self.assertEqual(list(presets), list(yolodesk.AGENT_PRESETS))
+        self.assertEqual(list(presets), [*yolodesk.AGENT_PRESETS, "or-kimi"])
         self.assertEqual(presets["gemini"], {"provider": "agy", "runtime": "antigravity",
                                             "model": "gemini-4-hydrogen-medium"})
         self.assertIn("runtime: preset.runtime, model: preset.model || undefined", page_html)

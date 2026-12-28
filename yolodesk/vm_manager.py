@@ -182,6 +182,10 @@ su - flynn -c 'tmux -L persistent set-environment -g AGY_CLI_FORCE_FILE_TOKEN_ST
 COPILOT_HOOK_TIMEOUT_SECONDS = 604860
 
 AUTH_PROVIDERS = ("gh", "claude", "agy", "codex")
+# OpenRouter has no login to run: its API key is pasted in the UI (set_openrouter_key).
+STATUS_PROVIDERS = (*AUTH_PROVIDERS, "openrouter")
+# Pi runs a stored key that starts with "!" as a command and expands "$", so allow neither.
+OPENROUTER_KEY_PATTERN = r"sk-or-[A-Za-z0-9_-]{10,200}"
 
 _AUTH_CREDENTIAL_FILES = (
     ".config/gh/hosts.yml",
@@ -193,7 +197,47 @@ _AUTH_CREDENTIAL_FILES = (
     ".claude/.credentials.json",
     ".codex/auth.json",
     ".copilot/config.json",
+    ".pi/agent/auth.json",
 )
+
+
+# Runs in the VM with the key on stdin. An empty key removes the stored one.
+_OPENROUTER_KEY_SCRIPT = r"""
+import json, os, sys, tempfile
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+key = sys.stdin.read().strip()
+path = Path.home() / ".pi" / "agent" / "auth.json"
+if key:
+    if not Path("/opt/yolodesk/bin/pi").exists():
+        sys.exit("Pi is not installed in the VM: add the pi step to config.toml and restart the VM.")
+    try:
+        with urlopen(Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + key}), timeout=20):
+            pass
+    except HTTPError as exc:
+        sys.exit("OpenRouter rejected the key." if exc.code in (401, 403) else f"OpenRouter answered HTTP {exc.code}.")
+    except OSError:
+        sys.exit("Could not reach OpenRouter from the VM.")
+try:
+    stored = json.loads(path.read_text(encoding="utf-8"))
+except FileNotFoundError:
+    stored = {}
+except ValueError:
+    stored = None
+if not isinstance(stored, dict):
+    sys.exit(f"{path} is damaged; not changing it.")
+if key:
+    stored["openrouter"] = {"type": "api_key", "key": key}
+else:
+    stored.pop("openrouter", None)
+path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+fd, tmp = tempfile.mkstemp(dir=path.parent)
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    json.dump(stored, stream, indent=2)
+os.replace(tmp, path)
+"""
 
 
 def _agent_defaults_script() -> str:
@@ -1400,6 +1444,30 @@ class ManagedVM:
         self.log(f"WARNING: Copilot sign-in with the gh token failed: {error}")
         return error
 
+    def set_openrouter_key(self, key: Any) -> None:
+        """Store the OpenRouter API key in the VM's Pi, or remove it when empty.
+
+        The VM checks the key with OpenRouter first. The key only goes through stdin,
+        never into argv or the log.
+        """
+        key = key.strip() if isinstance(key, str) else None
+        if key is None or key and not re.fullmatch(OPENROUTER_KEY_PATTERN, key):
+            raise ValueError("This is not an OpenRouter API key (sk-or-...).")
+        if self._state != "ready" or self._ssh_port is None:
+            raise ValueError("VM must be running.")
+        try:
+            self._remote("python3 -c " + shlex.quote(_OPENROUTER_KEY_SCRIPT), input_data=key.encode(), timeout=40)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise ValueError(detail.splitlines()[-1][:300] if detail else "Could not save the key.") from None
+        except (OSError, subprocess.TimeoutExpired):
+            raise ValueError("Could not save the key: the VM did not answer.") from None
+        self.log("OpenRouter key saved." if key else "OpenRouter key removed.")
+        try:
+            self.backup_agent_credentials()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.log(f"WARNING: could not back up agent credentials: {exc}")
+
     @staticmethod
     def _validate_repo(repo: Any) -> str:
         if not isinstance(repo, str):
@@ -1637,6 +1705,7 @@ class ManagedVM:
             "claude": {"authenticated": False, "detail": "VM not running"},
             "agy": {"authenticated": False, "detail": "VM not running"},
             "codex": {"authenticated": False, "detail": "VM not running"},
+            "openrouter": {"authenticated": False, "detail": "VM not running"},
         }
         if not result["vm_ready"]:
             return result
@@ -1682,16 +1751,22 @@ class ManagedVM:
             "p_cx = run(['codex', 'login', 'status'])\n"
             "cx_txt = (p_cx.stdout + '\\n' + p_cx.stderr).strip()\n"
             "out['codex'] = {'authenticated': p_cx.returncode == 0, 'detail': cx_txt.splitlines()[0] if cx_txt else ('Logged in' if p_cx.returncode == 0 else 'Not logged in')}\n"
+            "try:\n"
+            "    or_key = json.loads((Path.home() / '.pi/agent/auth.json').read_text())['openrouter']['key']\n"
+            "except Exception:\n"
+            "    or_key = None\n"
+            "or_ok = isinstance(or_key, str) and bool(or_key)\n"
+            "out['openrouter'] = {'authenticated': or_ok, 'detail': 'Key …' + or_key[-4:] if or_ok else 'Not logged in'}\n"
             "print(json.dumps(out))\n"
         )
         try:
             proc = self._remote("python3 -c " + shlex.quote(probe_py), timeout=15)
             parsed = json.loads(proc.stdout.decode("utf-8", errors="replace"))
-            for key in AUTH_PROVIDERS:
+            for key in STATUS_PROVIDERS:
                 if isinstance(parsed.get(key), dict):
                     result[key] = parsed[key]
         except Exception as exc:
-            for key in AUTH_PROVIDERS:
+            for key in STATUS_PROVIDERS:
                 result[key] = {"authenticated": False, "detail": f"Check failed: {exc}"}
         return result
 
