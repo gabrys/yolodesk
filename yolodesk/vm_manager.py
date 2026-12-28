@@ -933,8 +933,8 @@ class ManagedVM:
             raise ValueError("install_agents must not contain duplicates")
         if "maple" in install_agents and ram_gb < MAPLE_MIN_RAM_GB:
             raise ValueError(f"Maple needs at least {MAPLE_MIN_RAM_GB} GB of VM memory")
-        if self.base_image_path().exists():
-            raise ValueError("First-use options can only be changed before building the VM")
+        if self.system_disk.exists():
+            raise ValueError("First-use options can only be changed before starting the VM")
 
         raw = self.get_config_toml()
         parse_vm_config(raw)
@@ -1949,12 +1949,26 @@ class ManagedVM:
         self._worker = threading.Thread(target=_run, name=f"vm-build-{self.name}", daemon=True)
         self._worker.start()
 
-    def start(self, *, after_build: bool = False) -> None:
+    def start(
+        self,
+        *,
+        after_build: bool = False,
+        ram_gb: int | None = None,
+        install_agents: list[str] | None = None,
+    ) -> None:
+        if (ram_gb is None) != (install_agents is None):
+            raise ValueError("ram_gb and install_agents must be provided together")
         with self._lock:
             if self._state not in ("stopped", "error") and not (after_build and self._state == "building"):
                 raise ValueError(f"Cannot start VM while state is {self._state}")
             if not Path("/dev/kvm").exists():
                 raise ValueError("/dev/kvm is not available in this container")
+            if ram_gb is not None:
+                self._save_first_use_options(ram_gb, install_agents)
+                state_updates = {"onboarding_state": "active"}
+                if "autostart" not in self._read_state():
+                    state_updates["autostart"] = True
+                self._write_state(state_updates)
             config = parse_vm_config(self.get_config_toml())
             if not self.base_image_path().is_file():
                 raise ValueError("Base image does not exist yet; build the base image first.")

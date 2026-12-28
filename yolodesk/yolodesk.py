@@ -9559,7 +9559,7 @@ function maybeStartVmOnboarding() {
   if (persistedState) vmOnboardingState = persistedState;
   else if (vmOnboardingState === 'active') vmOnboardingState = 'active';
   else vmOnboardingState = '';
-  if (!vmOnboardingState && !vmStatus.base_exists) vmOnboardingState = 'active';
+  if (!vmOnboardingState && !vmStatus.system_disk_exists) vmOnboardingState = 'active';
   if (vmOnboardingState === 'active' && activeTab !== 'setup') {
     setTab('setup');
   }
@@ -9750,10 +9750,14 @@ function updateVmOnboarding() {
   }
 
   if (baseReady) {
+    const canChooseFirstUseOptions = vmOnboardingState === 'active' && !s.system_disk_exists;
     renderCard(`
       ${header}
       <h2>Start your VM</h2>
-      <p class="meta">The VM image is ready.${ghReady ? '' : ' You will connect GitHub once the VM is running.'}</p>
+      <p class="meta">${canChooseFirstUseOptions
+        ? 'The VM image is ready. Choose resources and coding tools before its first start.'
+        : `The VM image is ready.${ghReady ? '' : ' You will connect GitHub once the VM is running.'}`}</p>
+      ${canChooseFirstUseOptions ? setupOptions : ''}
       ${kvmError}
       ${error}
       <button type="button" class="approve" onclick="runVmAction('start')" ${s.kvm_available && !vmBusy ? '' : 'disabled'}>Start VM</button>
@@ -10329,10 +10333,11 @@ async function runVmAction(action) {
   updateActiveVmUi();
   try {
     const payload = { name: 'default' };
-    if (action === 'build' && activeTab === 'setup' && vmOnboardingState === 'active') {
+    if (activeTab === 'setup' && vmOnboardingState === 'active'
+        && (action === 'build' || (action === 'start' && !vmStatus?.system_disk_exists))) {
       payload.ram_gb = vmSetupRamGb;
       payload.install_agents = VM_SETUP_AGENTS.filter(vmSetupAgentChosen).map(agent => agent.id);
-      payload.start_after_build = true;
+      if (action === 'build') payload.start_after_build = true;
     }
     const res = await fetch('/api/ui/vm/' + action, {
       method: 'POST',
@@ -12094,7 +12099,13 @@ def make_handler(
                         else:
                             vm.build_base()
                     elif action == "start":
-                        vm.start()
+                        if "ram_gb" in payload or "install_agents" in payload:
+                            vm.start(
+                                ram_gb=payload.get("ram_gb"),
+                                install_agents=payload.get("install_agents"),
+                            )
+                        else:
+                            vm.start()
                     elif action == "stop":
                         threading.Thread(target=vm.stop, daemon=True).start()
                     elif action == "restart":

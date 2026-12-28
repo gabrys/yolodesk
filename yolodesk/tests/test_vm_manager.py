@@ -156,6 +156,49 @@ class FirstUseSetupTests(unittest.TestCase):
             ["copilot", "claude-code"],
         )
 
+    def test_first_use_options_can_be_changed_after_prefetch_before_first_start(self):
+        self.vm.images_dir.mkdir(parents=True, exist_ok=True)
+        self.vm.base_image_path().touch()
+
+        self.vm._save_first_use_options(12, ["codex", "maple"])
+
+        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
+        self.assertEqual(config["resources"]["ram_gb"], 12)
+        self.assertEqual(
+            [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
+            ["codex", "maple"],
+        )
+
+        self.vm.system_disk.touch()
+        with self.assertRaisesRegex(ValueError, "before starting the VM"):
+            self.vm._save_first_use_options(8, ["copilot"])
+
+    def test_first_use_start_saves_choices_for_prefetched_image(self):
+        class NoopThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                pass
+
+        self.vm.images_dir.mkdir(parents=True, exist_ok=True)
+        self.vm.base_image_path().touch()
+        original_exists = vm_manager.Path.exists
+
+        def exists(path):
+            return True if path == Path("/dev/kvm") else original_exists(path)
+
+        with (
+            patch.object(vm_manager.Path, "exists", exists),
+            patch.object(vm_manager.threading, "Thread", NoopThread),
+        ):
+            self.vm.start(ram_gb=12, install_agents=["codex", "maple"])
+
+        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
+        self.assertEqual(config["resources"]["ram_gb"], 12)
+        self.assertTrue(self.vm.get_autostart())
+        self.assertEqual(self.vm.status()["onboarding_state"], "active")
+
     def test_default_agent_steps_remain_when_no_first_use_options_exist(self):
         config = vm_manager.parse_vm_config(self.vm.get_config_toml())
         self.assertEqual(

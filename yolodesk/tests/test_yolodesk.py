@@ -952,8 +952,17 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
                 self.assertIn("vmStatus.onboarding_state", page_html)
+                self.assertIn("!vmStatus.system_disk_exists", page_html)
                 self.assertIn("vmOnboardingState === 'active'", page_html)
                 self.assertIn("vmSetupRenderSignature === content", page_html)
+                self.assertIn(
+                    "const canChooseFirstUseOptions = vmOnboardingState === 'active' && !s.system_disk_exists;",
+                    page_html,
+                )
+                self.assertIn(
+                    "(action === 'start' && !vmStatus?.system_disk_exists)",
+                    page_html,
+                )
                 self.assertIn("fetch('/api/ui/vm/onboarding'", page_html)
                 self.assertNotIn("yolodesk-first-use", page_html)
                 self.assertIn("Saved for VM", page_html)
@@ -1085,6 +1094,34 @@ class YolodeskTest(unittest.TestCase):
                 ram_gb=8,
                 install_agents=["copilot", "claude"],
                 start_after_build=True,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+    def test_vm_start_passes_first_use_options(self) -> None:
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.status.return_value = {"state": "booting"}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/start",
+                data=json.dumps({
+                    "ram_gb": 12,
+                    "install_agents": ["codex", "maple"],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                self.assertEqual(response.status, 202)
+            vm.start.assert_called_once_with(
+                ram_gb=12,
+                install_agents=["codex", "maple"],
             )
         finally:
             server.shutdown()
