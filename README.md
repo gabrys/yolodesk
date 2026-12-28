@@ -1,34 +1,92 @@
-# yolodesk
+# Yolodesk
 
-Yolodesk is a self-hosted approval gate for AI coding agents. This repository
-contains the AAP server and Web UI, the host-side agent, the Android app, and a
-portable Compose deployment.
+Yolodesk is a self-hosted workspace for AI coding agents. It runs them in an
+isolated VM, lets you start and steer their sessions from a browser or phone,
+and checks their tool calls against your rules, asking you when no rule
+matches.
 
-## Run with Docker Compose
+## What it does
 
-On a Linux host with Docker Compose and `/dev/kvm`, build the APK once and then
-start the stack. Compose builds the server image from the local source; no GHCR
-login is needed:
+- **Managed VM.** Yolodesk builds and runs a Debian 13 VM with QEMU/KVM, with
+  Docker, Node.js, uv, Chromium and the coding agents you choose. Guided setup
+  covers memory, agents, the GitHub login and your first project. Resetting the
+  system disk keeps the home directory, which is on a separate data disk.
+- **Projects.** A project groups working directories and GitHub repositories,
+  which Yolodesk clones into the VM.
+- **Sessions.** Start, watch, type into, close and reopen agent sessions. They
+  run in tmux, so they don't depend on an open browser tab.
+- **Approvals.** Agent hooks send tool calls to Yolodesk over AAP (Agent
+  Approval Protocol). Saved rules for commands, paths, domains and tools decide
+  the routine ones; the rest wait for you. Longer inline Python scripts also
+  get an advisory AI review.
+- **AI usage.** See how much of each provider's limits you have used, and how
+  fast.
+- **Android app.** The same UI, plus notifications for waiting approvals.
+
+New sessions offer these presets, depending on what is installed and signed in:
+
+| Preset | Runs |
+|---|---|
+| `claude-code` | Claude Code |
+| `codex` | Codex |
+| `copilot` | GitHub Copilot CLI |
+| `gemini`, `agy-claude` | Antigravity with a Gemini or Claude model |
+| `maple` | Pi with a [local model](yolodesk/docs/maple.md) on the VM's CPU (needs at least 8 GB of VM memory) |
+
+## Quick start
+
+You need an x86-64 Linux host with Docker Compose and `/dev/kvm`. From the
+repository root, build the Android app, which the server image includes, and
+start the stack:
 
 ```sh
-cd yolodesk-apk
-./build.sh
-cd ..
+(cd yolodesk-apk && ./build.sh)
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
-The stack stores state in the `yolodesk_data` volume and binds port 8787 to
-localhost only.
+Open <http://127.0.0.1:8787> and follow the setup. The default VM gets 4 CPUs,
+6 GB of RAM, and disks of up to 80 GB (system) and 120 GB (data). Change this in
+`config.toml` in the **VM** tab.
 
-Do not expose port 8787 directly to the internet. Yolodesk relies on a
-TLS-terminating reverse proxy for authentication: require Basic Auth for the
-Web UI and `/api/agent/*`, and validate the AAP Bearer token on `/api/aap/*`.
-The APK download at `/download/yolodesk.apk` and the agent use the same
-authenticated service.
+All state, including the VM disks and saved agent logins, is in the
+`yolodesk_data` Docker volume.
 
-Machine-specific production deployment settings, such as the host data path,
-domain, and reverse-proxy configuration, belong in the infrastructure
-repository that deploys Yolodesk.
+## Remote access
+
+**Do not expose port 8787 directly.** The Web UI has no login of its own, and
+anyone who can open it can approve commands and use the VM's terminal. Put it
+behind a reverse proxy that provides TLS and requires Basic Auth. The Android
+app uses the same address and credentials.
+
+The proxy must handle `/api/aap/*` separately: those requests carry a Bearer
+token instead of Basic Auth. See the
+[Caddy example](yolodesk/README.md#connecting-agents-aap).
+
+## Agents outside the VM
+
+The managed VM connects to Yolodesk by itself. To use agents on another machine:
+
+1. Set `YOLODESK_AAP_BEARER_TOKEN` for the server and
+   [install the approval hooks](yolodesk/README.md#connecting-agents-aap) with
+   the same token.
+2. Install [Yolodesk Agent](yolodesk-agent/README.md) there for sessions, AI
+   usage and script reviews.
+
+## How it fits together
+
+```text
+Browser / Android app ──▶ Yolodesk server ──▶ managed VM (QEMU/KVM)
+                             ▲                 ├─ coding agents in tmux
+                             │                 ├─ approval hooks
+                             └─────────────────┴─ Yolodesk Agent
+```
+
+| Directory | Contents |
+|---|---|
+| [`yolodesk/`](yolodesk/README.md) | Server, Web UI and VM management |
+| [`yolodesk-agent/`](yolodesk-agent/README.md) | Service that runs next to the coding agents |
+| [`yolodesk-apk/`](yolodesk-apk/README.md) | Android app |
+| [`deploy/`](deploy/compose.yaml) | Docker Compose example |
 
 ## Development
 
@@ -39,29 +97,10 @@ cd yolodesk
 python3 -m unittest discover -s tests -v
 ```
 
-Build the Android app with Docker:
+The end-to-end setup test, which boots a real VM, is
+[run separately](yolodesk/README.md#tests).
 
-```sh
-cd yolodesk-apk
-./build.sh
-```
-
-Build the server image locally after building the APK:
-
-```sh
-docker build -t yolodesk:local -f yolodesk/Dockerfile .
-```
-
-Pushes to `main` publish the `main`, `latest`, and commit-SHA image tags to
-GHCR. Pushing a `vX.Y.Z` tag additionally publishes the versioned image tag.
-These images are for deployments that prefer pulling from GHCR; the sample
-Compose above builds locally from source. Publishing the image does not require
-making its GHCR package public. GitHub Actions publishes the debug APK in the
-image without requiring signing secrets. Since GitHub-hosted runners may use
-different debug signing keys across builds, installing a newer APK over an
-existing one may fail; uninstall the previous app first if that happens.
-
-The default VM base image is published as a GitHub Release asset. First setup
-downloads it when the configuration matches; custom configurations or a
-missing release asset fall back to a local build. The VM page's **Rebuild base**
-action remains available for explicitly rebuilding the image.
+CI builds the server image with a debug APK. Pushes to `main` publish it to
+GHCR as `main`, `latest` and `sha-<commit>`; `vX.Y.Z` tags publish a versioned
+image. APKs from different CI builds may have different signing keys, so you
+may have to uninstall the old app before installing a new one.

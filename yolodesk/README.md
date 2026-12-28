@@ -1,10 +1,13 @@
-# Yolodesk
+# Yolodesk server
 
-An **approval gate for AI coding agents**, speaking AAP (Agent Approval
-Protocol). Claude Code, Codex and Antigravity call a PreToolUse hook from an
-AAP adapter (e.g. `aap hook claude-code`) before every tool call. The adapter
-asks the Yolodesk server, which allows or denies the call, or holds it until
-you click Approve/Deny in the Web UI (or on your phone).
+The Yolodesk server provides the Web UI, runs the managed VM, and decides on
+agents' tool calls. For an overview and the Docker Compose setup, see the
+[main README](../README.md).
+
+Approvals use AAP (Agent Approval Protocol). Claude Code, Codex and Antigravity
+call a PreToolUse hook from an AAP adapter (e.g. `aap hook claude-code`) before
+a tool call. The adapter asks the server, which allows or denies the call, or
+holds it until you click Approve/Deny in the Web UI (or on your phone).
 
 ```
  agent ──PreToolUse──▶ aap adapter ──HTTP(S) /api/aap/v1──▶ yolodesk.py serve ──▶ Web UI / phone
@@ -37,7 +40,7 @@ you click Approve/Deny in the Web UI (or on your phone).
 | `yolodesk.py` | AAP server and Web UI |
 | `systemd/yolodesk.service` | systemd user unit for the server |
 | `Dockerfile` | Container image build (build from the repository root) |
-| `../deploy/compose.yaml` | Published-image deployment example |
+| `../deploy/compose.yaml` | Compose example that builds the image locally |
 | `docs/yolodesk-shell.md` | Which shell syntax is accepted, and why |
 | `tests/` | unittest suite |
 
@@ -90,8 +93,12 @@ model server runs on the agent's host. A managed VM installs it when
 Maple is checked in the first-use setup; see [docs/maple.md](docs/maple.md).
 Update the server before the agent.
 
-Yolodesk itself does no authentication: keep it on a loopback address and let
-the reverse proxy guard every path. The adapter sends its token as
+Set `YOLODESK_AAP_BEARER_TOKEN` in the server's environment to the same token.
+The server checks it on `/api/aap/*` and answers 503 there when it is not set.
+Managed VMs use their own internal token.
+
+The server does not authenticate anything else: keep it on a loopback address
+and let the reverse proxy guard every path. The adapter sends its token as
 `Authorization: Bearer <token>`, so accept that bearer token on `/api/aap/*`
 and require Basic Auth for everything else (Web UI, Android app, Yolodesk
 Agent on `/api/agent/v1/…`). With Caddy:
@@ -101,7 +108,7 @@ yolodesk.example.com {
     handle /api/aap/* {
         @authorized header Authorization "Bearer {env.YOLODESK_AAP_TOKEN}"
         handle @authorized {
-            reverse_proxy http://127.0.0.10:8787
+            reverse_proxy http://127.0.0.1:8787
         }
         respond 401
     }
@@ -109,7 +116,7 @@ yolodesk.example.com {
         basic_auth {
             <user> <bcrypt-hash>
         }
-        reverse_proxy http://127.0.0.10:8787
+        reverse_proxy http://127.0.0.1:8787
     }
 }
 ```
@@ -141,12 +148,6 @@ README.
 
 ## Running as a service
 
-When upgrading an existing aap-ui installation, stop and disable any
-previously installed server and tunnel units before enabling
-`yolodesk.service`, and recreate local overrides under the new unit name.
-Hooks that call `aap_ui.py hook` no longer work; replace them with the AAP adapter's hooks. Move `~/.config/aap-ui/rules.json` to
-`~/.config/yolodesk/rules.json` to keep your rules.
-
 The unit runs `/usr/local/bin/yolodesk`. Create the symlink from `yolodesk/`:
 
 ```sh
@@ -166,14 +167,12 @@ Without `loginctl enable-linger $USER`, the service starts at login rather than 
 
 ## Running in Docker
 
-```sh
-docker volume create yolodesk_data
-docker compose up -d --build
-```
+Follow the [quick start](../README.md#quick-start) in the main README.
 
-The container listens on `127.0.0.10:8787` and stores `rules.json`, `queue.json`,
-`history.jsonl`, `agent-usage.json` and `usage-history.sqlite3` (the AI usage
-charts) in the external `yolodesk_data` volume (`/data`). Put it
+The sample Compose file publishes the server on `127.0.0.1:8787` and stores
+`rules.json`, `queue.json`, `history.jsonl`, `agent-usage.json`,
+`usage-history.sqlite3` (the AI usage charts) and the VM's files in the
+`yolodesk_data` volume (`/data`). Put it
 behind a reverse proxy as described in [Connecting agents](#connecting-agents-aap).
 When built from a release image, the APK is available at
 `/download/yolodesk.apk` and is subject to the same reverse-proxy authentication
