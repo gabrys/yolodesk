@@ -12,7 +12,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY yolodesk/yolodesk.py yolodesk/vm_builder.py yolodesk/vm_manager.py /app/
+COPY yolodesk/yolodesk.py yolodesk/vm_builder.py yolodesk/vm_manager.py yolodesk/bundled_rules.json /app/
 COPY yolodesk/vendor /app/vendor/
 # Every module of the agent goes to managed VMs (vm_manager uploads guest/*.py).
 COPY yolodesk-agent/*.py yolodesk-agent/*.js /app/guest/

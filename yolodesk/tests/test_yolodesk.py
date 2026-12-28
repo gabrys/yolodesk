@@ -2551,6 +2551,49 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(self._monitor("ask4", {"command": "qfind . -delete"})["status"], "approved")
         self.assertEqual(self._monitor("ask5", {"command": "qfind /etc -delete"})["status"], "pending")
 
+    def test_bundled_rules(self) -> None:
+        path = Path(self.tmp.name) / "with-bundled.json"
+        before = yolodesk.BUNDLED_RULES_PATH.read_bytes()
+        store = yolodesk.RuleStore(path, yolodesk.BUNDLED_RULES_PATH)
+
+        def action(command: str) -> str | None:
+            rule = store.match("Bash", {"command": command})
+            return rule and rule.action
+
+        for command, expected in (
+            ("ls", "allow"), ("pwd", "allow"), ("CI=1", "allow"), ("grep -rn x /tmp", "allow"),
+            ("find . -name x", "allow"), ("find . -delete", "ask"), ("find . -name x -execdir rm x", "ask"),
+            ("find . -okdir rm x", "ask"), ("find . -fprintf out x", "ask"), ("find . -fls out", "ask"),
+            ("rg x", "allow"), ("rg --pre=./x y", "ask"), ("rg --pre ./x y", "ask"), ("rg --hostname-bin ./x y", "ask"),
+            ("git diff HEAD", "allow"), ("git diff --output=x", "ask"), ("git log -p --output x", "ask"),
+            ("git show --output=x HEAD", "ask"), ("git push", None), ("python3 x.py", None),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(action(command), expected)
+
+        rules = store.list_rules()
+        self.assertTrue(rules and all(r["bundled"] and r["tool"] == "run" for r in rules))
+        self.assertEqual(len({r["id"] for r in rules}), len(rules))
+        # Hits are kept in rule-hits.json and survive a restart.
+        self.assertFalse(path.exists())
+        store.match("Bash", {"command": "ls"}, record_hit=False)
+        reloaded = yolodesk.RuleStore(path, yolodesk.BUNDLED_RULES_PATH)
+        hits = {r["id"]: (r["hits"], r["hits_3d"]) for r in reloaded.list_rules()}
+        self.assertEqual((hits["bundled-ls"], hits["bundled-rg-pre"], hits["bundled-df"]), ((1, 1), (2, 2), (0, 0)))
+
+        # They cannot be changed or deleted, but an allow or deny copy beats an ask.
+        self.assertFalse(store.delete_rule("bundled-find-delete"))
+        self.assertIsNone(store.update_rule("bundled-find-delete", action="allow"))
+        copy = store.add_rule(yolodesk.Rule(id="copy", kind="command_prefix", tool="Bash",
+                                            action="allow", prefix="find * -delete *"))
+        self.assertEqual(action("find . -delete"), "allow")
+        store.update_rule(copy.id, action="deny")
+        self.assertEqual(action("find . -delete"), "deny")
+        self.assertEqual([r["id"] for r in json.loads(path.read_text())], ["copy"])
+        store.delete_rule(copy.id)
+        self.assertEqual(action("find . -delete"), "ask")
+        self.assertEqual(yolodesk.BUNDLED_RULES_PATH.read_bytes(), before)
+
     def test_action_priority_on_equal_specificity(self) -> None:
         store = yolodesk.RuleStore(Path(self.tmp.name) / "priority.json")
         store.add_rule(yolodesk.Rule(id="dom-allow", kind="domain", tool="*", action="allow", prefix="a.example"))
@@ -2563,7 +2606,7 @@ class YolodeskTest(unittest.TestCase):
                                          prefix={"deny": "/t/a*", "ask": "/t/*a", "allow": "/t*/a"}[action], mode="rw"))
         self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-deny")
         store.delete_rule("path-deny")
-        self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-ask")
+        self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-allow")
 
     def test_monitor_websocket_is_not_run(self) -> None:
         self._allow_bash("all", "echo any", allow_always="tool")
@@ -2595,6 +2638,16 @@ class YolodeskTest(unittest.TestCase):
         listed_after = store.list_rules()
         self.assertEqual(listed_after[0]["hits"], 11)
         self.assertEqual(listed_after[0]["hits_3d"], 2)
+        # Counters live in their own file; matching does not touch rules.json.
+        saved = json.loads(store.path.read_text())
+        self.assertFalse({"hits", "hits_3d", "recent_hits"} & set(saved[0]))
+        before = store.path.stat().st_mtime_ns
+        store.match("ask_question", {})
+        store.record_hit("r1")
+        self.assertEqual(store.path.stat().st_mtime_ns, before)
+        self.assertEqual(yolodesk.RuleStore(store.path).list_rules()[0]["hits"], 13)
+        store.delete_rule("r1")
+        self.assertEqual(json.loads(store.path.with_name("rule-hits.json").read_text()), {})
 
     def test_session_report_accepts_waiting_for_approval_activity(self) -> None:
         usage = yolodesk.UsageCache(None)

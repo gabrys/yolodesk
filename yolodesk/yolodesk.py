@@ -40,6 +40,8 @@ import uuid
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 DEFAULT_RULES_PATH = Path.home() / ".config" / "yolodesk" / "rules.json"
+# Default rules shipped with Yolodesk; only an update changes this file.
+BUNDLED_RULES_PATH = Path(__file__).resolve().parent / "bundled_rules.json"
 APK_PATH = Path(__file__).resolve().parent / "downloads" / "yolodesk.apk"
 DEFAULT_AGENT_HOSTNAME = "default"
 HOSTNAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,119}"
@@ -1317,7 +1319,7 @@ class Rule:
 
 
 # Which action wins between equally specific rules (highest first).
-_ACTION_PRIORITY = {"deny": 2, "ask": 1, "allow": 0}
+_ACTION_PRIORITY = {"deny": 2, "allow": 1, "ask": 0}
 
 BUILTIN_COMMAND_RULES = (
     Rule(
@@ -1365,13 +1367,21 @@ def _match_builtin_command_rule(tool: str, arguments: dict[str, Any]) -> Rule | 
 
 
 class RuleStore:
-    """Thread-safe JSON-backed rule store."""
+    """Thread-safe JSON-backed rule store, plus read-only bundled rules."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, bundled_path: Path | None = None) -> None:
         self.path = path
         self._lock = threading.Lock()
         self._rules: list[Rule] = []
+        self._bundled: list[Rule] = []
+        # Hit counters by rule id, kept apart so that matching never rewrites the rules.
+        self._hits_path = path.with_name("rule-hits.json")
+        if bundled_path is not None:
+            self._bundled = [Rule.from_dict(item) for item in json.loads(bundled_path.read_text(encoding="utf-8"))]
+            for rule in self._bundled:
+                rule.created_at = ""
         self._load()
+        self._load_hits()
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -1387,8 +1397,31 @@ class RuleStore:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps([r.to_dict() for r in self._rules], indent=2), encoding="utf-8")
+        counters = {"hits", "hits_3d", "recent_hits"}
+        rules = [{k: v for k, v in r.to_dict().items() if k not in counters} for r in self._rules]
+        tmp.write_text(json.dumps(rules, indent=2), encoding="utf-8")
         tmp.replace(self.path)
+        self._save_hits()
+
+    def _load_hits(self) -> None:
+        try:
+            data = json.loads(self._hits_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        for rule in (*self._rules, *self._bundled):
+            saved = data.get(rule.id) if isinstance(data, dict) else None
+            if isinstance(saved, dict):
+                rule.hits = int(saved.get("hits") or 0)
+                rule.recent_hits = _prune_recent_hits(saved.get("recent_hits"))
+
+    def _save_hits(self) -> None:
+        self._hits_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._hits_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({
+            r.id: {"hits": r.hits, "recent_hits": r.recent_hits}
+            for r in (*self._rules, *self._bundled) if r.hits
+        }), encoding="utf-8")
+        tmp.replace(self._hits_path)
 
     def _prune_expired_locked(self) -> None:
         now = datetime.now(timezone.utc)
@@ -1400,11 +1433,14 @@ class RuleStore:
     def list_rules(self) -> list[dict[str, Any]]:
         with self._lock:
             self._prune_expired_locked()
-            return [r.to_dict() for r in self._rules]
+            return [
+                *(r.to_dict() for r in self._rules),
+                *({**r.to_dict(), "bundled": True} for r in self._bundled),
+            ]
 
     def match(self, tool: str, arguments: dict[str, Any], record_hit: bool = True) -> Rule | None:
         """The most specific matching rule wins; on equal specificity deny
-        beats ask, ask beats allow, then the newest rule wins. So [deny `git *`]
+        beats allow, allow beats ask, then the newest rule wins. So [deny `git *`]
         + [allow `git status *`] allows `git status` but no other git command,
         and [allow `find *`] + [ask `find * -delete *`] queues only deletions."""
         builtin = _match_builtin_command_rule(tool, arguments)
@@ -1414,16 +1450,16 @@ class RuleStore:
             self._prune_expired_locked()
             best: Rule | None = None
             best_key: tuple[tuple[int, int], int] | None = None
-            for rule in self._rules:
+            for rule in (*self._rules, *self._bundled):
                 if rule.matches(tool, arguments):
-                    key = (rule_specificity(rule), _ACTION_PRIORITY.get(rule.action, 1))
+                    key = (rule_specificity(rule), _ACTION_PRIORITY.get(rule.action, 0))
                     if best_key is None or key > best_key:
                         best, best_key = rule, key
             if best is not None and record_hit:
                 now_ts = int(time.time())
                 best.hits += 1
                 best.recent_hits = _prune_recent_hits([*best.recent_hits, now_ts], now=now_ts)
-                self._save()
+                self._save_hits()
             return best
 
     @staticmethod
@@ -1492,7 +1528,7 @@ class RuleStore:
                     now_ts = int(time.time())
                     rule.hits += 1
                     rule.recent_hits = _prune_recent_hits([*rule.recent_hits, now_ts], now=now_ts)
-                    self._save()
+                    self._save_hits()
                     return
 
     def delete_rule(self, rule_id: str) -> bool:
@@ -3810,6 +3846,7 @@ UI_HTML = """<!doctype html>
   .rule-card .btn-group { float: right; margin: 0 0 -3px 12px; }
   .rule-added { font-size: 11.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; margin-right: 2px; }
   @media (max-width: 666px) { .rule-added { display: none; } }
+  .rule-bundled { font-size: 11.5px; color: var(--muted); white-space: nowrap; margin-right: 2px; cursor: help; }
   .ask-rule { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
   .ask-rule .action-icon { vertical-align: middle; }
   .rule-card .action-icon { margin-right: 6px; position: relative; top: 2px; }
@@ -5461,8 +5498,12 @@ async function saveEditRule(id, kind) {
     const key = (rule && rule.arguments && 'CommandLine' in rule.arguments) ? 'CommandLine' : 'command';
     body.arguments = { [key]: val };
   }
-  await fetch('/api/ui/rules/' + encodeURIComponent(id), {
-    method: 'PUT',
+  // Bundled rules are read-only: editing one saves a copy as a user rule.
+  const source = state.rules.find(r => r.id === id);
+  const copy = Boolean(source && source.bundled);
+  if (copy) Object.assign(body, { kind, tool: source.tool });
+  await fetch('/api/ui/rules' + (copy ? '' : '/' + encodeURIComponent(id)), {
+    method: copy ? 'POST' : 'PUT',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body)
   });
@@ -6065,6 +6106,7 @@ function ruleDisplayLabel(r) {
 }
 
 const ICON_PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>';
+const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V4h11v1"/></svg>';
 const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg>';
 const ICON_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 const ICON_GRID = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
@@ -6078,6 +6120,10 @@ function actionBadge(action) {
     return `<span class="action-icon" title="ask" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#d29922" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6a3 3 0 1 1 4.2 2.7C8.3 9.1 8 9.6 8 10.5M8 13.5v.01"/></svg></span>`;
   }
   return `<span class="action-icon" title="allow" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#3fb950" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg></span>`;
+}
+
+function bundledBadge() {
+  return '<span class="rule-bundled" title="Shipped with Yolodesk and changed only by updates. Copy and edit it to add your own rule.">bundled</span>';
 }
 
 function hitsLink(r) {
@@ -6115,7 +6161,7 @@ function renderRuleCard(r, editable = false) {
           </select>
           ${modeSel}
           <input class="reason" id="edit-val-${esc(r.id)}" value="${esc(curVal)}" ${disabled} onkeydown="if(event.key==='Enter')saveEditRule('${esc(r.id)}','${esc(r.kind)}')" />
-          <button class="approve" onclick="saveEditRule('${esc(r.id)}','${esc(r.kind)}')">Save</button>
+          <button class="approve" onclick="saveEditRule('${esc(r.id)}','${esc(r.kind)}')">${r.bundled ? 'Save copy' : 'Save'}</button>
           <button class="ghost" onclick="cancelEditRule()">Cancel</button>
         </div>
         <div class="rule-reason-row">
@@ -6127,7 +6173,8 @@ function renderRuleCard(r, editable = false) {
     ? formatCommandRule(r)
     : (r.kind === 'tool' ? r.tool : `${r.tool} ${JSON.stringify(r.arguments || {})}`);
   const editBtn = editable
-    ? `<button class="ghost icon-btn" onclick="startEditRule('${esc(r.id)}')" title="Edit" aria-label="Edit">${ICON_PENCIL}</button>`
+    ? `<button class="ghost icon-btn" onclick="startEditRule('${esc(r.id)}')" ${r.bundled
+      ? `title="Copy and edit" aria-label="Copy and edit">${ICON_COPY}` : `title="Edit" aria-label="Edit">${ICON_PENCIL}`}</button>`
     : '';
   const modeBadge = r.kind === 'path_prefix'
     ? `<span class="pill mode-${esc(pathModeOf(r))}">${esc(pathModeOf(r))}</span> `
@@ -6139,7 +6186,7 @@ function renderRuleCard(r, editable = false) {
   return `
     <div class="card rule-card rule-row${hl}" id="rule-${esc(r.id)}"${titleAttr}>
       <div class="card-head">
-        <div class="btn-group">${ruleAddedBadge(r)}${hitsBadge}${editBtn}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button></div>
+        <div class="btn-group">${r.bundled ? bundledBadge() + hitsBadge + editBtn : `${ruleAddedBadge(r)}${hitsBadge}${editBtn}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>`}</div>
         <div>${actionBadge(r.action)} ${modeBadge}<code class="rule-code">${esc(desc)}</code></div>
       </div>
       ${r.action === 'deny' && r.reason ? `<div class="rule-reason-text">${esc(r.reason)}</div>` : ''}
@@ -6299,8 +6346,8 @@ function renderRules() {
       <span class="rule-chip${highlightedRuleId === r.id ? ' rule-highlight' : ''}" id="rule-${esc(r.id)}" style="flex-grow:${(r.tool || '').length + 18}"${titleAttr}>
         ${actionBadge(r.action)}
         <code class="rule-code">${esc(r.tool)}</code>
-        ${hitsLink(r)}
-        <button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>
+        ${r.bundled ? bundledBadge() + hitsLink(r) : `${hitsLink(r)}
+        <button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>`}
       </span>`;
     }).join('') + `</div></section>`;
   }
@@ -13075,7 +13122,7 @@ def make_handler(
 
 
 def serve(host: str, port: int, rules_path: Path, *, internal_port: int = 0) -> None:
-    hub = ApprovalHub(RuleStore(rules_path), remote_review=True)
+    hub = ApprovalHub(RuleStore(rules_path, BUNDLED_RULES_PATH), remote_review=True)
     usage = UsageCache(
         rules_path.with_name("agent-usage.json"),
         history=UsageHistory(rules_path.with_name("usage-history.sqlite3")),

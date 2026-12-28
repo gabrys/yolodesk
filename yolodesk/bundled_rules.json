@@ -1,0 +1,39 @@
+[
+  {"id": "bundled-pwd", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "pwd *"},
+  {"id": "bundled-ls", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ls *"},
+  {"id": "bundled-wc", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "wc *"},
+  {"id": "bundled-stat", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "stat *"},
+  {"id": "bundled-du", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "du *"},
+  {"id": "bundled-df", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "df *"},
+  {"id": "bundled-which", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "which *"},
+  {"id": "bundled-uname", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "uname *"},
+  {"id": "bundled-echo", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "echo *"},
+  {"id": "bundled-grep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "grep *"},
+
+  {"id": "bundled-rg", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rg *"},
+  {"id": "bundled-rg-pre", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "rg * --pre* *"},
+  {"id": "bundled-rg-hostname-bin", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "rg * --hostname-bin* *"},
+
+  {"id": "bundled-find", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "find *"},
+  {"id": "bundled-find-delete", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "find * -delete *"},
+  {"id": "bundled-find-exec", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "find * -exec* *"},
+  {"id": "bundled-find-ok", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "find * -ok* *"},
+  {"id": "bundled-find-fprint", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "find * -fprint* *"},
+  {"id": "bundled-find-fls", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "find * -fls *"},
+
+  {"id": "bundled-git-status", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git status *"},
+  {"id": "bundled-git-rev-parse", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git rev-parse *"},
+  {"id": "bundled-git-ls-files", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git ls-files *"},
+  {"id": "bundled-git-blame", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git blame *"},
+  {"id": "bundled-git-log", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git log *"},
+  {"id": "bundled-git-log-output", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git log * --output* *"},
+  {"id": "bundled-git-diff", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git diff *"},
+  {"id": "bundled-git-diff-output", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git diff * --output* *"},
+  {"id": "bundled-git-show", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git show *"},
+  {"id": "bundled-git-show-output", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git show * --output* *"},
+
+  {"id": "bundled-env-ci", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "CI=*"},
+  {"id": "bundled-env-no-color", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "NO_COLOR=*"},
+  {"id": "bundled-env-tz", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "TZ=*"},
+  {"id": "bundled-env-pythonunbuffered", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "PYTHONUNBUFFERED=*"}
+]

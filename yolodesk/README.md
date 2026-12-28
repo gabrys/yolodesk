@@ -21,9 +21,13 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   calls go through automatically. Rules are stored in `~/.config/yolodesk/rules.json`
   (`/data/rules.json` in Docker).
 - **Allow, deny and ask.** The most specific matching rule wins; between equally
-  specific rules, deny beats ask and ask beats allow. An `ask` rule queues the
+  specific rules, deny beats allow and allow beats ask. An `ask` rule queues the
   call as if no rule matched, so it can carve exceptions out of a broad allow:
   allow `find *` plus ask `find * -delete *`. Set the action when editing a rule.
+- **Bundled rules.** Default rules for common read-only commands ship in
+  `bundled_rules.json`. Yolodesk never writes to that file; only updates change it.
+  The Rules tab marks them as "bundled". Copy and edit one to add your own rule;
+  the usual precedence applies.
 - **A safe shell subset.** Commands are parsed but never evaluated. Chains,
   pipelines and `2>&1` are supported. Loops, substitutions, heredocs, file
   redirections and the like are rejected with a hint. Details are in
@@ -42,6 +46,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 | Path | What it is |
 |---|---|
 | `yolodesk.py` | AAP server and Web UI |
+| `bundled_rules.json` | Default rules, read-only at run time |
 | `systemd/yolodesk.service` | systemd user unit for the server |
 | `Dockerfile` | Container image build (build from the repository root) |
 | `../deploy/compose.yaml` | Compose example that builds the image locally |
@@ -178,7 +183,7 @@ Without `loginctl enable-linger $USER`, the service starts at login rather than 
 Follow the [quick start](../README.md#quick-start) in the main README.
 
 The sample Compose file publishes the server on `127.0.0.1:8787` and stores
-`rules.json`, `queue.json`, `history.jsonl`, `agent-usage.json`,
+`rules.json`, `rule-hits.json`, `queue.json`, `history.jsonl`, `agent-usage.json`,
 `usage-history.sqlite3` (the AI usage charts) and the VM's files in the
 `yolodesk_data` volume (`/data`). Put it
 behind a reverse proxy as described in [Connecting agents](#connecting-agents-aap).
