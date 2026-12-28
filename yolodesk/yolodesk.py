@@ -9506,6 +9506,7 @@ const VM_SETUP_AGENTS = [
 let vmSetupRamGb = 6;
 let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
 let vmOnboardingState = '';
+let vmSetupRenderSignature = '';
 
 function setVmSetupRam(value) {
   vmSetupRamGb = Number(value);
@@ -9552,9 +9553,12 @@ function setVmSetupAgent(agent, enabled) {
 
 function maybeStartVmOnboarding() {
   if (!vmStatus?.state) return;
-  vmOnboardingState = ['active', 'dismissed', 'complete'].includes(vmStatus.onboarding_state)
+  const persistedState = ['active', 'dismissed', 'complete'].includes(vmStatus.onboarding_state)
     ? vmStatus.onboarding_state
     : '';
+  if (persistedState) vmOnboardingState = persistedState;
+  else if (vmOnboardingState === 'active') vmOnboardingState = 'active';
+  else vmOnboardingState = '';
   if (!vmOnboardingState && !vmStatus.base_exists) vmOnboardingState = 'active';
   if (vmOnboardingState === 'active' && activeTab !== 'setup') {
     setTab('setup');
@@ -9631,6 +9635,8 @@ function updateVmOnboarding() {
   updateSetupProjectCard(vmOnboardingState === 'active' && vmStatus?.state === 'ready'
     && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated));
   const renderCard = content => {
+    if (vmSetupRenderSignature === content) return;
+    vmSetupRenderSignature = content;
     card.innerHTML = content;
     const logOutput = card.querySelector('.setup-logs');
     if (logOutput) logOutput.scrollTop = logOutput.scrollHeight;
@@ -10545,6 +10551,7 @@ function updateVmView() {
 function renderSetupView(app) {
   let root = document.getElementById('setup-page');
   if (!root || root.parentElement !== app) {
+    vmSetupRenderSignature = '';
     app.innerHTML = `
       <section id="setup-page" class="setup-page">
         <div class="setup-intro">

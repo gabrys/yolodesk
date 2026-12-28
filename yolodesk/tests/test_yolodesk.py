@@ -952,6 +952,8 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("function renderSetupView(app)", page_html)
                 self.assertIn("function maybeStartVmOnboarding()", page_html)
                 self.assertIn("vmStatus.onboarding_state", page_html)
+                self.assertIn("vmOnboardingState === 'active'", page_html)
+                self.assertIn("vmSetupRenderSignature === content", page_html)
                 self.assertIn("fetch('/api/ui/vm/onboarding'", page_html)
                 self.assertNotIn("yolodesk-first-use", page_html)
                 self.assertIn("Saved for VM", page_html)
