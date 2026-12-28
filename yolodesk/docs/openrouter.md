@@ -4,7 +4,7 @@ Presety `or-...` uruchamiają [Pi](https://github.com/earendil-works/pi) (runtim
 
 ## Konfiguracja
 
-Wszystko jest w zakładce VM: Accounts > OpenRouter.
+Wszystko jest w zakładce VM: Accounts > OpenRouter. Klucz można też podać przy pierwszej konfiguracji: po zaznaczeniu OpenRouter kreator pyta o niego, gdy VM już działa, a GitHub jest połączony. Ten krok można pominąć.
 
 - **Klucz API.** VM najpierw sprawdza go w OpenRouterze, a potem zapisuje w `~/.pi/agent/auth.json`. Klucz idzie do VM przez stdin, więc nie ma go w logach ani na liście procesów. Trafia też do kopii poświadczeń Yolodesk, z której wraca po resecie systemu. Agenci w VM mogą go odczytać, dlatego warto ustawić mu limit wydatków w OpenRouterze.
 - **Budżet tygodniowy** w USD, domyślnie 10. AI usage pokazuje wydatki klucza w bieżącym tygodniu (od poniedziałku 00:00 UTC) jako procent budżetu. Po jego wyczerpaniu New session blokuje presety `or-...`, o ile jest inny wolny agent. Trwających sesji budżet nie zatrzymuje.

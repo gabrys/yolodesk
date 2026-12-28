@@ -43,6 +43,9 @@ FIRST_USE_AGENT_STEPS = {
     "claude": "claude-code",
     "maple": "maple",
 }
+# Choices of the first-use setup. OpenRouter runs in Pi, which every VM gets, so it has
+# no step of its own; the setup only asks for its API key.
+FIRST_USE_CHOICES = {*FIRST_USE_AGENT_STEPS, "openrouter"}
 # Too big to install unless it was chosen.
 OPTIONAL_BOOT_STEPS = {"maple"}
 MAPLE_MIN_RAM_GB = 8
@@ -974,7 +977,7 @@ class ManagedVM:
         if type(ram_gb) is not int or not (1 <= ram_gb <= 32):
             raise ValueError("ram_gb must be an integer between 1 and 32")
         if not isinstance(install_agents, list) or any(
-            not isinstance(agent, str) or agent not in FIRST_USE_AGENT_STEPS
+            not isinstance(agent, str) or agent not in FIRST_USE_CHOICES
             for agent in install_agents
         ):
             raise ValueError("install_agents must contain only supported agent names")
@@ -1012,17 +1015,23 @@ class ManagedVM:
         options = json.loads(self.setup_options_path.read_text(encoding="utf-8"))
         agents = options.get("install_agents") if isinstance(options, dict) else None
         if not isinstance(agents, list) or any(
-            not isinstance(agent, str) or agent not in FIRST_USE_AGENT_STEPS
+            not isinstance(agent, str) or agent not in FIRST_USE_CHOICES
             for agent in agents
         ):
             raise ValueError("Invalid first-use options")
         selected = set(agents)
-        selected_steps = {FIRST_USE_AGENT_STEPS[agent] for agent in selected}
+        selected_steps = {step for agent, step in FIRST_USE_AGENT_STEPS.items() if agent in selected}
         return [
             step for step in steps
             if step.get("name") not in FIRST_USE_AGENT_STEPS.values()
             or step.get("name") in selected_steps
         ]
+
+    def _setup_wants_openrouter(self) -> bool:
+        try:
+            return "openrouter" in json.loads(self.setup_options_path.read_text(encoding="utf-8"))["install_agents"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
 
     def _read_state(self) -> dict[str, Any]:
         if not self.state_path.exists():
@@ -1124,6 +1133,7 @@ class ManagedVM:
                 "error": self._error,
                 "autostart": bool(state.get("autostart", False)),
                 "onboarding_state": onboarding_state,
+                "setup_openrouter": self._setup_wants_openrouter(),
                 "kvm_available": Path("/dev/kvm").exists(),
                 "base_exists": base.is_file(),
                 "github_auth_saved": self.has_saved_github_auth(),

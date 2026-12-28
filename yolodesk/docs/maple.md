@@ -8,7 +8,7 @@ Agent zgłasza `local_models: ["maple"]`, gdy na hoście jest `pi`, plik `pi_yol
 
 ## Instalacja na VM
 
-Instaluje go krok `maple` w `[[boot.steps]]`, tylko gdy przy pierwszej konfiguracji zaznaczono Maple. Opcja jest wyszarzona, gdy VM ma dostać mniej niż 8 GB RAM; zalecane jest 12 GB.
+Instaluje go krok `maple` w `[[boot.steps]]`, tylko gdy przy pierwszej konfiguracji zaznaczono Maple. Opcja jest wyszarzona, gdy VM ma dostać mniej niż 8 GB RAM.
 
 Krok instaluje llama.cpp w przypiętej wersji, a Pi osobny krok `pi`. Model (5,5 GB, przypięta rewizja) pobiera sam `llama-server` przy pierwszym uruchomieniu, w tle, więc start VM na niego nie czeka. Preset pojawia się, gdy model jest gotowy. Przerwane pobieranie jest wznawiane. Postęp widać w VM po rozmiarze plików w `/persist/yolodesk/maple`. To dysk danych, więc reset systemu nie usuwa modelu.
 

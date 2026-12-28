@@ -9906,9 +9906,14 @@ const VM_SETUP_AGENTS = [
   { id: 'codex', label: 'Codex' },
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'claude', label: 'Claude' },
-  { id: 'maple', label: 'Maple (local model, 5.5 GB download, needs 8 GB RAM, better 12)', optional: true, minRamGb: 8 },
+  { id: 'maple', label: 'Maple (local model)', lowRamLabel: 'Maple (needs 8 GB RAM)', optional: true, minRamGb: 8 },
+  // Installs nothing: the setup asks for the API key once the VM runs.
+  { id: 'openrouter', label: 'OpenRouter', optional: true },
 ];
-let vmSetupRamGb = 6;
+const VM_SETUP_DEFAULT_RAM_GB = 8;
+let vmSetupRamGb = VM_SETUP_DEFAULT_RAM_GB;
+let vmSetupRamChosen = false;
+let vmSetupOpenrouterDone = false;  // key saved or skipped
 let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
 let vmOnboardingState = '';
 // The running VM's agent has sent its first full report: its host, and the agents installed and
@@ -9918,6 +9923,7 @@ let vmSetupRenderSignature = '';
 
 function setVmSetupRam(value) {
   vmSetupRamGb = Number(value);
+  vmSetupRamChosen = true;
   const output = document.getElementById('setup-ram-value');
   const overHalfHost = vmSetupRamOverHalfHost();
   if (output) {
@@ -9930,7 +9936,19 @@ function setVmSetupRam(value) {
     if (!input) continue;
     input.disabled = !vmSetupAgentFits(agent);
     input.checked = vmSetupAgentChosen(agent);
+    input.nextElementSibling.textContent = vmSetupAgentLabel(agent);
   }
+}
+
+// 8 GB, but at most 40% of the host's memory.
+function vmSetupDefaultRam() {
+  const hostRamGb = Number(vmStatus?.host_ram?.total_gb);
+  if (!Number.isFinite(hostRamGb) || hostRamGb <= 0) return VM_SETUP_DEFAULT_RAM_GB;
+  return Math.max(1, Math.min(VM_SETUP_DEFAULT_RAM_GB, Math.floor(hostRamGb * 0.4)));
+}
+
+function vmSetupAgentLabel(agent) {
+  return vmSetupAgentFits(agent) ? agent.label : agent.lowRamLabel;
 }
 
 // An agent that needs more memory is greyed out; its choice returns with the memory.
@@ -10036,12 +10054,35 @@ function updateSetupProjectCard(ready) {
   projectCard.hidden = !ready || !projectFormOpen;
 }
 
+// Asks for the OpenRouter key when it was ticked. A card of its own, like the project form.
+function vmSetupNeedsOpenrouterKey() {
+  return vmOnboardingState === 'active' && vmStatus?.state === 'ready' && Boolean(vmStatus.setup_openrouter)
+    && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated)
+    && !vmSetupOpenrouterDone && !vmAuth?.openrouter?.authenticated;
+}
+
+function updateSetupOpenrouterCard() {
+  const card = document.getElementById('setup-openrouter');
+  if (!card) return;
+  card.hidden = !vmSetupNeedsOpenrouterKey();
+  document.getElementById('or-key-save').disabled = openrouterKeySaving;
+  const msg = document.getElementById('or-msg');
+  msg.textContent = openrouterKeySaving ? 'Checking the key…' : openrouterMsg;
+  msg.className = 'vm-msg' + (openrouterMsgError && !openrouterKeySaving ? ' err' : '');
+}
+
+function skipSetupOpenrouter() {
+  vmSetupOpenrouterDone = true;
+  updateVmOnboarding();
+}
+
 function updateVmOnboarding() {
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
   if (vmStatus?.state && vmStatus.state !== 'ready') vmAgentReported = false;
   updateSetupProjectCard(vmOnboardingState === 'active' && vmStatus?.state === 'ready' && vmAgentReported
-    && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated));
+    && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated) && !vmSetupNeedsOpenrouterKey());
+  updateSetupOpenrouterCard();
   const renderCard = content => {
     if (vmSetupRenderSignature === content) return;
     vmSetupRenderSignature = content;
@@ -10100,6 +10141,7 @@ function updateVmOnboarding() {
     ? '<p class="vm-msg err">KVM is unavailable. The Yolodesk host must provide /dev/kvm to create a VM.</p>'
     : '';
   const ramMaxGb = vmSetupRamMax();
+  if (!vmSetupRamChosen) vmSetupRamGb = vmSetupDefaultRam();
   vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
   const ramOverHalfHost = vmSetupRamOverHalfHost();
   const setupOptions = `
@@ -10116,7 +10158,7 @@ function updateVmOnboarding() {
             <input type="checkbox" id="setup-agent-${agent.id}"
               ${vmSetupAgentChosen(agent) ? 'checked' : ''} ${vmSetupAgentFits(agent) ? '' : 'disabled'}
               onchange="setVmSetupAgent('${agent.id}', this.checked)">
-            ${agent.label}
+            <span>${esc(vmSetupAgentLabel(agent))}</span>
           </label>`).join('')}
       </fieldset>
     </div>`;
@@ -10132,6 +10174,14 @@ function updateVmOnboarding() {
       ${authControl}
       ${error}
       ${logs}`);
+    return;
+  }
+
+  if (vmSetupNeedsOpenrouterKey()) {
+    renderCard(`
+      ${header}
+      <h2>Add your OpenRouter key</h2>
+      <p class="meta">OpenRouter is paid per use. Agents in the VM can read the key, so set a spending limit on it in OpenRouter. You can also add it later in VM &gt; Accounts.</p>`);
     return;
   }
 
@@ -10432,6 +10482,7 @@ let openrouterSettings = null;
 let openrouterEditing = null;  // name of the preset in the form, null for a new one
 let openrouterMsg = '';
 let openrouterMsgError = false;
+let openrouterKeySaving = false;
 let openrouterModelsShown = '';
 
 async function fetchOpenrouter() {
@@ -10467,12 +10518,18 @@ async function sendOpenrouter(method, path, body, message) {
 async function saveOpenrouterKey(remove = false) {
   const input = document.getElementById('or-key');
   const key = remove ? '' : input.value.trim();
-  if (!remove && !key) return;
+  if (openrouterKeySaving || !remove && !key) return;
   if (remove && !window.confirm('Remove the OpenRouter key from the VM?')) return;
-  const button = document.getElementById('or-key-save');
-  button.disabled = true;
-  if (await sendOpenrouter('PUT', '/api/ui/vm/openrouter-key', { name: 'default', key },
-    remove ? 'Key removed.' : 'Key saved. The presets appear in New session within a minute.')) input.value = '';
+  openrouterKeySaving = true;
+  document.getElementById('or-key-save').disabled = true;
+  updateSetupOpenrouterCard();
+  const saved = await sendOpenrouter('PUT', '/api/ui/vm/openrouter-key', { name: 'default', key },
+    remove ? 'Key removed.' : 'Key saved. The presets appear in New session within a minute.');
+  openrouterKeySaving = false;
+  if (saved) {
+    input.value = '';
+    vmSetupOpenrouterDone = !remove;
+  }
   await fetchVmAuth();
 }
 
@@ -10519,7 +10576,7 @@ function updateOpenrouterCard() {
   document.getElementById('or-dot').className = 'vm-auth-dot ' + (signedIn ? 'ok' : ready ? 'off' : 'idle');
   document.getElementById('or-current').textContent = signedIn ? info.detail
     : !vmAuth ? '' : !ready ? 'VM not running' : 'No API key';
-  document.getElementById('or-key-save').disabled = !ready;
+  document.getElementById('or-key-save').disabled = !ready || openrouterKeySaving;
   document.getElementById('or-key-remove').hidden = !signedIn;
   const s = openrouterSettings;
   const budget = document.getElementById('or-budget');
@@ -11104,6 +11161,14 @@ function renderSetupView(app) {
           <p>Prepare your isolated coding environment and connect it to GitHub.</p>
         </div>
         <div id="setup-onboarding" class="card setup-onboarding-card"></div>
+        <div id="setup-openrouter" class="card" hidden>
+          <div class="vm-row" style="margin-top:0">
+            <input id="or-key" type="password" aria-label="OpenRouter API key" placeholder="Paste API key (sk-or-…)" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();saveOpenrouterKey();}">
+            <button id="or-key-save" type="button" class="approve" onclick="saveOpenrouterKey()">Save key</button>
+            <button type="button" class="ghost" onclick="skipSetupOpenrouter()">Skip</button>
+          </div>
+          <p id="or-msg" class="vm-msg" role="status"></p>
+        </div>
         <div id="vm-login-box" class="card vm-login-box" hidden>
           <div id="vm-login-head" class="vm-head"></div>
           <div id="vm-login-actions" class="vm-actions" style="margin-top:0; align-items:center"></div>

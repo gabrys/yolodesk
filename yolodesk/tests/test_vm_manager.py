@@ -220,6 +220,15 @@ class FirstUseSetupTests(unittest.TestCase):
         agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
         self.assertIn('MAPLE_URL = "http://127.0.0.1:8036"', agent)
 
+    def test_openrouter_choice_adds_no_step_and_shows_in_status(self):
+        self.assertFalse(self.vm.status()["setup_openrouter"])
+        self.vm._save_first_use_options(6, ["codex", "openrouter"])
+        steps = self.vm._selected_boot_steps(vm_manager.parse_vm_config(self.vm.get_config_toml())["boot"]["steps"])
+        self.assertEqual([step["name"] for step in steps], ["codex", "pi"])
+        self.assertTrue(self.vm.status()["setup_openrouter"])
+        self.vm._save_first_use_options(6, ["codex"])
+        self.assertFalse(self.vm.status()["setup_openrouter"])
+
     def test_invalid_first_use_options_do_not_change_vm_config(self):
         original = self.vm.get_config_toml()
         for ram_gb, agents in (
