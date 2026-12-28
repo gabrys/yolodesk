@@ -20,6 +20,10 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 - **Prefix rules.** Approve once and save a rule (e.g. `git status *`) so similar
   calls go through automatically. Rules are stored in `~/.config/yolodesk/rules.json`
   (`/data/rules.json` in Docker).
+- **Allow, deny and ask.** The most specific matching rule wins; between equally
+  specific rules, deny beats ask and ask beats allow. An `ask` rule queues the
+  call as if no rule matched, so it can carve exceptions out of a broad allow:
+  allow `find *` plus ask `find * -delete *`. Set the action when editing a rule.
 - **A safe shell subset.** Commands are parsed but never evaluated. Chains,
   pipelines and `2>&1` are supported. Loops, substitutions, heredocs, file
   redirections and the like are rejected with a hint. Details are in

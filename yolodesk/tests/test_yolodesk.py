@@ -2522,6 +2522,49 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(curl["status"], "denied")
         self.assertIn("URL first", curl["decision"]["reason"])
 
+    def test_ask_rules_queue_calls(self) -> None:
+        def add(prefix: str, action: str, **extra: str) -> str:
+            _, rule = self._req("POST", "/api/ui/rules", {
+                "kind": "command_prefix", "tool": "Bash", "prefix": prefix, "action": action, **extra})
+            return rule["id"]
+
+        add("qfind *", "allow")
+        ask_id = add("qfind * -delete *", "allow")
+        _, updated = self._req("PUT", f"/api/ui/rules/{ask_id}", {"action": "ask"})
+        self.assertEqual(updated["action"], "ask")
+
+        self.assertEqual(self._monitor("ask1", {"command": "qfind . -name x"})["status"], "approved")
+        r = self._monitor("ask2", {"command": "qfind . -delete"})
+        self.assertEqual((r["status"], r["ask_rule_id"], r["decision"]), ("pending", ask_id, None))
+        piped = self._monitor("ask3", {"command": "qfind . -name x | qfind /tmp -delete"})
+        self.assertEqual(piped["status"], "pending")
+        self.assertEqual([(s["status"], s["ask_rule_id"]) for s in piped["subcommands"]],
+                         [("approved", None), ("pending", ask_id)])
+
+        # Allowing the broad prefix again does not release other queued calls.
+        self._allow_bash("ask-broad", "qfind /srv -delete", allow_always="prefix", prefix="qfind *")
+        _, still = self._req("GET", f"/api/aap/v1/requests/{r['id']}?wait=0s")
+        self.assertEqual(still["status"], "pending")
+
+        # Accepting the exact call for 12h beats the ask rule.
+        self._req("POST", f"/api/ui/requests/{r['id']}/decision", {"decision": "approved"})
+        self.assertEqual(self._monitor("ask4", {"command": "qfind . -delete"})["status"], "approved")
+        self.assertEqual(self._monitor("ask5", {"command": "qfind /etc -delete"})["status"], "pending")
+
+    def test_action_priority_on_equal_specificity(self) -> None:
+        store = yolodesk.RuleStore(Path(self.tmp.name) / "priority.json")
+        store.add_rule(yolodesk.Rule(id="dom-allow", kind="domain", tool="*", action="allow", prefix="a.example"))
+        store.add_rule(yolodesk.Rule(id="dom-ask", kind="domain", tool="*", action="ask", prefix="b.example"))
+        both = {"query": "q", "allowed_domains": ["a.example", "b.example"]}
+        self.assertEqual(store.match("WebSearch", both, record_hit=False).id, "dom-ask")
+
+        for action in ("deny", "ask", "allow"):
+            store.add_rule(yolodesk.Rule(id=f"path-{action}", kind="path_prefix", tool="*", action=action,
+                                         prefix={"deny": "/t/a*", "ask": "/t/*a", "allow": "/t*/a"}[action], mode="rw"))
+        self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-deny")
+        store.delete_rule("path-deny")
+        self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-ask")
+
     def test_monitor_websocket_is_not_run(self) -> None:
         self._allow_bash("all", "echo any", allow_always="tool")
         self.assertEqual(self._monitor("cmd", {"command": "echo other"})["status"], "approved")

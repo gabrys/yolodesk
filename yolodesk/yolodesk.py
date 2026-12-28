@@ -1213,7 +1213,7 @@ class Rule:
     id: str
     kind: str  # "tool" | "command_prefix" | "path_prefix" | "domain" | "exact"
     tool: str
-    action: str = "allow"  # "allow" | "deny"
+    action: str = "allow"  # "allow" | "deny" | "ask" (queue it, as if no rule matched)
     prefix: str = ""
     mode: str = ""  # "ro" | "rw" for path_prefix rules
     arguments: dict[str, Any] | None = None
@@ -1270,7 +1270,7 @@ class Rule:
                 return True
             domains, unresolved = extract_web_domains(tool, arguments)
             hits = [d for d in domains if _domain_matches(self.prefix, d)]
-            if self.action == "deny":
+            if self.action != "allow":
                 return bool(hits)
             return bool(domains) and not unresolved and len(hits) == len(domains)
         if self.kind == "exact":
@@ -1312,6 +1312,9 @@ class Rule:
             reason=str(data.get("reason") or ""),
         )
 
+
+# Which action wins between equally specific rules (highest first).
+_ACTION_PRIORITY = {"deny": 2, "ask": 1, "allow": 0}
 
 BUILTIN_COMMAND_RULES = (
     Rule(
@@ -1398,8 +1401,9 @@ class RuleStore:
 
     def match(self, tool: str, arguments: dict[str, Any], record_hit: bool = True) -> Rule | None:
         """The most specific matching rule wins; on equal specificity deny
-        beats allow, then the newest rule wins. So [deny `git *`] +
-        [allow `git status *`] allows `git status` but no other git command."""
+        beats ask, ask beats allow, then the newest rule wins. So [deny `git *`]
+        + [allow `git status *`] allows `git status` but no other git command,
+        and [allow `find *`] + [ask `find * -delete *`] queues only deletions."""
         builtin = _match_builtin_command_rule(tool, arguments)
         if builtin is not None:
             return builtin
@@ -1409,7 +1413,7 @@ class RuleStore:
             best_key: tuple[tuple[int, int], int] | None = None
             for rule in self._rules:
                 if rule.matches(tool, arguments):
-                    key = (rule_specificity(rule), 1 if rule.action == "deny" else 0)
+                    key = (rule_specificity(rule), _ACTION_PRIORITY.get(rule.action, 1))
                     if best_key is None or key > best_key:
                         best, best_key = rule, key
             if best is not None and record_hit:
@@ -1509,7 +1513,7 @@ class RuleStore:
         with self._lock:
             for rule in self._rules:
                 if rule.id == rule_id:
-                    if action in {"allow", "deny"}:
+                    if action in _ACTION_PRIORITY:
                         rule.action = action
                     if isinstance(reason, str):
                         rule.reason = reason.strip()
@@ -2216,6 +2220,7 @@ class ApprovalHub:
             )
 
             subcommands: list[dict[str, Any]] = []
+            ask_rule_id: str | None = None  # the "ask" rule that queued this call
             if pre_deny:
                 status = "denied"
                 decision = {"status": status, "decided_at": now, "reason": pre_deny}
@@ -2225,6 +2230,9 @@ class ApprovalHub:
                 allow_labels: set[str] = set()
                 for idx, sc in enumerate(sub_cmds):
                     sc_rule = self.rules.match(tool, {"command": sc})
+                    sc_ask_id = None
+                    if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
+                        sc_rule, sc_ask_id = None, sc_rule.id
                     sc_tokens, sc_prefixes = command_tokens_and_prefixes(sc)
                     if sc_rule is not None and sc_rule.action == "allow":
                         allow_labels.add(rule_label(sc_rule))
@@ -2247,6 +2255,7 @@ class ApprovalHub:
                             "python_script": extract_reviewable_python_script(sc),
                             "review": None,
                             "rule_id": sc_rule.id if sc_rule else None,
+                            "ask_rule_id": sc_ask_id,
                             "labels": [rule_label(sc_rule)] if sc_rule else [],
                         }
                     )
@@ -2275,7 +2284,9 @@ class ApprovalHub:
                 matched = self.rules.match(tool, arguments)
                 status = "pending"
                 decision = None
-                if matched is not None:
+                if matched is not None and matched.action not in {"allow", "deny"}:
+                    ask_rule_id = matched.id
+                elif matched is not None:
                     status = "approved" if matched.action == "allow" else "denied"
                     decision = {
                         "status": status,
@@ -2321,6 +2332,7 @@ class ApprovalHub:
                 "status": status,
                 "created_at": now,
                 "decision": decision,
+                "ask_rule_id": ask_rule_id,
                 "consumption": None,
                 "suggested_prefixes": suggest_command_prefixes(cmd_str) if cmd_str else [],
                 "command_tokens": cmd_tokens,
@@ -3652,6 +3664,8 @@ UI_HTML = """<!doctype html>
   .rule-card .btn-group { float: right; margin: 0 0 -3px 12px; }
   .rule-added { font-size: 11.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; margin-right: 2px; }
   @media (max-width: 666px) { .rule-added { display: none; } }
+  .ask-rule { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .ask-rule .action-icon { vertical-align: middle; }
   .rule-card .action-icon { margin-right: 6px; position: relative; top: 2px; }
   .rule-card:hover { border-color: #58a6ff; background: #232a35; }
   /* Rules list tiles (Paths, Domains, Commands, TTL): sized like the Tools chips. */
@@ -5765,6 +5779,13 @@ async function startReview(id, subIndex = null) {
   });
 }
 
+// Why a call was queued although a broader rule may allow it.
+function renderAskRule(target) {
+  const rule = target.ask_rule_id && state.rules.find(r => r.id === target.ask_rule_id);
+  if (!rule) return '';
+  return `<div class="ask-rule">${actionBadge('ask')} Asking because of rule <a href="#rule-${esc(rule.id)}" class="rule-jump-link" onclick="jumpToRule('${esc(rule.id)}');return false;" title="Jump to rule">${esc(ruleDisplayLabel(rule))}</a></div>`;
+}
+
 // One entry per decision the user has to make: {key, inputId, html}.
 function renderQueue() {
   const cards = [];
@@ -5788,6 +5809,7 @@ function renderQueue() {
               <div class="meta">${renderAutoDecide(auto)}<span class="req-time" title="${esc(fmtDateTime(req.created_at))}">${esc(fmtHumanTime(req.created_at))}</span></div>
             </div>
             <div class="queue-request-details" tabindex="0" role="region" aria-label="Request details">
+              ${renderAskRule(sc)}
               ${renderCallBody(req, sc, 'q-' + req.id + '-' + sc.index)}
               <details class="full-cmd-box" ${openScripts.has('full-' + req.id) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('full-${esc(req.id)}'); else openScripts.delete('full-${esc(req.id)}')"><summary>Full command</summary><pre>${esc(formatArgs(req))}</pre></details>
               ${renderReviewBox(sc.review)}
@@ -5821,6 +5843,7 @@ function renderQueue() {
           <div class="meta">${renderAutoDecide(auto)}<span class="req-time" title="${esc(fmtDateTime(req.created_at))}">${esc(fmtHumanTime(req.created_at))}</span></div>
         </div>
         <div class="queue-request-details" tabindex="0" role="region" aria-label="Request details">
+          ${renderAskRule(req)}
           ${renderCallBody(req, req, 'q-' + req.id)}
           ${renderReviewBox(req.review)}
           ${tokenBar}
@@ -5889,6 +5912,9 @@ function actionBadge(action) {
   if (action === 'deny') {
     return `<span class="action-icon" title="deny" style="display:inline-flex;align-items:center;justify-content:center;font-size:13px">⛔</span>`;
   }
+  if (action === 'ask') {
+    return `<span class="action-icon" title="ask" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#d29922" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6a3 3 0 1 1 4.2 2.7C8.3 9.1 8 9.6 8 10.5M8 13.5v.01"/></svg></span>`;
+  }
   return `<span class="action-icon" title="allow" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#3fb950" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg></span>`;
 }
 
@@ -5922,6 +5948,7 @@ function renderRuleCard(r, editable = false) {
         <div class="actions" style="margin-top:0">
           <select class="action-sel" id="edit-action-${esc(r.id)}" onchange="document.getElementById('edit-reason-${esc(r.id)}').hidden = this.value !== 'deny'">
             <option value="allow" ${r.action === 'allow' ? 'selected' : ''}>allow</option>
+            <option value="ask" ${r.action === 'ask' ? 'selected' : ''}>ask</option>
             <option value="deny" ${r.action === 'deny' ? 'selected' : ''}>deny</option>
           </select>
           ${modeSel}
@@ -10858,9 +10885,9 @@ function render() {
       const d = req.decision || {};
       const labels = Array.isArray(d.labels) ? d.labels : [];
       if (historyRuleFilter) {
-        const hitRule = d.rule_id === historyRuleFilter
+        const hitRule = d.rule_id === historyRuleFilter || req.ask_rule_id === historyRuleFilter
           || (Array.isArray(d.rule_ids) && d.rule_ids.includes(historyRuleFilter))
-          || (Array.isArray(req.subcommands) && req.subcommands.some(sc => sc.rule_id === historyRuleFilter));
+          || (Array.isArray(req.subcommands) && req.subcommands.some(sc => sc.rule_id === historyRuleFilter || sc.ask_rule_id === historyRuleFilter));
         if (!hitRule) return false;
       }
       if (historyFilters.status === 'approved' && req.status !== 'approved') return false;
