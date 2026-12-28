@@ -22,8 +22,10 @@ import urllib.request
 DEFAULT_DEBIAN_IMAGE_URL = (
     "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
 )
-PREBUILT_BASE_IMAGE_RELEASE_URL = (
-    "https://github.com/gabrys/yolodesk/releases/download/base-image"
+# The directory with the published base-<hash>.qcow2 files; tests point it at their own server.
+PREBUILT_BASE_IMAGE_RELEASE_URL = os.environ.get(
+    "YOLODESK_BASE_IMAGE_RELEASE_URL",
+    "https://github.com/gabrys/yolodesk/releases/download/base-image",
 )
 
 DEFAULT_CONFIG_TOML = """\

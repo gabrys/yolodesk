@@ -221,3 +221,15 @@ Run from this directory:
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+`tests/test_qemu_onboarding.py` is skipped by default. It goes through the
+first-use setup in a mobile-sized Chromium and boots a real VM, with Yolodesk in a
+throwaway container. A script in the VM stands in for the GitHub CLI, so no account
+is used. It needs Docker, `/dev/kvm`, Chromium or Chrome, and internet access (it
+downloads the published base image, once per test):
+
+```sh
+YOLODESK_RUN_QEMU_TESTS=1 python3 -m unittest discover -s tests -p test_qemu_onboarding.py -v
+```
+
+If it fails, the error names a directory with a screenshot and the logs.
