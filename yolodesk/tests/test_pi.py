@@ -185,7 +185,36 @@ class MapleAvailabilityTests(PiTestCase):
             with self.assertRaisesRegex(ValueError, "Invalid local models"):
                 report(local_models=bad)
 
-    def test_launcher_shows_maple_only_when_reported(self):
+    def test_agent_reports_installed_runtimes(self):
+        with patch.object(yolodesk_agent.shutil, "which", side_effect=lambda name: name in ("agy", "claude") and name), \
+                patch.object(yolodesk_agent.os, "access", return_value=False) as access:
+            self.assertEqual(yolodesk_agent.installed_runtimes(), ["claude", "antigravity"])
+            access.return_value = True  # the codex bundled with its app server
+            self.assertEqual(yolodesk_agent.installed_runtimes(), ["codex", "claude", "antigravity"])
+
+    def test_server_passes_on_runtimes_once_every_active_host_reports_them(self):
+        now = [1000.0]
+        cache = yolodesk.UsageCache(clock=lambda: now[0])
+
+        def report(hostname, **fields):
+            cache.ingest({"hostname": hostname, "measured_at": now[0], "usage_measured_at": None, "providers": {},
+                          **fields})
+
+        self.assertIsNone(cache.snapshot()["runtimes"])
+        report("old")  # an older agent
+        report("vm", runtimes=["codex"])
+        self.assertIsNone(cache.snapshot()["runtimes"])
+        now[0] += yolodesk.HOST_ACTIVE_SECONDS + 1
+        report("vm", runtimes=["codex"])
+        self.assertEqual(cache.snapshot()["runtimes"], ["codex"])
+        report("laptop", runtimes=["claude", "codex"])
+        self.assertEqual(cache.snapshot()["runtimes"], ["claude", "codex"])
+        now[0] += 1
+        for bad in ("codex", ["other"], [1]):
+            with self.assertRaisesRegex(ValueError, "Invalid runtimes"):
+                report("vm", runtimes=bad)
+
+    def test_launcher_shows_only_available_presets(self):
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not installed")
@@ -196,12 +225,16 @@ let usage = null;
 {source}
 const seen = [];
 for (usage of [null, {{data: null, local_models: []}}, {{data: null, local_models: ["maple"]}},
-               {{data: {{providers: {{}}}}, local_models: ["maple"]}}])
-  seen.push([agentPresetAvailable("maple"), agentPresetAvailable("codex")]);
+               {{data: {{providers: {{}}}}, local_models: ["maple"]}},
+               {{data: null, runtimes: null}}, {{data: null, runtimes: ["codex"]}}, {{data: null, runtimes: []}}])
+  seen.push(["maple", "codex", "copilot"].map(agentPresetAvailable));
 console.log(JSON.stringify(seen));"""
         result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), [[False, True], [False, True], [True, True], [True, False]])
+        self.assertEqual(json.loads(result.stdout), [
+            [False, True, True], [False, True, True], [True, True, True], [True, False, False],
+            [False, True, True], [False, True, False], [False, False, False],
+        ])
 
 
 class PiGateTests(PiTestCase):

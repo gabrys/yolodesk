@@ -1,8 +1,11 @@
 import base64
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -475,7 +478,8 @@ class HostGitHubAuthTests(unittest.TestCase):
 
 
 class AuthStatusTests(unittest.TestCase):
-    def test_gh_login_and_agy_email_are_parsed_from_auth_status(self):
+    def probe_code(self):
+        """The Python script that auth_status runs in the VM."""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             vm = vm_manager.ManagedVM(
@@ -492,10 +496,26 @@ class AuthStatusTests(unittest.TestCase):
 
             with patch.object(vm, "_remote", side_effect=run):
                 vm.auth_status()
-        probe = captured["probe"]
-        code = probe[len("python3 -c "):]
-        import shlex
-        code = shlex.split(code)[0]
+        return shlex.split(captured["probe"])[2]
+
+    def test_agents_that_are_not_installed_do_not_hide_the_github_login(self):
+        def run(command, **_kwargs):
+            if command[0] != "gh":
+                raise FileNotFoundError(command[0])
+            return subprocess.CompletedProcess(command, 0, "Logged in to github.com account octo (hosts.yml)", "")
+
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}), \
+                patch.object(subprocess, "run", side_effect=run), contextlib.redirect_stdout(output):
+            exec(self.probe_code(), {})
+        off = {"authenticated": False, "detail": "Not logged in"}
+        self.assertEqual(json.loads(output.getvalue()), {
+            "gh": {"authenticated": True, "detail": "octo", "login": "octo"},
+            "claude": off, "agy": off, "codex": off,
+        })
+
+    def test_gh_login_and_agy_email_are_parsed_from_auth_status(self):
+        code = self.probe_code()
         gh_code = code[code.index("import re\n"):code.index("p_cl = ")]
         off = {"authenticated": False, "detail": "Not logged in"}
         for returncode, text, expected in (
@@ -520,9 +540,8 @@ class AuthStatusTests(unittest.TestCase):
             (1, "", off),
         ):
             status_proc = subprocess.CompletedProcess(["agy", "login", "--status"], returncode, stdout, "")
-            ns = {"re": re, "out": {}, "env": {}, "subprocess": subprocess}
-            with patch.object(subprocess, "run", return_value=status_proc):
-                exec(agy_code, ns)
+            ns = {"re": re, "out": {}, "run": lambda _command: status_proc}
+            exec(agy_code, ns)
             self.assertEqual(ns["out"]["agy"], expected)
 
 

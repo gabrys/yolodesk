@@ -3116,6 +3116,12 @@ class UsageCache:
                 or any(not isinstance(model, str) or not re.fullmatch(MODEL_PATTERN, model)
                        for model in local_models)):
             raise ValueError("Invalid local models")
+        # None from older agents: what is installed there is not known.
+        runtimes = data.get("runtimes")
+        if runtimes is not None and (
+            not isinstance(runtimes, list) or any(runtime not in SESSION_RUNTIMES for runtime in runtimes)
+        ):
+            raise ValueError("Invalid runtimes")
 
         # The history comes from this server's store; older agents sent their own.
         providers = {
@@ -3150,7 +3156,7 @@ class UsageCache:
                 }
             host_state: dict[str, Any] = {
                 "measured_at": measured_at, "usage_measured_at": usage_measured_at, "providers": records,
-                "local_models": local_models,
+                "local_models": local_models, "runtimes": runtimes,
             }
             if sessions is not None:
                 host_state["sessions"] = [
@@ -3254,6 +3260,13 @@ class UsageCache:
                 and now - host_state["measured_at"] < HOST_ACTIVE_SECONDS
             )
 
+    def measured_hosts(self) -> list[str]:
+        """Active hosts whose reports already include usage: an agent's first ones do not."""
+        active = self.active_hosts()
+        with self._lock:
+            hosts = self._state.get("hosts", {})
+            return [hostname for hostname in active if self._usage_measured_at(hosts[hostname]) > 0]
+
     def default_hostname(self) -> str:
         with self._lock:
             hosts = self._state.get("hosts", {})
@@ -3333,11 +3346,15 @@ class UsageCache:
             records = self._state["providers"]
             hosts = self._state.get("hosts", {})
         now = self._clock()
-        local_models = sorted({
-            model for host_state in hosts.values()
+        active = [
+            host_state for host_state in hosts.values()
             if now - host_state.get("measured_at", 0) < HOST_ACTIVE_SECONDS
-            for model in host_state.get("local_models", [])
-        })
+        ]
+        local_models = sorted({model for host_state in active for model in host_state.get("local_models", [])})
+        # None unless every active host says what it has installed.
+        runtimes = None
+        if active and all(host_state.get("runtimes") is not None for host_state in active):
+            runtimes = sorted({runtime for host_state in active for runtime in host_state["runtimes"]})
         providers = {}
         newest = 0
         for key, record in records.items():
@@ -3358,6 +3375,7 @@ class UsageCache:
         return {
             "data": {"providers": providers} if providers else None,
             "local_models": local_models,
+            "runtimes": runtimes,
             "error": None if providers else "Waiting for the first measurement from Yolodesk Agent",
             "updated_at": datetime.fromtimestamp(newest, timezone.utc).isoformat() if newest else None,
             "loading": False,
@@ -6253,6 +6271,8 @@ function agentPresetAvailable(name) {
   const providers = usage && usage.data && usage.data.providers;
   // A local model is offered only while its server runs.
   if (preset?.provider === 'local') return Boolean(usage?.local_models?.includes(preset.model));
+  // Not installed on any host, for example left out in the VM's first-use setup.
+  if (preset && Array.isArray(usage?.runtimes) && !usage.runtimes.includes(preset.runtime)) return false;
   // Keep choices visible until AI usage reports whether a provider is signed in.
   if (!preset || !providers) return true;
   const provider = providers[preset.provider];
@@ -6293,7 +6313,7 @@ function isLocalPreset(name) {
   return AGENT_PRESETS[name]?.provider === 'local';
 }
 
-// Hides providers without successful AI usage data, frames usage, and disables
+// Hides agents that are not installed or have no successful AI usage data, frames usage, and disables
 // used-up presets (unless all are). Selects the saved preset or the freest one.
 function renderNewSessionAgentPresets() {
   const form = document.getElementById('new-session-form');
@@ -6320,7 +6340,7 @@ function renderNewSessionAgentPresets() {
   }
   const status = document.getElementById('new-session-agent-status');
   const createButton = document.getElementById('new-session-create-btn');
-  const usageKnown = Boolean(usage && usage.data && usage.data.providers);
+  const usageKnown = Boolean(usage?.data?.providers || Array.isArray(usage?.runtimes));
   if (status) {
     status.hidden = !usageKnown || availableCount > 0;
     status.textContent = availableCount > 0 ? '' : 'Log in to an agent to start a session.';
@@ -9164,6 +9184,11 @@ async function fetchKnownHosts() {
     activeHosts = Array.isArray(data.active) ? data.active : [];
     defaultKnownHost = typeof data.default === 'string' ? data.default : '';
     vmKnownHost = typeof data.vm === 'string' ? data.vm : '';
+    if (!vmAgentReported && vmStatus?.state === 'ready' && data.measured?.includes(vmKnownHost)) {
+      vmAgentReported = true;
+      fetchUsage();  // New session, where the setup ends, then starts with the right agents.
+      if (activeTab === 'setup') updateVmOnboarding();
+    }
     if (activeTab === 'projects') renderProjectsList();
     const hidden = document.getElementById('project-host-select');
     if (hidden) {
@@ -9506,6 +9531,9 @@ const VM_SETUP_AGENTS = [
 let vmSetupRamGb = 6;
 let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
 let vmOnboardingState = '';
+// The running VM's agent has sent its first full report: its host, and the agents installed and
+// signed in there. Kept while the VM runs, so that a late report does not hide a form being filled.
+let vmAgentReported = false;
 let vmSetupRenderSignature = '';
 
 function setVmSetupRam(value) {
@@ -9617,7 +9645,8 @@ async function startVmOnboardingGithubLogin() {
   if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// Once the VM runs and GitHub is connected, the first project is created, with its repositories.
+// Once the VM runs, GitHub is connected and the VM's agent has reported, the first project is
+// created, with its repositories.
 // The form is a card of its own: the setup card is redrawn on every poll, which would wipe
 // what is being typed.
 function updateSetupProjectCard(ready) {
@@ -9625,14 +9654,13 @@ function updateSetupProjectCard(ready) {
   if (!projectCard) return;
   if (ready && !projectFormOpen && !state.initial && !state.projects?.length) openProjectForm();
   projectCard.hidden = !ready || !projectFormOpen;
-  // The VM's agent may report its host only after the form is opened.
-  if (!projectCard.hidden && !knownHosts.length) fetchKnownHosts();
 }
 
 function updateVmOnboarding() {
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
-  updateSetupProjectCard(vmOnboardingState === 'active' && vmStatus?.state === 'ready'
+  if (vmStatus?.state && vmStatus.state !== 'ready') vmAgentReported = false;
+  updateSetupProjectCard(vmOnboardingState === 'active' && vmStatus?.state === 'ready' && vmAgentReported
     && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated));
   const renderCard = content => {
     if (vmSetupRenderSignature === content) return;
@@ -9641,6 +9669,11 @@ function updateVmOnboarding() {
     const logOutput = card.querySelector('.setup-logs');
     if (logOutput) logOutput.scrollTop = logOutput.scrollHeight;
   };
+  // Until the first answer the page does not know whether the setup is under way.
+  if (!vmStatus) {
+    renderCard('<h2>Preparing setup…</h2><p class="meta">Checking the Yolodesk VM.</p>');
+    return;
+  }
   if (vmOnboardingState !== 'active') {
     const title = vmOnboardingState === 'complete' ? 'Setup complete' : 'Setup not started';
     const detail = vmOnboardingState === 'complete'
@@ -9719,6 +9752,16 @@ function updateVmOnboarding() {
       ${authControl}
       ${error}
       ${logs}`);
+    return;
+  }
+
+  if (vmReady && !vmAgentReported) {
+    renderCard(`
+      ${header}
+      <h2>Checking the coding agents</h2>
+      <p class="meta">GitHub is connected. Waiting for the first full report from the VM, usually about a minute…</p>
+      ${logs}`);
+    fetchKnownHosts();  // asked again on every poll
     return;
   }
 
@@ -11807,6 +11850,7 @@ def make_handler(
                 self._send_json(HTTPStatus.OK, {
                     "hosts": usage_cache.known_hosts(),
                     "active": usage_cache.active_hosts(),
+                    "measured": usage_cache.measured_hosts(),
                     "default": usage_cache.default_hostname(),
                     # The host GitHub repositories can be cloned on.
                     "vm": vm_manager.get().hostname if vm_manager is not None else None,

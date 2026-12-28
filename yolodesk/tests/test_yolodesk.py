@@ -839,6 +839,11 @@ class YolodeskTest(unittest.TestCase):
                                  "sessions": [], "providers": providers})
         self.assertEqual(cache.known_hosts(), ["fresh", "stale"])
         self.assertEqual(cache.active_hosts(), ["fresh"])
+        # An agent's first reports come before its first usage measurement.
+        cache.ingest_report({"hostname": "new", "measured_at": now, "usage_measured_at": None,
+                             "sessions": [], "providers": {}})
+        self.assertEqual(cache.active_hosts(), ["fresh", "new"])
+        self.assertEqual(cache.measured_hosts(), ["fresh"])
 
     def test_status_endpoint(self) -> None:
         status, body = self._req("GET", "/api/status")

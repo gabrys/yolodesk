@@ -73,6 +73,7 @@ def build_report(usage):
         "measured_at": time.time(),
         "sessions": local_sessions.collect(),
         "local_models": local_models(),
+        "runtimes": installed_runtimes(),
         **(usage or {"usage_measured_at": None, "providers": {}}),
     }
 
@@ -581,18 +582,30 @@ def pi_prompt_args(prompt):
     return ["--", f" {prompt}" if prompt.startswith("@") else prompt]
 
 
-def launch_session(job):
-    action, runtime, job_id = (job.get(key) for key in ("action", "runtime", "id"))
-    commands = {"codex": "codex", "claude": "claude", "antigravity": "agy", "copilot": "copilot",
-                "pi": "pi"}
-    if runtime not in commands or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
-        raise ValueError("Invalid session launch.")
-    executable = shutil.which(commands[runtime])
+RUNTIME_COMMANDS = {"codex": "codex", "claude": "claude", "antigravity": "agy", "copilot": "copilot",
+                    "pi": "pi"}
+
+
+def runtime_executable(runtime):
+    executable = shutil.which(RUNTIME_COMMANDS[runtime])
     bundled = os.path.join(os.path.expanduser("~"), ".codex/packages/app-server-daemon/current/bin/codex")
     if runtime == "codex" and not executable and os.access(bundled, os.X_OK):
         executable = bundled
+    return executable
+
+
+def installed_runtimes():
+    """Runtimes a session can be started with here; Yolodesk hides the agent presets of the others."""
+    return [runtime for runtime in RUNTIME_COMMANDS if runtime_executable(runtime)]
+
+
+def launch_session(job):
+    action, runtime, job_id = (job.get(key) for key in ("action", "runtime", "id"))
+    if runtime not in RUNTIME_COMMANDS or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise ValueError("Invalid session launch.")
+    executable = runtime_executable(runtime)
     if not executable:
-        raise ValueError(f"{commands[runtime]} is unavailable on the agent.")
+        raise ValueError(f"{RUNTIME_COMMANDS[runtime]} is unavailable on the agent.")
     sessions = local_sessions.collect()
     metadata_path = None
     metadata = None
