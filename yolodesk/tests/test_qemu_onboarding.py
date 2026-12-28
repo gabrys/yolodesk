@@ -599,7 +599,9 @@ class QemuOnboardingTests(unittest.TestCase):
         self._check_saved_choices(server)
         self.assertFalse(server.vm_status()["github_auth_saved"])
         self.assertRegex(server.guest("codex --version </dev/null"), r"\d+\.\d+")
-        self.assertEqual(server.guest("for name in copilot agy claude pi; do command -v $name || true; done"), "")
+        self.assertEqual(server.guest("for name in copilot agy claude; do command -v $name || true; done"), "")
+        # Every VM gets Pi, which runs the OpenRouter presets.
+        self.assertRegex(server.guest("pi --version </dev/null 2>&1"), r"\d+\.\d+")
         ram_gb = int(server.guest("awk '/^MemTotal:/ { print $2 }' /proc/meminfo")) / GIB_IN_KIB
         self.assertTrue(VM_RAM_GB * 0.8 < ram_gb <= VM_RAM_GB, f"The VM has {ram_gb:.2f} GB of RAM")
         wait_for(
@@ -661,7 +663,7 @@ class QemuOnboardingTests(unittest.TestCase):
             offered: [...document.querySelectorAll('#new-session-form input[name=runtime]')]
               .filter(input => !input.closest('label').hidden).map(input => input.value),
             status: document.getElementById('new-session-agent-status').textContent,
-        })"""), {"runtimes": ["codex"], "offered": [], "status": "Log in to an agent to start a session."})
+        })"""), {"runtimes": ["codex", "pi"], "offered": [], "status": "Log in to an agent to start a session."})
 
         project, = server.get("/api/ui/projects")["projects"]
         self.assertEqual(project["name"], GITHUB_REPO)
