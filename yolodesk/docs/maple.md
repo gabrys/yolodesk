@@ -20,13 +20,13 @@ Usługa `yolodesk-maple` trzyma tylko `llama-server`, na localhost. Zajmuje on o
 
 Pi samo nie pyta o zgodę, więc jedyną bramką jest [`pi_yolodesk_extension.js`](../../yolodesk-agent/pi_yolodesk_extension.js). Każde wywołanie narzędzia przekazuje do `copilot_aap_hook.py` i blokuje wszystko poza jawną zgodą. Bez pliku rozszerzenia sesja nie wystartuje. Inne rozszerzenia, serwery MCP i ustawienia Pi z projektu są wyłączone.
 
-Maple często szuka projektu w `/workspace`. Rozszerzenie zamienia tę ścieżkę na katalog sesji przed pytaniem o zgodę.
+Maple często szuka projektu w `/workspace`. W VM to link do `/home/flynn`, tworzony przy każdym starcie.
 
 Auto-review nadal wysyła kod do modeli w chmurze.
 
 ## Sesje
 
-Sesja startuje w pierwszym istniejącym katalogu projektu i tam jest wznawiana. Pliki leżą w `~/.pi/agent/sessions/`. Pi zapisuje je dopiero po pierwszej odpowiedzi modelu, a ID sesji nie widać w procesie, dlatego rozszerzenie zapisuje je w `~/.local/state/yolodesk-agent/pi-live/<pid>.json`. Sesji Pi uruchomionej poza Yolodesk nie da się rozpoznać jako działającej.
+Sesja startuje w `~`, jak u innych agentów, a katalogi projektu zna z metadanych w pierwszym prompcie. Wznawiana jest w katalogu, w którym powstała. Pliki leżą w `~/.pi/agent/sessions/`. Pi zapisuje je dopiero po pierwszej odpowiedzi modelu, a ID sesji nie widać w procesie, dlatego rozszerzenie zapisuje je w `~/.local/state/yolodesk-agent/pi-live/<pid>.json`. Sesji Pi uruchomionej poza Yolodesk nie da się rozpoznać jako działającej.
 
 ## Aktualizacja
 

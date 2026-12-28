@@ -126,10 +126,10 @@ class PiLaunchTests(PiTestCase):
             yolodesk_agent.launch_session({"id": "a" * 32, "runtime": "pi", **job})
         return json.loads(base64.urlsafe_b64decode(launched[-1][-1]))
 
-    def test_start_runs_in_the_project_with_the_gate(self):
-        metadata = {"directories": ["/nonexistent", str(self.tmp)]}
+    def test_start_runs_in_home_with_the_gate(self):
+        metadata = {"directories": [str(self.tmp)]}
         cwd, argv = self.launch(action="start", prompt="Fix it", model="maple", metadata=metadata)
-        self.assertEqual(cwd, str(self.tmp))
+        self.assertEqual(cwd, os.path.expanduser("~"))
         self.assertEqual(argv[:-1], [*PI_ARGS, "--session-id", NEW_ID, "--"])
         self.assertIn("\n\nFix it\n\nSession metadata file: ", argv[-1])
         cwd, argv = self.launch(action="start", prompt="@notes")
@@ -287,21 +287,6 @@ setTimeout(() => abort.abort(), 50);
 out.push((await x.askYolodesk({{}}, abort.signal, ["/bin/sleep", "20"])).allowed);
 console.log(JSON.stringify(out));""")
         self.assertEqual(results, [*(allowed for _, allowed in cases), False])
-
-    def test_workspace_paths_point_at_the_session_directory(self):
-        cases = [
-            ({"path": "/workspace/a.py"}, "/srv/app", {"path": "/srv/app/a.py"}),
-            ({"path": "/workspace"}, "/srv/app", {"path": "/srv/app"}),
-            ({"path": "/workspaces/a"}, "/srv/app", {"path": "/workspaces/a"}),
-            ({"command": "cd /workspace && cat '/workspace/a' /x/workspace/b /workspace-old"}, "/srv/app",
-             {"command": "cd /srv/app && cat '/srv/app/a' /x/workspace/b /workspace-old"}),
-            ({"command": "ls /workspace"}, "/srv/my app", {"command": "ls /workspace"}),
-            ({"path": "a", "content": "/workspace"}, "/srv/app", {"path": "a", "content": "/workspace"}),
-        ]
-        results = self.node(f"""const cases = {json.dumps([case[:2] for case in cases])};
-for (const [input, cwd] of cases) x.mapWorkspace(input, cwd);
-console.log(JSON.stringify(cases.map(c => c[0])));""")
-        self.assertEqual(results, [expected for _, _, expected in cases])
 
 
 if __name__ == "__main__":

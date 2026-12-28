@@ -111,6 +111,11 @@ if [ -b /dev/vdb ]; then
     printf '/persist/home/flynn /home/flynn none bind,nofail 0 0\\n' >> /etc/fstab
   fi
 fi
+
+# Models often look for the project in /workspace. A real directory there is left alone.
+if [ -L /workspace ] || [ ! -e /workspace ]; then
+  ln -sfn /home/flynn /workspace
+fi
 """
 
 

@@ -5,7 +5,7 @@
 // copilot_aap_hook.py, which speaks the AAP HTTP API; anything but its "allow" blocks.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,19 +13,6 @@ import { fileURLToPath } from "node:url";
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), "copilot_aap_hook.py");
 const FAIL_CLOSED = "Yolodesk's approval gate returned no decision for this tool call, so it was "
   + "not run (fail closed). Do not attempt this action through any other means.";
-const WORKSPACE = "/workspace";
-
-// Maple often looks for the project in /workspace. Point such paths at the session's
-// directory, before the approval, so that the reviewer sees what will run.
-export function mapWorkspace(input, cwd) {
-  if (typeof input.path === "string" && (input.path === WORKSPACE || input.path.startsWith(WORKSPACE + "/"))) {
-    input.path = cwd + input.path.slice(WORKSPACE.length);
-  }
-  // A directory that needs shell quoting is left alone.
-  if (typeof input.command === "string" && /^[\w./@+-]+$/.test(cwd)) {
-    input.command = input.command.replace(/(?<![\w./~}*?-])\/workspace(?![\w.-])/g, () => cwd);
-  }
-}
 
 export function askYolodesk(event, signal, command = ["/usr/bin/python3", HOOK, "pi"]) {
   return new Promise(resolve => {
@@ -86,7 +73,6 @@ export default function (pi) {
 
   // An error thrown here blocks the call as well.
   pi.on("tool_call", async (event, ctx) => {
-    if (!existsSync(WORKSPACE)) mapWorkspace(event.input, ctx.cwd);
     const { allowed, reason } = await askYolodesk({
       toolName: event.toolName,
       toolArgs: event.input,

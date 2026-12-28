@@ -566,17 +566,6 @@ def pi_args():
             "--tools", "read,bash,edit,write", "--model", "yolodesk/maple"]
 
 
-def pi_start_directory(metadata):
-    """The project's first existing directory: a small model does not find it from ~ by itself."""
-    directories = (metadata or {}).get("directories")
-    for directory in directories if isinstance(directories, list) else ():
-        if isinstance(directory, str) and "\0" not in directory:
-            path = os.path.expanduser(directory)
-            if os.path.isabs(path) and os.path.isdir(path):
-                return os.path.abspath(path)
-    return os.path.abspath(os.path.expanduser("~"))
-
-
 def pi_prompt_args(prompt):
     # Pi reads an argument starting with @ as a file, even after --.
     return ["--", f" {prompt}" if prompt.startswith("@") else prompt]
@@ -660,7 +649,7 @@ def launch_session(job):
         if metadata and model is not None:
             # agy saves this JSON itself, so it must carry the model too.
             metadata, _ = validate_session_metadata({**metadata, "model": model})
-        cwd = pi_start_directory(metadata) if runtime == "pi" else os.path.abspath(os.path.expanduser("~"))
+        cwd = os.path.abspath(os.path.expanduser("~"))
         claude_session_id = None
         codex_session_id = None
         self_save_metadata_dir = None
