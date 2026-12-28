@@ -4588,6 +4588,7 @@ UI_HTML = """<!doctype html>
     background: var(--bg); color: var(--text); font: inherit; font-weight: 400;
   }
   .project-form input[type="text"]:focus { outline: 2px solid #c9d1d9; outline-offset: -2px; }
+  #project-host-field[hidden] { display: none; }
   .project-host-combo { position: relative; }
   .project-host-btn {
     width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -9401,6 +9402,11 @@ function projectHostChoices(selected) {
   ])).sort().sort((a, b) => activeHosts.includes(b) - activeHosts.includes(a));
 }
 
+// With a single host there is nothing to pick, so the project form hides the field.
+function isOnlyProjectHost(hostname) {
+  return Boolean(hostname) && projectHostChoices(hostname).length === 1;
+}
+
 function renderProjectHostButtonContent(selected) {
   if (!selected) {
     return '<span class="project-host-placeholder">Select host…</span>';
@@ -9429,6 +9435,8 @@ function renderProjectHostMenuItems(selected) {
 }
 
 function syncProjectHostPicker(selected) {
+  const field = document.getElementById('project-host-field');
+  if (field) field.hidden = isOnlyProjectHost(selected);
   const valEl = document.getElementById('project-host-val');
   const menu = document.getElementById('project-host-menu');
   const btn = document.getElementById('project-host-btn');
@@ -9593,7 +9601,7 @@ function renderProjectFormMarkup(project = null) {
           <input id="project-name-input" type="text" name="name" value="${esc(nameValue)}"
             placeholder="Project name" required maxlength="240" autocomplete="off">
         </label>
-        <div class="project-field">
+        <div id="project-host-field" class="project-field" ${isOnlyProjectHost(hostValue) ? 'hidden' : ''}>
           <span id="project-host-label" class="project-field-label">Host</span>
           <div id="project-host-combo" class="project-host-combo">
             <input id="project-host-select" type="hidden" name="hostname" value="${esc(hostValue)}">
