@@ -1034,6 +1034,10 @@ class YolodeskTest(unittest.TestCase):
                 # Unsent terminal input survives leaving the session's view.
                 self.assertIn("  saveSessionDraft(selectedSession);\n  stopSessionPreview(selectedSession);", page_html)
                 self.assertIn("const draft = takeSessionDraft(selectedSession);", page_html)
+                # So does an unsent New session prompt, which Fork in… / Continue in… leaves out.
+                self.assertIn('oninput="handleNewSessionPromptInput(this)"', page_html)
+                self.assertIn("fillNewSessionPrompt(pendingContinueFrom ? continueDraft : newSessionDraft);", page_html)
+                self.assertIn("  continueDraft = '';\n  fillNewSessionPrompt('');", page_html)
                 # Starting/reopening sessions show as greyed terminal tiles in the grid, not as cards.
                 self.assertIn("const activeSection = gridOpen ? '' :", page_html)
                 self.assertIn("session-grid-tile--pending", page_html)

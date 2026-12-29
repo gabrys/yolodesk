@@ -5795,6 +5795,7 @@ function renderReviewBox(review, autoHtml = '') {
 const IN_APP = /\\byolodesk-app\\//.test(navigator.userAgent);
 const AUTO_DECIDE_STORAGE_KEY = 'yolodesk:auto-decide';
 const NEW_SESSION_RUNTIME_KEY = 'yolodesk:new-session-runtime';
+const NEW_SESSION_DRAFT_KEY = 'yolodesk:new-session-draft';
 // Agent presets of the New session launcher: name -> {provider, runtime, model}
 // (ApprovalHub.agent_presets in yolodesk.py). applyAgentPresets keeps them up to date.
 const AGENT_PRESETS = __YOLODESK_AGENT_PRESETS__;
@@ -6753,11 +6754,33 @@ function renderNewSessionAgentPresets() {
 }
 
 function initNewSessionForm() {
-  const form = document.getElementById('new-session-form');
   renderNewSessionAgentPresets();
   renderNewSessionProjects();
   renderPendingContinueBanner();
-  resizeSessionInput(form.elements.prompt);
+  fillNewSessionPrompt(pendingContinueFrom ? continueDraft : newSessionDraft);
+}
+
+// Unsent New session prompt, kept across tabs and page reloads. Fork in… / Continue in…
+// neither shows nor replaces it: text typed there is kept apart, with pendingContinueFrom.
+let newSessionDraft = prefGet(NEW_SESSION_DRAFT_KEY) || '';
+let continueDraft = '';
+
+function setNewSessionDraft(text) {
+  newSessionDraft = text;
+  prefSet(NEW_SESSION_DRAFT_KEY, text);
+}
+
+function fillNewSessionPrompt(text) {
+  const field = document.getElementById('new-session-prompt');
+  if (!field) return;
+  field.value = text;
+  resizeSessionInput(field);
+}
+
+function handleNewSessionPromptInput(field) {
+  resizeSessionInput(field);
+  if (pendingContinueFrom) continueDraft = field.value;
+  else setNewSessionDraft(field.value);
 }
 
 function submitNewSession(event) {
@@ -6861,6 +6884,7 @@ async function launchSession(action, options = {}) {
   const inPlace = action.action === 'resume' ? options.selection || null : null;
   const isDelete = action.action === 'delete_recent';
   const isStart = action.action === 'start';
+  const isContinue = isStart && Boolean(action.metadata?.continued_from);
   const busyKey = !isDelete && !isStart ? `${action.runtime}/${action.session_id}` : null;
   if (isDelete) {
     if (deletingSessionFor(action)) return;
@@ -6919,12 +6943,11 @@ async function launchSession(action, options = {}) {
     pendingSessions.unshift(pending);
   }
   // The pending card now carries the prompt, so free the form for the next one.
-  const promptField = action.action === 'start' ? document.getElementById('new-session-prompt') : null;
-  if (promptField) {
-    promptField.value = '';
-    resizeSessionInput(promptField);
+  if (isStart) {
+    if (!isContinue) setNewSessionDraft('');
+    fillNewSessionPrompt('');
     // Drop focus so the keyboard (and on mobile the on-screen keyboard) gets out of the way.
-    promptField.blur();
+    document.getElementById('new-session-prompt')?.blur();
   }
   if (action.action === 'resume' && !inPlace) {
     openSessionPane(pending, true, { returnToGrid: sessionGridOpen });
@@ -6963,6 +6986,10 @@ async function launchSession(action, options = {}) {
     const pane = result?.pane;
     if (!pane) throw new Error('The agent did not confirm the launch. Check tmux before retrying.');
     pending.tmux_pane = pane;
+    // The fork is running; bring back the prompt that was typed before it.
+    if (isContinue && !pendingContinueFrom && !document.getElementById('new-session-prompt')?.value) {
+      fillNewSessionPrompt(newSessionDraft);
+    }
     if (inPlace) {
       reattachClosedSelection(inPlace, pane, pending.hostname, Boolean((action.prompt || '').trim()));
     } else if (selectedSession?.pending && selectedSession.pendingId === id) {
@@ -6989,9 +7016,11 @@ async function launchSession(action, options = {}) {
       }
     }
     // Give a failed prompt back unless a new one was typed meanwhile.
-    if (promptField && !promptField.value) {
-      promptField.value = action.prompt || '';
-      resizeSessionInput(promptField);
+    if (isStart) {
+      if (!newSessionDraft) setNewSessionDraft(action.prompt || '');
+      if (!pendingContinueFrom && !document.getElementById('new-session-prompt')?.value) {
+        fillNewSessionPrompt(action.prompt || '');
+      }
     }
     sessionActionError = error.message;
     // A closed view keeps its typed message and shows why reopening failed.
@@ -7967,7 +7996,8 @@ function handleSessionPromptKey(event) {
   if (event.shiftKey || event.altKey) {
     if (field.value.length - (field.selectionEnd - field.selectionStart) >= field.maxLength) return;
     field.setRangeText('\\n', field.selectionStart, field.selectionEnd, 'end');
-    resizeSessionInput(field);
+    // setRangeText fires no input event; the field's own handler resizes it and keeps drafts.
+    field.dispatchEvent(new Event('input'));
   } else if (!event.repeat) {
     field.form.requestSubmit();
   }
@@ -8183,14 +8213,23 @@ function renderPendingContinueBanner() {
   const tip = `${pendingContinueFrom.runtime} · ${pendingContinueFrom.session_id}${point ? ` · ${point}` : ''}`;
   row.innerHTML = `<span class="session-continue-pill" title="${esc(tip)}">
     <span>Continue session ${esc(title)}</span>
-    <button type="button" onclick="clearPendingContinueFrom()" title="Remove continued session" aria-label="Remove continued session">×</button>
+    <button type="button" onclick="cancelPendingContinue()" title="Remove continued session" aria-label="Remove continued session">×</button>
   </span>`;
   row.hidden = false;
 }
 
 function clearPendingContinueFrom() {
   pendingContinueFrom = null;
+  continueDraft = '';
   renderPendingContinueBanner();
+}
+
+// Text typed for the fork stays as the New session prompt; without any, the earlier prompt returns.
+function cancelPendingContinue() {
+  const typed = continueDraft;
+  clearPendingContinueFrom();
+  if (typed) setNewSessionDraft(typed);
+  fillNewSessionPrompt(newSessionDraft);
 }
 
 function closeSessionOverflow() {
@@ -8279,12 +8318,9 @@ function startContinueOrForkSession(session, mode) {
     setSessionProjectFilter(targetKey);
   }
   renderPendingContinueBanner();
-  const promptEl = document.getElementById('new-session-prompt');
-  if (promptEl) {
-    promptEl.value = '';
-    resizeSessionInput(promptEl);
-    promptEl.focus({ preventScroll: true });
-  }
+  continueDraft = '';
+  fillNewSessionPrompt('');
+  document.getElementById('new-session-prompt')?.focus({ preventScroll: true });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -8586,7 +8622,7 @@ function renderSessionsView(app) {
           <div class="session-new-prompt-wrap">
             <textarea id="new-session-prompt" class="session-prompt" name="prompt" aria-label="Initial prompt"
               placeholder="Initial prompt" maxlength="8000" rows="1" enterkeyhint="send"
-              onkeydown="handleSessionPromptKey(event)" oninput="resizeSessionInput(this)"></textarea>
+              onkeydown="handleSessionPromptKey(event)" oninput="handleNewSessionPromptInput(this)"></textarea>
             <button id="new-session-create-btn" type="submit" class="session-create-btn">Create</button>
           </div>
         </form>
