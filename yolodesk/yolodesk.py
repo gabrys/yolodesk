@@ -3980,6 +3980,9 @@ UI_HTML = """<!doctype html>
   .u-when { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
   .u-alert { font-size: 11.5px; text-transform: none; letter-spacing: 0; color: #ffa198; background: rgba(218, 54, 51, 0.16); border: 1px solid rgba(248, 81, 73, 0.35); border-radius: 999px; padding: 1px 8px; }
   .u-heading { margin-bottom: 16px; }
+  /* No data (not logged in, not measured lately): greyed out, listed last. */
+  .u-provider.u-off { --u: #6e7681; opacity: 0.6; }
+  .u-provider.u-off .panel-title > span:first-child { color: var(--muted); }
   .u-chart-cell { flex-direction: column; align-items: stretch; gap: 3px; min-width: 100px; }
   .u-chart { display: block; width: 100%; height: 27px; background: #0d1117; border: 1px solid #21262d; border-radius: 4px; overflow: hidden; }
   .u-chart .u-ch-future { fill: rgba(139, 148, 158, 0.07); }
@@ -5295,7 +5298,7 @@ function usageProvider(key, p, charts = false) {
   const alerts = exhausted.map(t => `<span class="u-alert">${esc(t)}</span>`).join(' ');
   let body;
   if (p.error) {
-    body = `<div class="u-cell u-c-full text-danger" title="${esc(p.error)}"><span class="u-clip">Unavailable: ${esc(p.error)}</span></div>`;
+    body = `<div class="u-cell u-c-full u-dim" title="${esc(p.error)}"><span class="u-clip">Unavailable: ${esc(p.error)}</span></div>`;
   } else {
     // Every provider gets the same columns so all cards line up. A lone
     // group named after the provider itself (Codex) covers all its models.
@@ -5312,7 +5315,7 @@ function usageProvider(key, p, charts = false) {
           (i === 0 ? `<div class="u-cell u-c-model u-first" style="grid-row: span ${g.windows.length}">${esc(modelName(g))}</div>` : '') +
           usageCells(w, i === 0, charts)).join('')).join('');
   }
-  return `<section class="u-provider u-${esc(key)}">` +
+  return `<section class="u-provider u-${esc(key)}${p.error ? ' u-off' : ''}">` +
     `<h2 class="panel-title"><span><span class="u-dot"></span>${esc(p.name)}</span><span>${alerts}</span></h2>` +
     `<div class="card u-card">${body}</div></section>`;
 }
@@ -5323,7 +5326,9 @@ function renderUsage() {
   if (u.loading) status.push('refreshing…');
   else if (u.updated_at) status.push('updated ' + fmtTime24(new Date(u.updated_at), true));
   let body;
-  if (u.data) body = '<div class="u-grid">' + Object.entries(u.data.providers).map(([k, p]) => usageProvider(k, p, true)).join('') + '</div>';
+  // Providers without data, mostly not logged in, go last.
+  const providers = Object.entries((u.data && u.data.providers) || {}).sort(([, a], [, b]) => Boolean(a.error) - Boolean(b.error));
+  if (u.data) body = '<div class="u-grid">' + providers.map(([k, p]) => usageProvider(k, p, true)).join('') + '</div>';
   else if (u.error && !u.loading) body = `<div class="empty text-danger">Unavailable: ${esc(u.error)}</div>`;
   else body = '';
   return `<h2 class="panel-title u-heading"><span>AI usage</span><span class="u-status">${esc(status.join(' · '))}</span></h2>${body}`;
