@@ -288,6 +288,20 @@ out.push((await x.askYolodesk({{}}, abort.signal, ["/bin/sleep", "20"])).allowed
 console.log(JSON.stringify(out));""")
         self.assertEqual(results, [*(allowed for _, allowed in cases), False])
 
+    def test_openrouter_requests_have_no_output_limit(self):
+        # The registered handler gets the payload, so this also covers the wiring.
+        cases = [
+            ("openrouter", {"model": "m", "max_completion_tokens": 943718}, {"model": "m"}),
+            ("openrouter", {"model": "m", "max_tokens": 8192}, {"model": "m"}),
+            ("openrouter", {"model": "m"}, {"model": "m"}),
+            ("yolodesk", {"max_completion_tokens": 943718}, None),
+        ]
+        results = self.node(f"""const handlers = {{}};
+x.default({{registerProvider() {{}}, on: (name, handler) => {{ handlers[name] = handler; }}}});
+console.log(JSON.stringify({json.dumps([case[:2] for case in cases])}.map(([provider, payload]) =>
+  handlers.before_provider_request({{payload}}, {{model: {{provider}}}}) ?? null)));""")
+        self.assertEqual(results, [expected for _, _, expected in cases])
+
 
 if __name__ == "__main__":
     unittest.main()

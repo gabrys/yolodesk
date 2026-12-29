@@ -1,4 +1,5 @@
-// Pi extension of Yolodesk sessions: AAP approval gate, local Maple model, live session ID.
+// Pi extension of Yolodesk sessions: AAP approval gate, local Maple model, live session ID,
+// no output limit for OpenRouter.
 //
 // Pi runs tools without asking, so this gate is the only one. yolodesk_agent.py passes
 // the file with -e, and Pi refuses to start when it is missing. Every tool call goes to
@@ -38,6 +39,15 @@ export function askYolodesk(event, signal, command = ["/usr/bin/python3", HOOK, 
   });
 }
 
+// Pi asks for the most output the model allows, up to about 940k tokens. OpenRouter refuses with
+// HTTP 402 when the credits do not cover all of it, however short the answer would be. Without
+// a limit in the request it reserves less.
+export function dropOpenrouterLimit(payload, provider) {
+  if (provider !== "openrouter") return undefined;  // keeps the payload
+  const { max_tokens, max_completion_tokens, ...rest } = payload;
+  return rest;
+}
+
 // Pi keeps no session file open and its process title hides the command line, so
 // local_sessions.py learns from this file which session the process shows.
 function livePath() {
@@ -70,6 +80,8 @@ export default function (pi) {
   });
 
   pi.on("session_shutdown", () => rmSync(livePath(), { force: true }));
+
+  pi.on("before_provider_request", (event, ctx) => dropOpenrouterLimit(event.payload, ctx.model?.provider));
 
   // An error thrown here blocks the call as well.
   pi.on("tool_call", async (event, ctx) => {

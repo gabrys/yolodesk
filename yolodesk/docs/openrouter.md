@@ -18,6 +18,8 @@ Poza VM klucz dodaje się na hoście agenta poleceniem `pi auth login openrouter
 
 Presety widać, gdy na hoście jest Pi, a OpenRouter przyjmuje klucz. Przed startem agent sprawdza, czy model jest na liście Pi: `--model` przyjmuje wzorce, więc Pi mogłoby zamiast brakującego modelu uruchomić podobny. Wznowiona sesja wraca do swojego ostatniego modelu, także po usunięciu presetu.
 
+Zapytania do OpenRoutera idą bez limitu długości odpowiedzi: usuwa go [`pi_yolodesk_extension.js`](../../yolodesk-agent/pi_yolodesk_extension.js). Pi prosi o maksimum modelu, np. ok. 940 tys. tokenów dla Kimi, a OpenRouter odrzuca zapytanie błędem 402, gdy środki nie pokrywają całego limitu, nawet jeśli odpowiedź byłaby krótka. Bez limitu w zapytaniu rezerwuje mniej.
+
 Zatwierdzanie przez AAP, katalog startowy i pliki sesji są takie jak dla [Maple](maple.md#zatwierdzanie-przez-aap).
 
 ## Instalacja na VM
