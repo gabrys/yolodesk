@@ -315,6 +315,59 @@ console.log(JSON.stringify(['{KIMI}', 'z-ai/glm-5.1:free', ''].map(openrouterPre
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(result.stdout), ["or-kimi", "or-glm-5.1-free", ""])
 
+    def test_openrouter_model_suggestions_filter_case_insensitively(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        page = yolodesk.UI_HTML
+        source = page[page.index("function openrouterModelMatches("):page.index("function closeOpenrouterModelSuggestions(")]
+        result = subprocess.run([node, "-e", """
+let openrouterSettings = {models: ["anthropic/claude-sonnet", "openai/gpt-5"]};
+""" + source + """
+console.log(JSON.stringify([
+  openrouterModelMatches("CLAUDE"),
+  openrouterModelMatches("gpt"),
+  openrouterModelMatches("")
+]));
+"""], capture_output=True, text=True, timeout=30)
+        self.assertEqual(
+            json.loads(result.stdout),
+            [["anthropic/claude-sonnet"], ["openai/gpt-5"], ["anthropic/claude-sonnet", "openai/gpt-5"]],
+        )
+
+    def test_openrouter_model_suggestion_can_be_selected(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        page = yolodesk.UI_HTML
+        source = page[page.index("function openrouterModelMatches("):page.index("function editOpenrouterPreset(")]
+        result = subprocess.run([node, "-e", """
+let openrouterSettings = {models: ["anthropic/claude-sonnet", "openai/gpt-5"]};
+let openrouterModelSuggestions = [];
+let openrouterModelSuggestionIndex = -1;
+const attributes = {};
+const input = {
+  value: "claude",
+  setAttribute: (name, value) => { attributes[name] = value; },
+  removeAttribute: name => { delete attributes[name]; },
+  focus: () => {},
+  setSelectionRange: (start, end) => { input.selection = [start, end]; }
+};
+const list = {hidden: true, innerHTML: "", replaceChildren() { this.innerHTML = ""; }};
+const document = {getElementById: id => id === "or-preset-model" ? input
+  : id === "or-model-suggestions" ? list : null};
+function esc(value) { return String(value); }
+""" + source + """
+renderOpenrouterModelSuggestions();
+const visible = !list.hidden && list.innerHTML.includes("anthropic/claude-sonnet");
+applyOpenrouterModelSuggestion(0);
+console.log(JSON.stringify({visible, value: input.value, hidden: list.hidden, expanded: attributes["aria-expanded"]}));
+"""], capture_output=True, text=True, timeout=30)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"visible": True, "value": "anthropic/claude-sonnet", "hidden": True, "expanded": "false"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4765,6 +4765,21 @@ UI_HTML = """<!doctype html>
   .or-settings .vm-row { margin-top: 0; }
   .or-settings button { padding: 4px 10px; font-size: 12px; }
   .or-settings label { flex: none; color: var(--muted); }
+  .or-model-picker { position: relative; flex: 1 1 200px; min-width: 0; }
+  .or-model-picker input { width: 100%; }
+  .or-model-suggestions {
+    position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 20;
+    list-style: none; margin: 0; padding: 4px; max-height: min(220px, 30dvh); overflow-y: auto;
+    background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+    box-shadow: 0 8px 24px #0008;
+  }
+  .or-model-suggestions[hidden] { display: none; }
+  .or-model-suggestions li {
+    padding: 6px 8px; border-radius: 4px; cursor: pointer;
+    font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .or-model-suggestions li:hover, .or-model-suggestions li.active { background: #388bfd22; color: #a5d6ff; }
   .vm-row input.or-budget { flex: 0 0 90px; }
   .or-preset { display: flex; align-items: center; gap: 8px; min-height: 32px; }
   .or-preset .meta { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -10488,7 +10503,8 @@ let openrouterEditing = null;  // name of the preset in the form, null for a new
 let openrouterMsg = '';
 let openrouterMsgError = false;
 let openrouterKeySaving = false;
-let openrouterModelsShown = '';
+let openrouterModelSuggestions = [];
+let openrouterModelSuggestionIndex = -1;
 
 async function fetchOpenrouter() {
   try {
@@ -10557,6 +10573,83 @@ function openrouterPresetName(model) {
   return name ? 'or-' + name : '';
 }
 
+function openrouterModelMatches(query) {
+  const needle = query.trim().toLowerCase();
+  return (openrouterSettings?.models || []).filter(model => !needle || model.toLowerCase().includes(needle));
+}
+
+function closeOpenrouterModelSuggestions() {
+  openrouterModelSuggestions = [];
+  openrouterModelSuggestionIndex = -1;
+  const input = document.getElementById('or-preset-model');
+  const list = document.getElementById('or-model-suggestions');
+  if (list) {
+    list.hidden = true;
+    list.replaceChildren();
+  }
+  if (input) {
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
+}
+
+function renderOpenrouterModelSuggestions() {
+  const input = document.getElementById('or-preset-model');
+  const list = document.getElementById('or-model-suggestions');
+  if (!input || !list) return;
+  openrouterModelSuggestions = openrouterModelMatches(input.value);
+  if (!openrouterModelSuggestions.length) {
+    closeOpenrouterModelSuggestions();
+    return;
+  }
+  list.innerHTML = openrouterModelSuggestions.map((model, index) => {
+    const active = index === openrouterModelSuggestionIndex;
+    return `<li id="or-model-opt-${index}" role="option" class="${active ? 'active' : ''}"
+      aria-selected="${active}" title="${esc(model)}" onmousedown="event.preventDefault()"
+      onclick="applyOpenrouterModelSuggestion(${index})">${esc(model)}</li>`;
+  }).join('');
+  list.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+  if (openrouterModelSuggestionIndex >= 0) {
+    const activeId = `or-model-opt-${openrouterModelSuggestionIndex}`;
+    input.setAttribute('aria-activedescendant', activeId);
+    document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' });
+  } else {
+    input.removeAttribute('aria-activedescendant');
+  }
+}
+
+function applyOpenrouterModelSuggestion(index) {
+  const model = openrouterModelSuggestions[index];
+  const input = document.getElementById('or-preset-model');
+  if (model == null || !input) return;
+  input.value = model;
+  closeOpenrouterModelSuggestions();
+  input.focus();
+  input.setSelectionRange(model.length, model.length);
+}
+
+function handleOpenrouterModelKey(event) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!openrouterModelSuggestions.length) renderOpenrouterModelSuggestions();
+    if (!openrouterModelSuggestions.length) return;
+    event.preventDefault();
+    const direction = event.key === 'ArrowDown' ? 1 : -1;
+    const current = openrouterModelSuggestionIndex;
+    openrouterModelSuggestionIndex = current < 0
+      ? (direction > 0 ? 0 : openrouterModelSuggestions.length - 1)
+      : (current + direction + openrouterModelSuggestions.length) % openrouterModelSuggestions.length;
+    renderOpenrouterModelSuggestions();
+  } else if (event.key === 'Enter' && openrouterModelSuggestionIndex >= 0) {
+    event.preventDefault();
+    applyOpenrouterModelSuggestion(openrouterModelSuggestionIndex);
+  } else if (event.key === 'Escape' && openrouterModelSuggestions.length) {
+    event.preventDefault();
+    closeOpenrouterModelSuggestions();
+  }
+}
+
 function editOpenrouterPreset(name) {
   const preset = (openrouterSettings?.presets || []).find(p => p.name === name);
   openrouterEditing = preset ? name : null;
@@ -10592,11 +10685,7 @@ function updateOpenrouterCard() {
     <button type="button" class="ghost" data-name="${esc(p.name)}" onclick="editOpenrouterPreset(this.dataset.name)">Edit</button>
     <button type="button" class="ghost" data-name="${esc(p.name)}" onclick="deleteOpenrouterPreset(this.dataset.name)">Delete</button>
   </div>`).join('') || '<span class="meta">No presets.</span>';
-  const models = (s?.models || []).map(m => `<option value="${esc(m)}"></option>`).join('');
-  if (models !== openrouterModelsShown) {
-    document.getElementById('or-models').innerHTML = models;
-    openrouterModelsShown = models;
-  }
+  if (document.activeElement === document.getElementById('or-preset-model')) renderOpenrouterModelSuggestions();
   document.getElementById('or-preset-save').textContent = openrouterEditing ? 'Save' : 'Add preset';
   document.getElementById('or-preset-cancel').hidden = !openrouterEditing;
   const msg = document.getElementById('or-msg');
@@ -11204,7 +11293,6 @@ function renderVmView(app) {
     vmConfigDirty = false;
     vmGitDirty = false;
     openrouterEditing = null;
-    openrouterModelsShown = '';
     app.innerHTML = `
       <div id="vm-view" class="layout">
         <div class="card">
@@ -11244,8 +11332,16 @@ function renderVmView(app) {
               <span class="meta">The budget only sets the AI usage scale and does not stop running sessions. For a hard limit, set one on the key in OpenRouter.</span>
               <div id="or-presets"></div>
               <div class="vm-row">
-                <input id="or-preset-model" type="text" list="or-models" aria-label="OpenRouter model" placeholder="Model, e.g. ~moonshotai/kimi-latest" autocomplete="off" spellcheck="false">
-                <datalist id="or-models"></datalist>
+                <div class="or-model-picker">
+                  <input id="or-preset-model" type="text" role="combobox" aria-autocomplete="list"
+                    aria-controls="or-model-suggestions" aria-expanded="false" aria-haspopup="listbox"
+                    aria-label="OpenRouter model" placeholder="Model, e.g. ~moonshotai/kimi-latest"
+                    autocomplete="off" autocapitalize="off" spellcheck="false"
+                    oninput="openrouterModelSuggestionIndex = -1; renderOpenrouterModelSuggestions()"
+                    onfocus="renderOpenrouterModelSuggestions()" onblur="closeOpenrouterModelSuggestions()"
+                    onkeydown="handleOpenrouterModelKey(event)">
+                  <ul id="or-model-suggestions" class="or-model-suggestions" role="listbox" hidden></ul>
+                </div>
                 <input id="or-preset-name" type="text" aria-label="Preset name" placeholder="Name: or-…" autocomplete="off" spellcheck="false">
                 <button id="or-preset-save" type="button" class="approve" onclick="saveOpenrouterPreset()">Add preset</button>
                 <button id="or-preset-cancel" type="button" class="ghost" onclick="editOpenrouterPreset(null)" hidden>Cancel</button>
