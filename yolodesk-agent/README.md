@@ -25,6 +25,7 @@ It does not approve tool calls. That needs separate
 | Antigravity | `agy` | yes | yes | yes |
 | GitHub Copilot CLI | `copilot` | yes | yes | fallback |
 | Pi with [Maple](../yolodesk/docs/maple.md) | `pi` | yes | no limits | no |
+| Pi with [OpenRouter](../yolodesk/docs/openrouter.md) | `pi` | yes | yes | paid fallback |
 
 ## Install
 
@@ -35,7 +36,7 @@ directory:
 ```sh
 install -d -m 700 ~/.config/yolodesk-agent
 install -d ~/.local/bin ~/.local/share/yolodesk-agent ~/.config/systemd/user
-install -m 644 ai_usage.py copilot_aap_hook.py pi_yolodesk_extension.js yolodesk_agent.py local_sessions.py review_python.py ypaste.py ~/.local/share/yolodesk-agent/
+install -m 644 ai_usage.py copilot_aap_hook.py pi_review_extension.js pi_yolodesk_extension.js yolodesk_agent.py local_sessions.py review_python.py ypaste.py ~/.local/share/yolodesk-agent/
 install -m 644 yolodesk-agent.service ~/.config/systemd/user/
 install -m 755 ypaste.py ~/.local/bin/ypaste
 ```
@@ -115,7 +116,10 @@ starts the time window of the limit and uses a small part of it.
 
 Yolodesk picks a reviewer based on which agent wrote the script and how much of
 each limit is left. Antigravity (Claude or Gemini) and Claude Code are the
-usual reviewers, with Copilot in reserve. The agent runs one review at a time.
+usual reviewers, with Copilot in reserve. If Pi has an OpenRouter key, GPT,
+Claude and Kimi can review through it too, but as they are
+[billed per review](../yolodesk/docs/openrouter.md#ai-review), subscriptions
+with room to spare go first. The agent runs one review at a time.
 
 The script goes to the reviewer's cloud provider, even if a local model wrote
 it. The verdict is advisory: approval is a separate step in Yolodesk.

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -73,6 +74,56 @@ class ReviewerResponseTests(unittest.TestCase):
         for flag in ("--available-tools=", "--disable-builtin-mcps", "--no-custom-instructions"):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[cmd.index("--model") + 1], yolodesk.REVIEW_CANDIDATES["copilot"][2])
+
+    def test_openrouter_runs_the_exact_model_in_locked_down_pi(self):
+        payload = {"decision": "accept", "explanation": "Prints 1.", "deny_reason": ""}
+        self.assertTrue(review_python.PI_REVIEW_EXTENSION.is_file())
+        self.assertEqual(review_python.OPENROUTER_MODELS, {
+            name: model for name, (_, provider, model) in yolodesk.REVIEW_CANDIDATES.items() if provider == "openrouter"
+        })
+        for agent, model in review_python.OPENROUTER_MODELS.items():
+            for listed in (model, f"{model}-mini"):
+                with self.subTest(agent=agent, listed=listed):
+                    calls = []
+
+                    def run(cmd, **kwargs):
+                        calls.append(cmd)
+                        listing = f"provider  model  context\nopenrouter  {listed}  1M\n"
+                        return subprocess.CompletedProcess(
+                            cmd, 0, listing if "--list-models" in cmd else json.dumps(payload), "")
+
+                    with patch.object(review_python, "_find_bin", return_value="pi"), patch.object(
+                        review_python.subprocess, "run", side_effect=run,
+                    ):
+                        result = review_python.review("print(1)", agent=agent)
+                    if listed != model:
+                        self.assertIn(f"does not offer {model}", result["deny_reason"])
+                        self.assertEqual(len(calls), 1)
+                        continue
+                    self.assertEqual(result, payload)
+                    cmd = calls[1]
+                    self.assertEqual(cmd[cmd.index("--model") + 1], f"openrouter/{model}")
+                    self.assertEqual(cmd[cmd.index("--extension") + 1], str(review_python.PI_REVIEW_EXTENSION))
+                    for flag in ("--print", "--no-session", "--no-tools", "--no-mcp", "--no-extensions",
+                                 "--no-context-files", "--no-approve"):
+                        self.assertIn(flag, cmd)
+
+    def test_openrouter_requests_avoid_providers_that_store_the_script(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        with TemporaryDirectory() as tmp:
+            module = Path(tmp) / "extension.mjs"
+            shutil.copy(review_python.PI_REVIEW_EXTENSION, module)
+            script = f"""import extension from {json.dumps(module.as_uri())};
+let handler;
+extension({{on: (name, fn) => {{ if (name === "before_provider_request") handler = fn; }}}});
+console.log(JSON.stringify(handler({{payload: {{model: "m", max_tokens: 1, max_completion_tokens: 2}}}})));"""
+            result = subprocess.run([node, "--input-type=module", "-e", script],
+                                    capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {"model": "m", "provider": {"zdr": True, "data_collection": "deny"}})
 
     def test_invalid_response_fails_closed(self):
         for payload in (

@@ -1844,18 +1844,26 @@ AGENT_PRESETS: dict[str, tuple[str, str, str | None]] = {
 # Runtimes of reported sessions (local_sessions.SESSION_RUNTIMES in yolodesk-agent).
 SESSION_RUNTIMES = ("codex", "claude", "antigravity", "copilot", "pi")
 # Reviewer candidates: review mode -> (CLI, usage provider, model). Models
-# match REVIEW_MODELS, CLAUDE_CODE_MODEL and COPILOT_MODEL in yolodesk-agent/review_python.py.
-# agy no longer offers GPT models, so there is no agy GPT reviewer.
+# match REVIEW_MODELS, CLAUDE_CODE_MODEL, COPILOT_MODEL and OPENROUTER_MODELS in
+# yolodesk-agent/review_python.py. agy no longer offers GPT models, so there is no agy GPT reviewer.
 REVIEW_CANDIDATES: dict[str, tuple[str, str, str]] = {
     "claude": ("agy", "agy", "claude-sonnet-5-5-medium"),
     "gemini": ("agy", "agy", "gemini-4-hydrogen-low"),
     "claude-code": ("claude-code", "claude", "sonnet"),
     "copilot": ("copilot", "copilot", "auto"),
+    "or-gpt": ("pi", "openrouter", "openai/gpt-6.2-sol"),
+    "or-claude": ("pi", "openrouter", "anthropic/claude-sonnet-5.6"),
+    "or-kimi": ("pi", "openrouter", "~moonshotai/kimi-latest"),
 }
-# Copilot picks its own model, possibly a weak one, so it costs a point, and
-# without a measured quota (not installed or signed out) it is not used at all.
-REVIEW_RESERVES = {"copilot"}
-REVIEW_RESERVE_PENALTY = 1
+# Extra penalty and its reason. Copilot picks its own model, possibly a weak one;
+# OpenRouter bills every review instead of using a subscription. Without measured
+# usage (not installed, signed out or no API key) they are not used at all.
+REVIEW_RESERVES: dict[str, tuple[int, str]] = {
+    "copilot": (1, "reserve"),
+    "or-gpt": (1, "paid per review"),
+    "or-claude": (1, "paid per review"),
+    "or-kimi": (1, "paid per review"),
+}
 # Request runtime -> (CLI, model family when the runtime fixes it).
 REVIEW_PRODUCERS: dict[str, tuple[str, str | None]] = {
     "claude-code": ("claude-code", "claude"),
@@ -1980,8 +1988,8 @@ def review_penalties(
 
     +1 for the CLI that produced the code, +1 for its model family, +1 above
     60% usage or ahead of weekly pace and a prohibitive +100 above 80%;
-    unknown usage counts +1, a model the plan does not offer +1000. A reserve
-    reviewer costs +1 more, and +1000 when its usage is unknown.
+    unknown usage counts +1, a model the plan does not offer +1000. Reserve and
+    paid reviewers cost +1 more, and +1000 when their usage is unknown.
     """
     producer_cli, family = REVIEW_PRODUCERS.get(runtime, (runtime, None))
     if model:
@@ -1994,7 +2002,8 @@ def review_penalties(
         if family is not None and model_family(candidate_model) == family:
             score, why = score + 1, why + ["same model family"]
         if agent in REVIEW_RESERVES:
-            score, why = score + REVIEW_RESERVE_PENALTY, why + ["reserve"]
+            penalty, reason = REVIEW_RESERVES[agent]
+            score, why = score + penalty, why + [reason]
         used = quota_used(data, provider, candidate_model)
         if model_offered(data, provider, candidate_model) is False:
             score, why = score + REVIEW_UNAVAILABLE_PENALTY, why + ["not on plan"]
@@ -2034,7 +2043,11 @@ def choose_review_agent(
         name: entry for name, entry in all_penalties.items()
         if provider_available(data, REVIEW_CANDIDATES[name][1])
     } or all_penalties
-    skipped = [name for name in all_penalties if name not in penalties]
+    # OpenRouter is optional, so its absence is not worth a note.
+    skipped = [
+        name for name in all_penalties
+        if name not in penalties and REVIEW_CANDIDATES[name][1] != "openrouter"
+    ]
     best = min(score for score, _ in penalties.values())
     previous = [name for name in previous or [] if name in penalties]
     pool = penalties
@@ -6237,6 +6250,8 @@ function reviewBy(review) {
   if (agent === 'gemini') return ' by agy (Gemini)';
   if (agent === 'claude-code') return ' by Claude Code';
   if (agent === 'copilot') return ' by Copilot';
+  const paid = { 'or-gpt': 'GPT', 'or-claude': 'Claude', 'or-kimi': 'Kimi' }[agent];
+  if (paid) return ` by OpenRouter (${paid})`;
   return agent ? ` by ${agent}` : '';
 }
 

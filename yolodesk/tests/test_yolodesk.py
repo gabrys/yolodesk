@@ -1415,6 +1415,42 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(picks("copilot", "claude-sonnet-5-5", 10, group(1)), {"gemini"})
         self.assertEqual(picks("copilot", "mai-code-2-flash", 10, group(1)), {"claude", "gemini", "claude-code"})
 
+    def test_openrouter_reviewers_are_paid_and_need_a_key(self) -> None:
+        paid = {"or-gpt", "or-claude", "or-kimi"}
+
+        def group(used: float) -> dict:
+            return {"error": None, "groups": [
+                {"name": "x", "models": ["*"], "windows": [{"label": "Weekly", "used_percent": used}]}]}
+
+        def picks(runtime: str, model: str | None, others: float, openrouter: dict | None,
+                  previous: list[str] | None = None) -> set[str]:
+            tied: list[str] = []
+            data = {"providers": {"agy": group(others), "claude": group(others)}}
+            if openrouter is not None:
+                data["providers"]["openrouter"] = openrouter
+            yolodesk.choose_review_agent(
+                runtime, data, model, previous=previous, choice=lambda o: tied.extend(o) or o[0])
+            return set(tied)
+
+        # Subscriptions with room go first; full ones give way, to another model family.
+        self.assertEqual(picks("codex", None, 10, group(1)), {"claude", "gemini", "claude-code"})
+        self.assertEqual(picks("codex", None, 90, group(1)), {"or-claude", "or-kimi"})
+        self.assertEqual(picks("claude-code", None, 90, group(1)), {"or-gpt", "or-kimi"})
+        self.assertEqual(picks("pi", "~moonshotai/kimi-latest", 90, group(1)), {"or-gpt", "or-claude"})
+        # A re-review may cost one point more, so it can be a paid one.
+        self.assertEqual(picks("claude-code", None, 10, group(1), ["gemini"]), {"claude", "or-gpt", "or-kimi"})
+        # Above 80% of the budget is prohibitive for them too.
+        self.assertFalse(paid & picks("codex", None, 70, group(81)))
+        self.assertFalse(paid & picks("codex", None, 90, group(90)))
+        # No key, a rejected one or an agent that does not report OpenRouter: never used.
+        for missing in (None, {"error": "Not logged in", "groups": []}):
+            self.assertFalse(paid & picks("codex", None, 90, missing))
+        for data in (None, {"providers": {name: {"error": "Not logged in", "groups": []}
+                                          for name in ("agy", "claude", "copilot", "openrouter")}}):
+            tied: list[str] = []
+            yolodesk.choose_review_agent("codex", data, choice=lambda o: tied.extend(o) or o[0])
+            self.assertFalse(paid & set(tied))
+
     def test_agent_presets_map_to_their_quota_groups(self) -> None:
         data = {"providers": {
             "agy": {"error": None, "groups": [

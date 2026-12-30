@@ -32,6 +32,14 @@ CLAUDE_CODE_MODEL = "sonnet"
 # Reserve reviewer on the Copilot subscription. Free plans only offer "auto".
 COPILOT_AGENT = "copilot"
 COPILOT_MODEL = "auto"
+# Reviewers paid per request with the OpenRouter key stored in Pi.
+OPENROUTER_MODELS = {
+    "or-gpt": "openai/gpt-6.2-sol",
+    "or-claude": "anthropic/claude-sonnet-5.6",
+    "or-kimi": "~moonshotai/kimi-latest",
+}
+PI_REVIEW_EXTENSION = Path(__file__).resolve().with_name("pi_review_extension.js")
+PI_LIST_TIMEOUT_SECONDS = 20
 VERDICT_SCHEMA = json.dumps({
     "type": "object",
     "properties": {
@@ -88,6 +96,20 @@ def _reviewer_cmd(agent: str, prompt: str) -> tuple[list[str] | None, str]:
             "--session-id", str(uuid.uuid4()),
             "-p", prompt,
         ], "copilot"
+    if agent in OPENROUTER_MODELS:
+        pi_bin = _find_bin("pi")
+        if not pi_bin:
+            return None, "pi"
+        # No tools, session, MCP servers, project files or extensions but ours,
+        # which keeps the script away from providers that store it.
+        return [
+            pi_bin, "--print", "--no-session", "--no-tools", "--no-mcp", "--no-extensions",
+            "--extension", str(PI_REVIEW_EXTENSION), "--no-skills", "--no-prompt-templates",
+            "--no-context-files", "--no-approve", "--offline",
+            "--system-prompt", "You are a security reviewer.",
+            "--model", f"openrouter/{OPENROUTER_MODELS[agent]}", "--thinking", "low",
+            "--", prompt,
+        ], "pi"
     model = REVIEW_MODELS.get(LEGACY_AGENTS.get(agent, agent))
     if model is None:
         raise ValueError(f"Unsupported review mode: {agent}")
@@ -100,6 +122,16 @@ def _reviewer_cmd(agent: str, prompt: str) -> tuple[list[str] | None, str]:
         "--model", model, "--output-format", "json",
         "--print", prompt,
     ], "agy"
+
+
+def _check_openrouter_model(pi_bin: str, model: str) -> None:
+    """Pi takes --model as a pattern and would run a similar model instead of a missing one."""
+    proc = subprocess.run(
+        [pi_bin, "--offline", "--no-extensions", "--list-models", "openrouter"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PI_LIST_TIMEOUT_SECONDS,
+    )
+    if not any(line.split()[:2] == ["openrouter", model] for line in proc.stdout.splitlines()):
+        raise RuntimeError(f"Pi does not offer {model} on OpenRouter; check the key in Accounts")
 
 
 def _delete_copilot_session(cmd: list[str]) -> None:
@@ -208,6 +240,8 @@ def review(
     _log(f"Running {cli} (timeout={REVIEW_TIMEOUT_SECONDS}s): {shlex.join(cmd[:-1])}")
     t0 = time.monotonic()
     try:
+        if agent in OPENROUTER_MODELS:
+            _check_openrouter_model(cmd[0], OPENROUTER_MODELS[agent])
         with tempfile.TemporaryDirectory(prefix="yolodesk-review-") as run_dir:
             proc = subprocess.run(
                 cmd,
@@ -215,7 +249,7 @@ def review(
                 stdin=subprocess.DEVNULL,
                 text=True,
                 capture_output=True,
-                timeout=REVIEW_TIMEOUT_SECONDS,
+                timeout=REVIEW_TIMEOUT_SECONDS - (time.monotonic() - t0),  # less the model check
             )
     except subprocess.TimeoutExpired:
         elapsed = time.monotonic() - t0
@@ -287,9 +321,10 @@ def main() -> int:
         action="store_true",
         help="Print verbose diagnostic logs to stderr.",
     )
-    parser.add_argument("--agent", choices=(*REVIEW_MODELS, *LEGACY_AGENTS, CLAUDE_CODE_AGENT, COPILOT_AGENT), default="claude",
-                        help="Model family used by agy, claude-code for `claude -p`, or copilot (default: claude; "
-                             "gpt and codex are legacy aliases for claude).")
+    parser.add_argument("--agent", choices=(*REVIEW_MODELS, *LEGACY_AGENTS, CLAUDE_CODE_AGENT, COPILOT_AGENT,
+                                            *OPENROUTER_MODELS), default="claude",
+                        help="Model family used by agy, claude-code for `claude -p`, copilot, or or-... for "
+                             "OpenRouter through Pi (default: claude; gpt and codex are legacy aliases for claude).")
     parser.add_argument("--cwd", help="Working directory the script will run in (shown to the reviewer).")
     parser.add_argument("--script-args", type=json.loads, default=[],
                         help="JSON list of the script's command-line arguments (shown to the reviewer).")

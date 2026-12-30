@@ -22,10 +22,34 @@ Zapytania do OpenRoutera idą bez limitu długości odpowiedzi: usuwa go [`pi_yo
 
 Zatwierdzanie przez AAP, katalog startowy i pliki sesji są takie jak dla [Maple](maple.md#zatwierdzanie-przez-aap).
 
+## AI review
+
+Gdy OpenRouter przyjmuje klucz, skrypty mogą recenzować także `or-gpt` (`openai/gpt-6.2-sol`), `or-claude` (`anthropic/claude-sonnet-5.6`) i `or-kimi` (`~moonshotai/kimi-latest`). Bez klucza nie są brane pod uwagę. Modele są stałe: `REVIEW_CANDIDATES` w [`yolodesk.py`](../yolodesk.py) i `OPENROUTER_MODELS` w [`review_python.py`](../../yolodesk-agent/review_python.py). Presety o tych samych nazwach dotyczą tylko sesji.
+
+Każda recenzja jest płatna, więc ci recenzenci dostają dodatkowy punkt kary. Poza tym obowiązują ich zwykłe zasady: punkt powyżej 60% budżetu tygodniowego lub przy zbyt szybkim wydawaniu, 100 punktów powyżej 80%. W praktyce wchodzą, gdy subskrypcje są mocno zużyte, albo przy ponownej recenzji.
+
+Recenzję wykonuje Pi bez narzędzi i bez zapisu sesji. [`pi_review_extension.js`](../../yolodesk-agent/pi_review_extension.js) usuwa limit odpowiedzi i ustawia `zdr` oraz `data_collection: "deny"`, więc skrypt nie trafia do dostawców, którzy przechowują dane lub na nich trenują. OpenRouter dopuszcza przy tym dostawców przechowujących dane tylko w celu wykrywania nadużyć, chyba że na koncie ustawiono „ZDR only”.
+
+### Szacowany koszt recenzji
+
+Szacunek, nie pomiar. Typowy skrypt: 2 tys. tokenów wejścia i 1 tys. wyjścia razem z rozumowaniem. Duży: 30 tys. i 2 tys. Ceny z OpenRoutera z 30.12.2026.
+
+| Recenzent | Model | Cena za 1M tokenów (wej./wyj.) | Typowy skrypt | Duży skrypt | Płatność |
+|---|---|---|---|---|---|
+| `or-gpt` | GPT-6.2 Sol | $2 / $10 | $0,014 | $0,08 | budżet OpenRouter |
+| `or-claude` | Claude Sonnet 5.6 | $2 / $10 | $0,014 | $0,08 | budżet OpenRouter |
+| `or-kimi` | Kimi (najnowszy) | od $0,19 / $15,90 | od $0,016 | od $0,04 | budżet OpenRouter |
+| `claude` | Claude Sonnet 5.5 przez agy | $2 / $10 | $0 (równowartość $0,014) | $0 (równowartość $0,08) | limit Antigravity |
+| `gemini` | Gemini 4 Hydrogen przez agy | $1,50 / $7,50 | $0 (równowartość $0,011) | $0 (równowartość $0,06) | limit Antigravity |
+| `claude-code` | Claude Sonnet | $2 / $10 | $0 (równowartość $0,014) | $0 (równowartość $0,08) | limit Claude Code |
+| `copilot` | wybiera Copilot | nieznana | $0 | $0 | limit Copilota |
+
+Równowartość to cena tych samych tokenów w OpenRouterze, bez instrukcji systemowych dodawanych przez CLI. Cena Kimi zależy od dostawcy, do którego trafi zapytanie. Budżet $10 wystarcza na ok. 600–700 typowych recenzji tygodniowo, o ile nie zużywają go sesje.
+
 ## Instalacja na VM
 
 Pi instaluje krok `pi` w `[[boot.steps]]`. Istniejąca VM z własnym `config.toml` go nie ma: trzeba go skopiować z `DEFAULT_CONFIG_TOML` w [`vm_builder.py`](../vm_builder.py) i zrestartować VM. Nie jest potrzebny, jeśli Pi zainstalował już starszy krok `maple`.
 
 ## Aktualizacja
 
-Najpierw serwer Yolodesk, potem yolodesk-agent.
+Najpierw serwer Yolodesk, potem yolodesk-agent. Wyjątkiem jest wersja, która dodaje recenzentów `or-...`: tu najpierw yolodesk-agent, bo starszy ich nie zna i recenzja kończy się błędem.
