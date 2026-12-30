@@ -6086,7 +6086,17 @@ function renderCallBody(req, target, key, meta = '') {
     ? callSummary(req)
     : { text: target.command, copyText: target.command, copyLabel: 'Copy command' };
   // Use the full text for copying, including when the history preview is clipped.
-  const body = isPython(target) ? renderPythonScript(target.python_script) : `<pre class="call-cmd">${esc(info.text)}</pre>`;
+  const command = `<pre class="call-cmd">${esc(info.text)}</pre>`;
+  let body = isPython(target) ? renderPythonScript(target.python_script) : command;
+  // The code of a submitted script is not part of the command, so show both. In the
+  // history, a run of an accepted script keeps the code folded: its submission shows it.
+  if (isPython(target) && target.script_id) {
+    if (target.tool !== 'ypaste' && key.startsWith('h-')) {
+      const box = esc('script-' + key);
+      body = `<details class="full-cmd-box" ${openScripts.has('script-' + key) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('${box}'); else openScripts.delete('${box}')"><summary>Script</summary>${body}</details>`;
+    }
+    body = command + body;
+  }
   const buttons = [copyBtn(key + '-cmd', info.copyLabel, info.copyText)];
   if (isPython(target)) buttons.push(copyBtn(key + '-py', 'Copy script', target.python_script));
   if (target !== req) buttons.push(copyBtn(key + '-full', 'Copy full command', formatArgs(req)));
