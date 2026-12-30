@@ -250,6 +250,11 @@ Run from this directory:
 python3 -m unittest discover -s tests -v
 ```
 
+`tests/test_ui.py` clicks through the web UI in a mobile-sized Chromium or Chrome,
+against a server inside the test process. It is skipped when neither browser is
+installed, except in CI (`CI` is set), where that is an error. If a test fails, the
+error names a directory with a screenshot and the page.
+
 `tests/test_qemu_onboarding.py` is skipped by default. It goes through the
 first-use setup in a mobile-sized Chromium and boots a real VM, with Yolodesk in a
 throwaway container. A script in the VM stands in for the GitHub CLI, so no account
