@@ -147,7 +147,7 @@ def _build_prompt(code: str, cwd: str | None = None) -> str:
         "That way of running it is expected and fine.\n"
         "\n"
         "Reject it if it:\n"
-        "- deletes/overwrites important files, steals secrets or data, contacts external hosts, "
+        "- deletes/overwrites important files, steals secrets or data, contacts suspicious hosts, "
         "adds backdoors, changes system config, or hides its intent;\n"
         "- executes further code dynamically: exec/eval/compile, getattr/__builtins__ tricks, generated or decoded code, "
         "or code strings handed to a shell or another interpreter (subprocess with sh -c / python -c, shell=True). "
