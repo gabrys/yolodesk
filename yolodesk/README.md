@@ -33,8 +33,10 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   allow `find *` plus ask `find * -delete *`. Set the action when editing a rule.
   An `ask` rule can have a deny reason, which the agent gets unless you type
   another one. If nobody responds, the countdown denies such calls.
-- **Bundled rules.** Default rules for common read-only commands ship in
-  `bundled_rules.json`. Yolodesk never writes to that file; only updates change it.
+- **Bundled rules.** Default rules ship in `bundled_rules.json`. Most cover common
+  read-only commands, but some are broad: `docker *`, `sed *`,
+  `python3 -m unittest *` and read/write access to `/home/flynn/git`.
+  Yolodesk never writes to that file; only updates change it.
   The Rules tab marks them as "bundled". Copy and edit one to add your own rule;
   the usual precedence applies.
 - **A safe shell subset.** Commands are parsed but never evaluated. Chains,

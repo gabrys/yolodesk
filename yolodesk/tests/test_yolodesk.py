@@ -2645,12 +2645,36 @@ class YolodeskTest(unittest.TestCase):
             ("rg x", "allow"), ("rg --pre=./x y", "ask"), ("rg --pre ./x y", "ask"), ("rg --hostname-bin ./x y", "ask"),
             ("git diff HEAD", "allow"), ("git diff --output=x", "ask"), ("git log -p --output x", "ask"),
             ("git show --output=x HEAD", "ask"), ("git push", None), ("python3 x.py", None),
+            ("cat x", "allow"), ("head -5 x", "allow"), ("tail -n 5 x", "allow"), ("sleep 5", "allow"),
+            ("sed -n 1,5p x", "allow"), ("sed -i s/a/b/ x", "allow"),
+            ("python3 -m unittest discover -s tests", "allow"), ("python3 -m http.server", None),
+            ("git merge-base main HEAD", "allow"), ("git describe --tags", "allow"),
+            ("git branch --show-current", "allow"), ("git branch -D x", None),
+            ("git remote -v", "allow"), ("git remote add x y", None),
+            ("git stash list", "allow"), ("git stash drop", None),
+            ("gh pr view 1", "allow"), ("gh pr list", "allow"), ("gh pr diff 1", "allow"), ("gh pr checks 1", "allow"),
+            ("gh pr merge 1", None), ("gh run view 1 --log", "allow"), ("gh run list", "allow"), ("gh run rerun 1", None),
+            ("gh issue view 1", "allow"), ("gh issue list", "allow"), ("gh api -X DELETE x", None),
+            ("docker ps -a", "allow"), ("docker images", "allow"), ("docker logs x", "allow"),
+            ("docker compose up -d", "allow"),
         ):
             with self.subTest(command=command):
                 self.assertEqual(action(command), expected)
 
+        for tool, arguments, expected in (
+            ("rg", {"pattern": "x", "path": "/etc"}, "bundled-tool-grep"),
+            ("Read", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
+            ("Edit", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
+            ("Write", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
+            ("Write", {"file_path": "/home/flynn/github/x"}, None),
+            ("Read", {"file_path": "/home/flynn/.ssh/id_rsa"}, None),
+        ):
+            with self.subTest(tool=tool, arguments=arguments):
+                rule = store.match(tool, arguments)
+                self.assertEqual(rule and rule.id, expected)
+
         rules = store.list_rules()
-        self.assertTrue(rules and all(r["bundled"] and r["tool"] == "run" for r in rules))
+        self.assertTrue(rules and all(r["bundled"] for r in rules))
         self.assertEqual(len({r["id"] for r in rules}), len(rules))
         # Hits are kept in rule-hits.json and survive a restart.
         self.assertFalse(path.exists())
