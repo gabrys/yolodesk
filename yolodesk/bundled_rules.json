@@ -37,6 +37,6 @@
   {"id": "bundled-env-tz", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "TZ=*"},
   {"id": "bundled-env-pythonunbuffered", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "PYTHONUNBUFFERED=*"},
 
-  {"id": "bundled-ypaste-put", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ypaste put *"},
-  {"id": "bundled-ypaste-python", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -I <ypaste>"}
+  {"id": "bundled-yscript-review", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "yscript review *"},
+  {"id": "bundled-yscript-python", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -I <yscript>"}
 ]

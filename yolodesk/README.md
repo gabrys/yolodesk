@@ -40,7 +40,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 - **AI review of Python.** Yolodesk queues longer `python3 -c '…'` scripts
   for the [Yolodesk Agent](../yolodesk-agent/README.md), which runs the selected
   reviewer CLI and reports its verdict. Agents submit script files from `/tmp`
-  with `ypaste put` and run the accepted code by its hash; see
+  with `yscript review` and run the accepted code by its ID; see
   [Submitted scripts](docs/yolodesk-shell.md#submitted-scripts).
 - **History, AI usage, and Sessions** in the Web UI. Sessions shows up to 20
   local Codex, Claude Code, and Antigravity sessions reported by Yolodesk Agent.

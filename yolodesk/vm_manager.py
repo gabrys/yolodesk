@@ -371,8 +371,8 @@ set -euo pipefail
 
 install -d -m 0755 /opt/yolodesk/agent
 install -d -m 0700 -o flynn -g flynn /etc/yolodesk-agent
-if [ -f /opt/yolodesk/agent/ypaste.py ]; then
-  install -D -m 0755 /opt/yolodesk/agent/ypaste.py /opt/yolodesk/bin/ypaste
+if [ -f /opt/yolodesk/agent/yscript.py ]; then
+  install -D -m 0755 /opt/yolodesk/agent/yscript.py /opt/yolodesk/bin/yscript
 fi
 
 cat > /etc/yolodesk-agent/agent.env <<'EOF'

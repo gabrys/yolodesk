@@ -25,7 +25,7 @@ Supported syntax:
   (such as `bash -ec` or `bash -l -c`) are not unpacked and stay one command.
 - `2>&1`, `1>&2`, and output redirections to `/dev/null`. These remain visible
   in the original command but are ignored when matching command prefixes.
-- `<(ypaste get ID)`, which runs a [submitted script](#submitted-scripts). It is
+- `<(yscript get ID)`, which runs a [submitted script](#submitted-scripts). It is
   the only supported process substitution.
 - Inline `python3 -c '…'` scripts. Scripts with more than 3 lines or more than 200 characters are reviewed
   automatically and have a single Accept button for one-time approval. They appear
@@ -42,30 +42,33 @@ because it could change between the approval and the run. The agent submits it
 instead:
 
 ```sh
-ypaste put /tmp/script.py                  # ACCEPTED, REJECTED: reason, or PENDING
-ypaste wait ID                             # after PENDING: keep waiting for the decision
-python3 -I <(ypaste get ID)                # run an accepted script
-python3 -I <(ypaste get ID) --flag value   # needs another review
+yscript review /tmp/script.py              # ACCEPTED, REJECTED: reason, or PENDING
+python3 -I <(yscript get ID)               # run an accepted script
+python3 -I <(yscript get ID) --flag value  # needs its own approval
 ```
 
-- The ID is the SHA-256 of the code. `ypaste get` returns only accepted scripts
-  and checks the hash, so later changes to the file have no effect.
-- `ypaste put` queues the script for an AI review and your decision, like long
-  inline Python. Rules never decide it.
-- Acceptance lasts 12 hours or until Yolodesk restarts. The **Rules** tab lists
+- Yolodesk stores the submitted code under a random 6-character ID, which stands
+  for that code only. `yscript get` returns the stored code and only if it was
+  accepted, so later changes to the file have no effect.
+- `yscript review` queues the script for an AI review and your decision, like long
+  inline Python. Rules never decide it. After PENDING, the same command keeps
+  waiting for the same decision.
+- Acceptance lasts 12 hours or until Yolodesk restarts, which also drops scripts
+  still waiting for a decision. The **Rules** tab lists
   accepted scripts, where you can also revoke them.
-- Acceptance covers runs without arguments in the directory the script was
-  submitted from. Arguments or another directory mean a new one-time review.
+- Acceptance covers the code. Running it is an ordinary command, decided by the
+  command rules below and without an AI review; its card links to the script in
+  **Rules**.
 - The script runs from a pipe: `__file__` does not point to the original file,
   and because of `-I` modules next to it cannot be imported. It needs bash or
   zsh; `sh` has no process substitution.
 - The review covers only the submitted code, not the project files it imports or
   runs. Deny rules for commands do not apply inside the script.
 
-In command rules, the token `<ypaste>` stands for `<(ypaste get ID)`. No `*`
+In command rules, the token `<yscript>` stands for `<(yscript get ID)`. No `*`
 matches it, whatever the rule's action, so only rules that name it apply. The
-bundled rule `python3 -I <ypaste>` allows runs without arguments;
-`python3 -I <ypaste> --verbose` would also allow that one argument, for every
+bundled rule `python3 -I <yscript>` allows runs without arguments;
+`python3 -I <yscript> --verbose` would also allow that one argument, for every
 accepted script. A rule never replaces the acceptance of the script itself.
 
 Direct calls (`python3 /tmp/x.py`), shell scripts in these directories and code

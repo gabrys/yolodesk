@@ -619,22 +619,22 @@ class QemuOnboardingTests(unittest.TestCase):
         )
 
     def _check_submitted_script(self, server: Yolodesk) -> None:
-        """`ypaste` in the VM reaches the server through the agent, and runs what was accepted."""
+        """`yscript` in the VM reaches the server through the agent, and runs what was accepted."""
         server.guest(
             "echo 'import sys; print(\"accepted\", sys.argv[1:])' > /tmp/demo.py; "
-            "nohup ypaste put /tmp/demo.py > /tmp/put.log 2>&1 < /dev/null &"
+            "nohup yscript review /tmp/demo.py > /tmp/review.log 2>&1 < /dev/null &"
         )
 
         def submitted() -> list[dict]:
-            return [item for item in server.get("/api/ui/state")["pending"] if item["tool"] == "ypaste"]
+            return [item for item in server.get("/api/ui/state")["pending"] if item["tool"] == "yscript"]
 
         # No reviewer CLI is signed in, so the script shows up without a verdict.
         request, = wait_for(submitted, timeout=80, what="the submitted script")
-        run = f"python3 -I <(ypaste get {request['script_id']}) 'a b'"
+        run = f"python3 -I <(yscript get {request['script_id']}) 'a b'"
         self.assertIn("not accepted", server.guest(f"{run} 2>&1 || true"))
         server.post(f"/api/ui/requests/{request['id']}/decision", {"decision": "approved"})
         wait_for(
-            lambda: "ACCEPTED" in server.guest("cat /tmp/put.log"), timeout=30, what="ypaste to report the decision",
+            lambda: "ACCEPTED" in server.guest("cat /tmp/review.log"), timeout=30, what="yscript to report the decision",
         )
         self.assertEqual(server.guest(f"echo 'print(1)' > /tmp/demo.py; {run}"), "accepted ['a b']")
 
@@ -650,7 +650,15 @@ class QemuOnboardingTests(unittest.TestCase):
         browser.click(".rules-nav button", "Copy JSON")
         state = server.get("/api/ui/state")
         self.assertEqual(json.loads(browser.evaluate("window.copiedText")), state["rules"])
-        self.assertEqual(len(state["scripts"]), 1)  # accepted earlier, and not part of the export
+        script, = state["scripts"]  # accepted earlier, and not part of the export
+
+        # The script in a command links to its code here.
+        command = f"python3 -I <(yscript get {script['id']}) --flag"
+        folded = f"document.querySelector('#rule-script-{script['id']} details').open"
+        self.assertFalse(browser.evaluate(folded))
+        browser.evaluate(f"document.body.insertAdjacentHTML('beforeend', linkScripts(esc({json.dumps(command)})))")
+        browser.click("body > a", f"<(yscript get {script['id']})")
+        self.assertTrue(browser.evaluate(folded))
 
     def _connect_github(self, server: Yolodesk, browser: Browser) -> None:
         server.guest(
