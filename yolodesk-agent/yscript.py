@@ -19,7 +19,7 @@ import stat
 import sys
 import time
 
-MAX_SCRIPT_BYTES = 100_000  # SCRIPT_MAX_BYTES in yolodesk/yolodesk.py
+MAX_SCRIPT_BYTES = 100_000  # SCRIPT_MAX_BYTES in yolodesk_server/approvals.py
 TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")
 # Agent CLIs cut off long commands (Claude Code after 2 minutes by default).
 WAIT_SECONDS = 90

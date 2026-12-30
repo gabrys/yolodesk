@@ -14,7 +14,26 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-import yolodesk
+import uuid
+from yolodesk_server.approvals import (
+    ApprovalHub,
+    SCRIPT_MAX_PENDING,
+    SCRIPT_TTL_SECONDS,
+    YSCRIPT_UNKNOWN_REASON,
+)
+from yolodesk_server.rules import BUNDLED_RULES_PATH, Rule, RuleStore
+from yolodesk_server.shell import (
+    PIPED_CODE_REASON,
+    TEMP_PYTHON_REASON,
+    TEMP_SHELL_REASON,
+    UnsupportedShell,
+    YscriptWord,
+    _command_matches_prefix,
+    _has_yscript,
+    parse_shell_command,
+    part_directories,
+)
+from yolodesk_server.web import make_handler
 
 AGENT_DIR = Path(__file__).resolve().parents[2] / "yolodesk-agent"
 with patch.object(sys, "path", [str(AGENT_DIR), *sys.path]):
@@ -32,9 +51,9 @@ class HubCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        self.rules = yolodesk.RuleStore(self.tmp / "rules.json", yolodesk.BUNDLED_RULES_PATH)
+        self.rules = RuleStore(self.tmp / "rules.json", BUNDLED_RULES_PATH)
         # Reviews only become jobs, so no reviewer runs.
-        self.hub = yolodesk.ApprovalHub(self.rules, remote_review=True)
+        self.hub = ApprovalHub(self.rules, remote_review=True)
         self.hub._script_ids[sha256(CODE.encode()).digest()] = ID
 
     def request(self, command, cwd="/work"):
@@ -57,14 +76,14 @@ class HubCase(unittest.TestCase):
 
 class ParserTests(unittest.TestCase):
     def test_substitution_is_one_special_word(self):
-        part, = yolodesk.parse_shell_command(RUN + " --flag value 2>&1")
+        part, = parse_shell_command(RUN + " --flag value 2>&1")
         self.assertEqual(part.words, ["python3", "-I", "<yscript>", "--flag", "value"])
-        self.assertIsInstance(part.words[2], yolodesk.YscriptWord)
+        self.assertIsInstance(part.words[2], YscriptWord)
         self.assertEqual(part.words[2].script_id, ID)
         for command in (f"timeout 5 {RUN}", f"cat data | {RUN} | head -1", f"cd /x && {RUN}", f"bash -c '{RUN}'"):
             with self.subTest(command=command):
-                words = [w for p in yolodesk.parse_shell_command(command) for w in p.words]
-                self.assertTrue(yolodesk._has_yscript(words))
+                words = [w for p in parse_shell_command(command) for w in p.words]
+                self.assertTrue(_has_yscript(words))
 
     def test_other_substitutions_and_forms_are_rejected(self):
         sub = f"<(yscript get {ID})"
@@ -75,11 +94,11 @@ class ParserTests(unittest.TestCase):
             f"python3 -I x.py {sub}", f"python3 -I {sub} {sub}", f"X=1 {RUN}", f"env X=1 {RUN}", f"env -C /x {RUN}",
             f"X=1 bash -c '{RUN}'", f"cat x | xargs {RUN}", f"cat x | xargs --unknown {RUN}", sub, f"X={sub} ls",
         ):
-            with self.subTest(command=command), self.assertRaises(yolodesk.UnsupportedShell):
-                yolodesk.parse_shell_command(command)
+            with self.subTest(command=command), self.assertRaises(UnsupportedShell):
+                parse_shell_command(command)
 
     def test_only_the_token_matches(self):
-        matches = yolodesk._command_matches_prefix
+        matches = _command_matches_prefix
         self.assertTrue(matches(RUN, "python3 -I <yscript>"))
         self.assertTrue(matches(RUN + " -v", "python3 -I <yscript> *"))
         self.assertTrue(matches(RUN + " -v", "python3 * <yscript> -v"))
@@ -93,7 +112,7 @@ class ParserTests(unittest.TestCase):
 
     def test_directories(self):
         def last(command, cwd="/a"):
-            return yolodesk.part_directories(yolodesk.parse_shell_command(command), cwd)[-1]
+            return part_directories(parse_shell_command(command), cwd)[-1]
 
         for command, expected in (
             ("ls", "/a"), ("cd b && ls", "/a/b"), ("cd /b && cd .. && ls | wc", "/"), ("cd b; ls", None),
@@ -107,9 +126,9 @@ class ParserTests(unittest.TestCase):
 
 class HubTests(HubCase):
     def test_accepted_script_runs_repeatedly_without_arguments(self):
-        self.assertDenied(RUN, yolodesk.YSCRIPT_UNKNOWN_REASON)
+        self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
         self.assertEqual(self.hub.submit_script(CODE, "/work", "/tmp/x.py"), {"id": ID, "status": "pending"})
-        self.assertDenied(RUN, yolodesk.YSCRIPT_UNKNOWN_REASON)
+        self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
         self.assertIsNone(self.hub.fetch_script(ID))
         self.accept()
         self.assertEqual(self.hub.submit_script(CODE, "/work", "/tmp/x.py")["status"], "accepted")
@@ -121,8 +140,8 @@ class HubTests(HubCase):
         self.assertEqual([r for r in self.rules.list_rules() if not r.get("bundled")], [])
 
     def test_a_call_with_arguments_is_an_ordinary_command(self):
-        for rule in (yolodesk.Rule(id="t", kind="tool", tool="*"),
-                     yolodesk.Rule(id="p", kind="command_prefix", tool="run", prefix="python3 *")):
+        for rule in (Rule(id="t", kind="tool", tool="*"),
+                     Rule(id="p", kind="command_prefix", tool="run", prefix="python3 *")):
             self.rules.add_rule(rule)
         self.accept()
         for command in (RUN + " --delete /home", f"cd /other && {RUN} -v"):
@@ -135,11 +154,11 @@ class HubTests(HubCase):
                 self.assertEqual(self.request(command)["status"], "approved")
         self.assertEqual(self.request(RUN + " --delete /")["status"], "pending")
         self.hub.revoke_script(ID)
-        self.assertDenied(RUN + " --delete /home", yolodesk.YSCRIPT_UNKNOWN_REASON)
+        self.assertDenied(RUN + " --delete /home", YSCRIPT_UNKNOWN_REASON)
 
     def test_rule_may_name_an_argument(self):
         self.accept()
-        self.rules.add_rule(yolodesk.Rule(id="v", kind="command_prefix", tool="run", prefix="python3 -I <yscript> -v"))
+        self.rules.add_rule(Rule(id="v", kind="command_prefix", tool="run", prefix="python3 -I <yscript> -v"))
         self.assertEqual(self.request(RUN + " -v")["status"], "approved")
         self.assertEqual(self.request(RUN + " -v -x")["status"], "pending")
 
@@ -157,7 +176,7 @@ class HubTests(HubCase):
         self.assertRegex(first, "^[0-9a-f]{6}$")
         self.assertEqual(self.hub.submit_script("print(1)", "/other", "/tmp/y.py")["id"], first)
         self.assertNotEqual(first, second)
-        with patch.object(yolodesk.uuid, "uuid4", side_effect=[Mock(hex=first + "0"), Mock(hex="fedcba0")]):
+        with patch.object(uuid, "uuid4", side_effect=[Mock(hex=first + "0"), Mock(hex="fedcba0")]):
             self.assertEqual(self.hub._script_id(b"print(3)"), "fedcba")
 
     def test_other_programs_ask_once(self):
@@ -176,17 +195,17 @@ class HubTests(HubCase):
         self.accept()
         script, = self.hub.ui_state()["scripts"]
         self.assertEqual((script["id"], script["name"]), (ID, "/tmp/x.py"))
-        self.assertEqual(yolodesk.ApprovalHub(self.rules).ui_state()["scripts"], [])
-        with patch("yolodesk.time.time", return_value=time.time() + yolodesk.SCRIPT_TTL_SECONDS + 1):
-            self.assertDenied(RUN, yolodesk.YSCRIPT_UNKNOWN_REASON)
+        self.assertEqual(ApprovalHub(self.rules).ui_state()["scripts"], [])
+        with patch("time.time", return_value=time.time() + SCRIPT_TTL_SECONDS + 1):
+            self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
             self.assertIsNone(self.hub.fetch_script(ID))
         self.accept()
         self.assertTrue(self.hub.revoke_script(ID))
-        self.assertDenied(RUN, yolodesk.YSCRIPT_UNKNOWN_REASON)
+        self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
 
     def test_pending_script_ends_with_a_restart(self):
         self.submit()
-        self.assertEqual(yolodesk.ApprovalHub(self.rules, remote_review=True).ui_state()["pending"], [])
+        self.assertEqual(ApprovalHub(self.rules, remote_review=True).ui_state()["pending"], [])
 
     def test_an_id_never_gets_other_code(self):
         self.accept()
@@ -207,7 +226,7 @@ class HubTests(HubCase):
                          {"id": ID, "status": "rejected", "reason": "Deletes too much."})
 
     def test_rules_never_decide_a_submitted_script(self):
-        self.rules.add_rule(yolodesk.Rule(id="all", kind="tool", tool="*"))
+        self.rules.add_rule(Rule(id="all", kind="tool", tool="*"))
         req_id = self.submit()
         record = self.hub.create_request({"tool": "Other", "arguments": {}}, "other")[0]
         self.hub.decide_request(record["id"], "approved", allow_always="tool")
@@ -217,22 +236,22 @@ class HubTests(HubCase):
         for code, cwd in (("", "/work"), (None, "/work"), ("a" * 100_001, "/work"), ("\0", "/work"), ("a", "work")):
             with self.subTest(cwd=cwd), self.assertRaises(ValueError):
                 self.hub.submit_script(code, cwd, "/tmp/x.py")
-        for n in range(yolodesk.SCRIPT_MAX_PENDING):
+        for n in range(SCRIPT_MAX_PENDING):
             self.hub.submit_script(f"print({n})", "/work", "/tmp/x.py")
         with self.assertRaises(ValueError):
             self.hub.submit_script("print('more')", "/work", "/tmp/x.py")
 
     def test_temporary_scripts_are_pointed_to_yscript(self):
-        self.rules.add_rule(yolodesk.Rule(id="all", kind="tool", tool="*"))
+        self.rules.add_rule(Rule(id="all", kind="tool", tool="*"))
         for command in ("python3 /tmp/x.py", "python3 -u -W ignore /tmp/x.py a", "python3 /work/../tmp/x.py",
                         "timeout 5 python3 /var/tmp/x.py", "FOO=1 python3 /dev/shm/x.py", "/tmp/x.py",
                         "cd /tmp && python3 x.py", "bash -c 'python3 /tmp/x.py'", "ls && python3 -- /tmp/x.py"):
-            self.assertDenied(command, yolodesk.TEMP_PYTHON_REASON)
-        self.assertDenied("python3 x.py", yolodesk.TEMP_PYTHON_REASON, cwd="/tmp/job")
+            self.assertDenied(command, TEMP_PYTHON_REASON)
+        self.assertDenied("python3 x.py", TEMP_PYTHON_REASON, cwd="/tmp/job")
         for command in ("bash /tmp/x.sh", "sh -e /tmp/x", "source /tmp/x.sh", ". /tmp/x.sh", "/tmp/x.sh"):
-            self.assertDenied(command, yolodesk.TEMP_SHELL_REASON)
+            self.assertDenied(command, TEMP_SHELL_REASON)
         for command in ("cat /tmp/x | bash", "cat x | python3", "cat x | timeout 5 python3 -", "cat x | bash -s"):
-            self.assertDenied(command, yolodesk.PIPED_CODE_REASON)
+            self.assertDenied(command, PIPED_CODE_REASON)
         for command in ("python3 x.py /tmp/data", "python3 -m pytest /tmp/x.py", "cat /tmp/x.py", "bash run.sh /tmp/x",
                         "cat x | python3 -c 'print(1)'", "cat x | python3 -m json.tool", "python3 --version"):
             self.assertEqual(self.request(command)["status"], "approved", command)
@@ -259,7 +278,7 @@ class EndToEndTests(HubCase):
 
     def setUp(self):
         super().setUp()
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub))
         self.serve(server)
         self.socket = self.tmp / "yscript.sock"
         self.serve(yolodesk_agent.yscript_server(f"http://127.0.0.1:{server.server_address[1]}", {}, self.socket))

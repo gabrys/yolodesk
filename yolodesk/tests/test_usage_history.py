@@ -5,13 +5,13 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-import yolodesk
+from yolodesk_server.usage import USAGE_HISTORY_STEP, UsageCache, UsageHistory, append_usage_point
 
 
 def series(*measurements):
     points = []
     for percent, minute in measurements:
-        yolodesk.append_usage_point(points, percent, minute)
+        append_usage_point(points, percent, minute)
     return points
 
 
@@ -43,7 +43,7 @@ class AppendPointTests(unittest.TestCase):
 
     def test_even_climb_stays_bounded(self):
         points = series(*((m / 10080 * 100, m) for m in range(10081)))
-        self.assertEqual(len(points), 100 // yolodesk.USAGE_HISTORY_STEP + 2)
+        self.assertEqual(len(points), 100 // USAGE_HISTORY_STEP + 2)
         self.assertEqual(points[-1], [100, 10080])
 
 
@@ -68,10 +68,10 @@ class UsageHistoryTests(unittest.TestCase):
         return (self.start + dt.timedelta(minutes=minutes)).timestamp()
 
     def test_records_the_series_and_survives_a_restart(self):
-        history = yolodesk.UsageHistory(self.path)
+        history = UsageHistory(self.path)
         history.record("claude", "All models", self.window(0), self.at(10))
         history.record("claude", "All models", self.window(5), self.at(20))
-        reopened = yolodesk.UsageHistory(self.path)
+        reopened = UsageHistory(self.path)
         reopened.record("claude", "All models", self.window(5), self.at(30))
         self.assertEqual(reopened.series("claude", "All models", self.window(5)), {
             "start": "2026-12-01T07:00:00+00:00",
@@ -83,7 +83,7 @@ class UsageHistoryTests(unittest.TestCase):
         self.assertEqual(rows, [("claude", "All models", "5h", 2, "[[0,10],[4,20],[4,30]]")])
 
     def test_new_window_starts_a_new_series(self):
-        history = yolodesk.UsageHistory(self.path)
+        history = UsageHistory(self.path)
         history.record("claude", "All models", self.window(40), self.at(295))
         next_window = self.window(0, self.reset + dt.timedelta(hours=5))
         history.record("claude", "All models", next_window, self.at(308))
@@ -92,7 +92,7 @@ class UsageHistoryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM usage_series").fetchone()[0], 2)
 
     def test_agents_add_to_one_series_and_older_measurements_are_skipped(self):
-        history = yolodesk.UsageHistory(self.path)
+        history = UsageHistory(self.path)
         # A second agent's reset text jitters by a few minutes: the same window.
         other = self.window(12, self.reset + dt.timedelta(minutes=1))
         history.record("claude", "All models", self.window(10), self.at(20))
@@ -102,7 +102,7 @@ class UsageHistoryTests(unittest.TestCase):
         self.assertEqual(history.series("claude", "All models", other)["points"], [[10, 20], [12, 30]])
 
     def test_unknown_windows_are_not_recorded(self):
-        history = yolodesk.UsageHistory(self.path)
+        history = UsageHistory(self.path)
         for window in (
             {"label": "5h", "used_percent": 5},  # an older agent
             self.window(None),
@@ -116,7 +116,7 @@ class UsageHistoryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM usage_series").fetchone()[0], 0)
 
     def test_prunes_old_windows(self):
-        history = yolodesk.UsageHistory(self.path)
+        history = UsageHistory(self.path)
         history.record("codex", "codex", self.window(10), self.at(60))
         later = self.reset + dt.timedelta(days=70)
         history.record("codex", "codex", self.window(10, later), (later - dt.timedelta(hours=1)).timestamp())
@@ -125,16 +125,15 @@ class UsageHistoryTests(unittest.TestCase):
 
 
 class UsageCacheHistoryTests(unittest.TestCase):
-    def test_snapshot_reports_the_stored_series_not_the_agents(self):
+    def test_snapshot_reports_the_stored_series(self):
         reset = dt.datetime(2026, 12, 1, 12, 0, tzinfo=dt.timezone.utc)
         now = (reset - dt.timedelta(hours=1)).timestamp()
-        cache = yolodesk.UsageCache(None, clock=lambda: now, history=yolodesk.UsageHistory(":memory:"))
+        cache = UsageCache(None, clock=lambda: now, history=UsageHistory(":memory:"))
         windows = [
-            {"label": "5h", "used_percent": 12, "duration_s": 5 * 3600, "window_reset": reset.isoformat(),
-             "history": {"start": "x", "end": "y", "points": [[50, 1]]}},
-            {"label": "old", "used_percent": 3, "history": {"start": "x", "end": "y", "points": []}},
+            {"label": "5h", "used_percent": 12, "duration_s": 5 * 3600, "window_reset": reset.isoformat()},
+            {"label": "old", "used_percent": 3},
         ]
-        cache.ingest_report({"hostname": "dev", "measured_at": now, "sessions": [], "providers": {
+        cache.ingest_report({"hostname": "dev", "measured_at": now, "usage_measured_at": now, "sessions": [], "providers": {
             "claude": {"name": "Claude", "error": None, "groups": [{"name": "All models", "windows": windows}]},
         }})
         reported = cache.snapshot()["data"]["providers"]["claude"]["groups"][0]["windows"]

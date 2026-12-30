@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>__YOLODESK_HOST__</title>
+<link rel="stylesheet" href="/assets/xterm-5.5.0/xterm.css" />
+<script src="/assets/xterm-5.5.0/xterm.js" defer></script>
+<script src="/assets/xterm-5.5.0/addon-web-links-0.11.0.js" defer></script>
+<script src="/assets/xterm-5.5.0/addon-unicode-graphemes-0.4.0.js" defer></script>
+<link id="favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2 4 6v9c0 7.5 5.1 13.4 12 15 6.9-1.6 12-7.5 12-15V6z' fill='%23238636'/><path d='m10 16 4 4 8-8' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+<style>
+__YOLODESK_CSS__
+</style>
+</head>
+<body>
+<header>
+  <div class="head-main">
+    <h1><span id="status-dot" class="status-dot" role="status" hidden></span><span class="host-name">__YOLODESK_HOST__</span></h1>
+    <div class="tabs">
+      <button class="tab active" data-tab="sessions">Sessions</button>
+      <button class="tab" data-tab="projects">Projects</button>
+      <button class="tab" data-tab="live">Rules</button>
+      <button class="tab" data-tab="history">Log</button>
+      <button class="tab" data-tab="vm">VM</button>
+    </div>
+  </div>
+  <div id="header-usage" class="hu" aria-label="AI usage" hidden></div>
+  <button id="header-usage-fallback" class="tab" data-tab="usage">AI usage</button>
+  <div id="hu-pop" class="hu-pop" hidden></div>
+</header>
+<main id="app"></main>
+<section id="queue-panel" class="queue-panel" aria-labelledby="queue-title">
+  <div class="queue-inner">
+    <h2 id="queue-title" class="panel-title">
+      <span id="queue-toggle" class="queue-toggle" role="button" tabindex="0" aria-expanded="true" aria-controls="queue-content">
+        <span id="queue-collapse" class="queue-chevron" aria-hidden="true" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></span><span id="queue-label">Nothing to review</span>
+      </span>
+      <span class="queue-controls">
+        <label class="auto-toggle" title="Auto-accept requests after 10s idle + 30s countdown (or apply AI review verdict)">
+          <input type="checkbox" id="auto-decide-toggle" />
+          <span>Auto-accept</span>
+        </label>
+        <span id="queue-nav" class="queue-nav" hidden>
+          <button id="queue-prev" class="ghost" onclick="queueStep(-1)" title="Previous request" aria-label="Previous request">&lsaquo;</button>
+          <span id="queue-pos" aria-live="polite"></span>
+          <button id="queue-next" class="ghost" onclick="queueStep(1)" title="Next request" aria-label="Next request">&rsaquo;</button>
+        </span>
+      </span></h2>
+    <p id="queue-decision-error" role="status"></p>
+    <div id="queue-content" class="queue-content" aria-label="Requests awaiting approval" hidden></div>
+  </div>
+</section>
+<script>
+__YOLODESK_JS__
+</script>
+</body>
+</html>

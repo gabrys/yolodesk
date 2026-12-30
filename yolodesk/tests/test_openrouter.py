@@ -23,7 +23,13 @@ with patch.object(sys, "path", [str(AGENT), str(ROOT), *sys.path]):
     import ai_usage
     import local_sessions
     import vm_manager
-    import yolodesk
+    from yolodesk_server.approvals import ApprovalHub
+    from yolodesk_server.common import SESSION_MODEL_PATTERN
+    from yolodesk_server.openrouter import normalize_openrouter_preset
+    from yolodesk_server.page import UI_HTML, render_ui_html
+    from yolodesk_server.reviewers import model_family
+    from yolodesk_server.rules import RuleStore
+    from yolodesk_server.usage import HOST_ACTIVE_SECONDS, UsageCache
     import yolodesk_agent
 
 KIMI = "~moonshotai/kimi-latest"
@@ -40,7 +46,7 @@ class TempDirTestCase(unittest.TestCase):
 
 class PresetTests(TempDirTestCase):
     def hub(self):
-        return yolodesk.ApprovalHub(yolodesk.RuleStore(self.tmp / "rules.json"))
+        return ApprovalHub(RuleStore(self.tmp / "rules.json"))
 
     def test_or_kimi_is_there_by_default(self):
         hub = self.hub()
@@ -52,12 +58,12 @@ class PresetTests(TempDirTestCase):
     def test_every_name_starts_with_or(self):
         for name, expected in (("glm", "or-glm"), ("or-glm", "or-glm"), (" GLM-5.1 ", "or-glm-5.1"),
                                ("codex", "or-codex")):
-            self.assertEqual(yolodesk.normalize_openrouter_preset(name, "z-ai/glm"), (expected, "z-ai/glm"))
-        self.assertEqual(yolodesk.normalize_openrouter_preset("x", "openrouter/z-ai/glm:free")[1], "z-ai/glm:free")
+            self.assertEqual(normalize_openrouter_preset(name, "z-ai/glm"), (expected, "z-ai/glm"))
+        self.assertEqual(normalize_openrouter_preset("x", "openrouter/z-ai/glm:free")[1], "z-ai/glm:free")
         for name, model in (("", KIMI), ("or-", KIMI), ("a b", KIMI), ("a/b", KIMI), ("x" * 38, KIMI), (None, KIMI),
                             ("a", ""), ("a", "maple"), ("a", "a/b/c"), ("a", "a/b --x"), ("a", "--x/y"), ("a", None)):
             with self.subTest(name=name, model=model), self.assertRaises(ValueError):
-                yolodesk.normalize_openrouter_preset(name, model)
+                normalize_openrouter_preset(name, model)
 
     def test_changes_are_saved(self):
         store = self.hub().openrouter
@@ -86,8 +92,8 @@ class PresetTests(TempDirTestCase):
         for model, family in ((f"openrouter/{KIMI}", "kimi"), (KIMI, "kimi"), ("x-ai/grok-5", "grok"),
                               ("openai/gpt-5.4", "gpt"), ("~anthropic/claude-opus-latest", "claude"),
                               ("google/gemini-4-neon", "gemini"), ("z-ai/glm", None)):
-            self.assertEqual(yolodesk.model_family(model), family, model)
-        self.assertRegex(f"openrouter/{KIMI}", f"^(?:{yolodesk.SESSION_MODEL_PATTERN})$")
+            self.assertEqual(model_family(model), family, model)
+        self.assertRegex(f"openrouter/{KIMI}", f"^(?:{SESSION_MODEL_PATTERN})$")
 
 
 class BudgetTests(TempDirTestCase):
@@ -104,7 +110,7 @@ class BudgetTests(TempDirTestCase):
 
     def test_spending_is_a_share_of_the_weekly_budget(self):
         self.now = 1000.0
-        cache = yolodesk.UsageCache(clock=lambda: self.now)
+        cache = UsageCache(clock=lambda: self.now)
         cache.openrouter_budget = lambda: 20.0
         score, window = self.report(cache, 5.0)
         self.assertEqual((score, window["used_percent"], window["budget_usd"]), (-25.0, 25, 20.0))
@@ -114,13 +120,13 @@ class BudgetTests(TempDirTestCase):
 
     def test_models_come_from_active_hosts(self):
         self.now = 1000.0
-        cache = yolodesk.UsageCache(clock=lambda: self.now)
+        cache = UsageCache(clock=lambda: self.now)
         self.report(cache, 0, openrouter_models=["z-ai/glm", KIMI])
         self.assertEqual(cache.openrouter_models(), [KIMI, "z-ai/glm"])
         for bad in ("a/b", [1], ["maple"], ["a/b c"]):
             with self.assertRaisesRegex(ValueError, "Invalid OpenRouter models"):
                 self.report(cache, 0, openrouter_models=bad)
-        self.now += yolodesk.HOST_ACTIVE_SECONDS + 2
+        self.now += HOST_ACTIVE_SECONDS + 2
         self.assertEqual(cache.openrouter_models(), [])
 
     def fetch(self, answer, key=KEY):
@@ -299,7 +305,7 @@ class PageTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not installed")
-        page = yolodesk.render_ui_html()
+        page = render_ui_html()
         script = page[page.rindex("<script>") + len("<script>"):page.rindex("</script>")]
         result = subprocess.run([node, "--check", "-"], input=script, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -308,7 +314,7 @@ class PageTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not installed")
-        page = yolodesk.UI_HTML
+        page = UI_HTML
         source = page[page.index("function openrouterPresetName("):page.index("function editOpenrouterPreset(")]
         result = subprocess.run([node, "-e", source + f"""
 console.log(JSON.stringify(['{KIMI}', 'z-ai/glm-5.1:free', ''].map(openrouterPresetName)));"""],
@@ -319,7 +325,7 @@ console.log(JSON.stringify(['{KIMI}', 'z-ai/glm-5.1:free', ''].map(openrouterPre
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not installed")
-        page = yolodesk.UI_HTML
+        page = UI_HTML
         source = page[page.index("function openrouterModelMatches("):page.index("function closeOpenrouterModelSuggestions(")]
         result = subprocess.run([node, "-e", """
 let openrouterSettings = {models: ["anthropic/claude-sonnet", "openai/gpt-5"]};
@@ -339,7 +345,7 @@ console.log(JSON.stringify([
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not installed")
-        page = yolodesk.UI_HTML
+        page = UI_HTML
         source = page[page.index("function openrouterModelMatches("):page.index("function editOpenrouterPreset(")]
         result = subprocess.run([node, "-e", """
 let openrouterSettings = {models: ["anthropic/claude-sonnet", "openai/gpt-5"]};

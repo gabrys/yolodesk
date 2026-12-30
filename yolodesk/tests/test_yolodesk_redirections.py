@@ -4,7 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import yolodesk
+from yolodesk_server.approvals import ApprovalHub
+from yolodesk_server.rules import Rule, RuleStore
 
 
 FILE_REDIRECTION_REASON = (
@@ -17,12 +18,12 @@ class FileRedirectionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.hub = yolodesk.ApprovalHub(
-            yolodesk.RuleStore(Path(self.tmp.name) / "rules.json")
+        self.hub = ApprovalHub(
+            RuleStore(Path(self.tmp.name) / "rules.json")
         )
         # A broad command rule must not bypass the file-access policy.
         self.hub.rules.add_rule(
-            yolodesk.Rule(
+            Rule(
                 id="allow-git-status", kind="command_prefix", tool="Bash",
                 action="allow", prefix="git status *",
             )

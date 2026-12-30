@@ -14,7 +14,42 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-import yolodesk
+import html
+from yolodesk_server import aap, web
+from yolodesk_server.aap import AAP_ERROR_TYPES, aap_view
+from yolodesk_server.approvals import ApprovalHub, REVIEW_JOB_TIMEOUT, SUBAGENT_REASON
+from yolodesk_server.common import AGENT_PRESETS
+from yolodesk_server.mobile import _mobile_text, mobile_notifications
+from yolodesk_server.page import ui_host_label
+from yolodesk_server.projects import ProjectStore
+from yolodesk_server.reviewers import (
+    REVIEW_UNAVAILABLE_PENALTY,
+    SIMPLE_SCRIPT_HINT,
+    choose_review_agent,
+    groups_for_model,
+    model_family,
+    model_offered,
+    quota_groups,
+    review_penalties,
+)
+from yolodesk_server.rules import BUNDLED_RULES_PATH, Rule, RuleStore, rule_decision_reason
+from yolodesk_server.shell import (
+    UnsupportedShell,
+    _command_matches_prefix,
+    _match_token_wildcard,
+    command_tokens_and_prefixes,
+    extract_python_c_script,
+    parse_shell_command,
+    split_compound_command,
+)
+from yolodesk_server.tools import (
+    SESSION_METADATA_FILE_REASON,
+    WEBRUN_REF_REASON,
+    WEBRUN_SEARCH_REASON,
+    extract_web_domains,
+)
+from yolodesk_server.usage import UsageCache
+from yolodesk_server.web import make_handler
 
 
 class YolodeskTest(unittest.TestCase):
@@ -24,8 +59,8 @@ class YolodeskTest(unittest.TestCase):
         self.aap_token_env = mock.patch.dict("os.environ", {"YOLODESK_AAP_BEARER_TOKEN": self.aap_token})
         self.aap_token_env.start()
         self.rules_path = Path(self.tmp.name) / "rules.json"
-        self.hub = yolodesk.ApprovalHub(yolodesk.RuleStore(self.rules_path))
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub))
+        self.hub = ApprovalHub(RuleStore(self.rules_path))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub))
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -150,7 +185,7 @@ class YolodeskTest(unittest.TestCase):
             {"Idempotency-Key": "exp-1"},
         )
         self._req("POST", f"/api/ui/requests/{created['id']}/decision", {"decision": "approved"})
-        with mock.patch.object(yolodesk, "AAP_APPROVAL_VALIDITY_SECONDS", 0.0):
+        with mock.patch.object(aap, "AAP_APPROVAL_VALIDITY_SECONDS", 0.0):
             self.assertEqual(
                 self._aap_error_code(
                     "POST", f"/api/aap/v1/requests/{created['id']}/consume", {}, {"Idempotency-Key": "c"}
@@ -252,7 +287,7 @@ class YolodeskTest(unittest.TestCase):
             self._req(method, path, body, headers)
         err = json.loads(ctx.exception.read().decode("utf-8"))["error"]
         self.assertEqual(set(err) - {"param"}, {"type", "code", "message", "request_id"})
-        self.assertEqual(err["type"], yolodesk.AAP_ERROR_TYPES[ctx.exception.code])
+        self.assertEqual(err["type"], AAP_ERROR_TYPES[ctx.exception.code])
         self.assertEqual(err["request_id"], ctx.exception.headers["X-Request-ID"])
         return ctx.exception.code, err["code"]
 
@@ -360,11 +395,11 @@ class YolodeskTest(unittest.TestCase):
     def test_tmux_share_lifecycle(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [
                 {"runtime": "codex", "cwd": "", "name": pane, "status": "",
-                 "updated_at": now, "tmux_pane": pane} for pane in ("1:1", "2:1")
+                 "updated_at": now, "tmux_pane": pane} for pane in ("1:%1", "2:%1")
             ],
         })
         ui = "/api/ui/sessions/share"
@@ -372,17 +407,17 @@ class YolodeskTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as missing:
             self._req("POST", ui, {"pane": "9:9"})
         self.assertEqual(missing.exception.code, 400)
-        status, request = self._req("POST", ui, {"pane": "1:1"})
+        status, request = self._req("POST", ui, {"pane": "1:%1"})
         self.assertEqual(status, 202)
         job_id = request["id"]
-        self.assertEqual(self._req("POST", agent, {})[1], {"job": {"id": job_id, "pane": "1:1"}})
+        self.assertEqual(self._req("POST", agent, {})[1], {"job": {"id": job_id, "pane": "1:%1"}})
         with self.assertRaises(urllib.error.HTTPError) as invalid_url:
             self._req("POST", agent, {"id": job_id, "url": "https://terminal.trycloudflare.com"})
         self.assertEqual(invalid_url.exception.code, 400)
         result = {"url": "https://terminal.trycloudflare.com/" + "a" * 32}
         self.assertEqual(self._req("POST", agent, {"id": job_id, **result})[0], 200)
         self.assertEqual(self._req("GET", f"{ui}/{job_id}")[1], result)
-        _, replacement = self._req("POST", ui, {"pane": "2:1"})
+        _, replacement = self._req("POST", ui, {"pane": "2:%1"})
         self.assertNotEqual(replacement["id"], job_id)
         self.assertEqual(self._req("POST", agent, {"id": job_id, "check": True})[1], {"keep": False})
 
@@ -390,11 +425,11 @@ class YolodeskTest(unittest.TestCase):
         now = time.time()
         session_id = "7d40f948-6d68-4df6-a044-7fcd4c75c9dc"
         report = {
-            "measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{
                 "runtime": "codex", "cwd": "/project", "name": "Session", "status": "",
-                "updated_at": now, "session_id": session_id, "tmux_pane": "1:1",
+                "updated_at": now, "session_id": session_id, "tmux_pane": "1:%1",
             }],
         }
         self._req("PUT", "/api/agent/v1/report", report)
@@ -402,17 +437,17 @@ class YolodeskTest(unittest.TestCase):
         agent = "/api/agent/v1/sessions/launch"
         job_id = "c" * 32
         close = {"id": job_id, "action": "close", "runtime": "codex",
-                   "session_id": session_id, "pane": "1:1"}
+                   "session_id": session_id, "pane": "1:%1"}
         remove = {"id": "d" * 32, "action": "delete_recent", "runtime": "codex",
                   "session_id": session_id}
         with self.assertRaises(urllib.error.HTTPError) as active:
             self._req("POST", ui, remove)
         self.assertEqual(active.exception.code, 404)
         with self.assertRaises(urllib.error.HTTPError) as wrong_pane:
-            self._req("POST", ui, {**close, "pane": "1:2"})
+            self._req("POST", ui, {**close, "pane": "1:%2"})
         self.assertEqual(wrong_pane.exception.code, 404)
         self.assertEqual(self._req("POST", ui, close), (202, {"id": job_id}))
-        self.assertEqual(self._req("POST", agent, {"accept_close": True})[1], {"job": close})
+        self.assertEqual(self._req("POST", agent, {})[1], {"job": close})
         self.assertEqual(self._req("POST", agent, {"id": job_id, "closed": True})[0], 200)
         self.assertEqual(self._req("GET", f"{ui}/{job_id}")[1], {"state": "finished", "closed": True})
         closed = self._req("GET", "/api/ui/sessions")[1]["sessions"]
@@ -420,24 +455,24 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(closed[0]["session_id"], session_id)
         self.assertNotIn("tmux_pane", closed[0])
         self.assertEqual(self._req("POST", ui, remove), (202, {"id": remove["id"]}))
-        self.assertEqual(self._req("POST", agent, {"accept_delete_recent": True})[1], {"job": remove})
+        self.assertEqual(self._req("POST", agent, {})[1], {"job": remove})
         self.assertEqual(self._req("POST", agent, {"id": remove["id"], "removed": True})[0], 200)
         self.assertEqual(self._req("GET", "/api/ui/sessions")[1]["sessions"], [])
         self._req("PUT", "/api/agent/v1/report", {
-            **report, "measured_at": time.time() + 1,
-            "sessions": [{**report["sessions"][0], "tmux_pane": "2:0"}],
+            **report, "measured_at": time.time() + 1, "usage_measured_at": time.time() + 1,
+            "sessions": [{**report["sessions"][0], "tmux_pane": "2:%0"}],
         })
-        self.assertEqual(self._req("GET", "/api/ui/sessions")[1]["sessions"][0]["tmux_pane"], "2:0")
+        self.assertEqual(self._req("GET", "/api/ui/sessions")[1]["sessions"][0]["tmux_pane"], "2:%0")
 
     def test_delete_recent_many_removes_closed_sessions_in_one_job(self) -> None:
         now = time.time()
         ids = [f"7d40f948-6d68-4df6-a044-7fcd4c75c9d{i}" for i in range(4)]
         row = {"runtime": "codex", "cwd": "/project", "name": "Session", "status": "", "updated_at": now}
         report = {
-            "measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{**row, "session_id": ids[0]}, {**row, "session_id": ids[1]},
-                             {**row, "session_id": ids[2], "tmux_pane": "1:1"}],
+                             {**row, "session_id": ids[2], "tmux_pane": "1:%1"}],
         }
         self._req("PUT", "/api/agent/v1/report", report)
         ui = "/api/ui/sessions/launch"
@@ -453,7 +488,7 @@ class YolodeskTest(unittest.TestCase):
         # The running session and the unknown one are skipped; both closed ones go in one job.
         self.assertEqual(self._req("POST", ui, {"id": job_id, "action": "delete_recent_many", "sessions": targets}),
                          (202, {"id": job_id}))
-        job = self._req("POST", agent, {"accept_delete_recent_many": True})[1]["job"]
+        job = self._req("POST", agent, {})[1]["job"]
         self.assertEqual(job, {"id": job_id, "action": "delete_recent_many", "sessions": targets[:2]})
         self.assertEqual(self._req("POST", agent, {"id": job_id, "removed": targets[:1]})[0], 200)
         self.assertEqual(self._req("GET", f"{ui}/{job_id}")[1],
@@ -465,7 +500,7 @@ class YolodeskTest(unittest.TestCase):
         now = time.time()
         session_id = "7d40f948-6d68-4df6-a044-7fcd4c75c9dc"
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{
                 "runtime": "claude", "cwd": "/project", "name": "Session", "status": "",
@@ -489,12 +524,12 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(self._req("POST", agent, {})[1], {"job": resume})
         self.assertEqual(self._req("GET", f"{ui}/{start['id']}")[1], {"state": "claimed"})
         self.assertEqual(self._req("POST", agent, {
-            "id": start["id"], "pane": "2:0", "target": "123:%2",
+            "id": start["id"], "pane": "2:%0", "target": "123:%2",
         })[0], 200)
-        self.assertEqual(self._req("GET", f"{ui}/{start['id']}")[1], {"state": "finished", "pane": "2:0"})
+        self.assertEqual(self._req("GET", f"{ui}/{start['id']}")[1], {"state": "finished", "pane": "2:%0"})
         sessions_url = "/api/ui/sessions"
         started = next(row for row in self._req("GET", sessions_url)[1]["sessions"]
-                       if row.get("tmux_pane") == "2:0")
+                       if row.get("tmux_pane") == "2:%0")
         self.assertEqual(started["name"], "First line Second line;")
         self.assertNotIn("session_id", started)
         started_id = "828b0f93-05a5-45b3-a2ea-86beaf10e1bb"
@@ -502,17 +537,17 @@ class YolodeskTest(unittest.TestCase):
             **started, "session_id": started_id, "name": "Actual title",
         }})[0], 200)
         identified = next(row for row in self._req("GET", sessions_url)[1]["sessions"]
-                          if row.get("tmux_pane") == "2:0")
+                          if row.get("tmux_pane") == "2:%0")
         self.assertEqual((identified["session_id"], identified["name"]), (started_id, "Actual title"))
         with self.assertRaises(urllib.error.HTTPError) as changed_target:
             self._req("POST", "/api/ui/sessions/input", {
-                "pane": "2:0", "target": "123:%3", "text": "hello",
+                "pane": "2:%0", "target": "123:%3", "text": "hello",
             })
         self.assertEqual(changed_target.exception.code, 400)
-        share_status, share = self._req("POST", "/api/ui/sessions/share", {"pane": "2:0"})
+        share_status, share = self._req("POST", "/api/ui/sessions/share", {"pane": "2:%0"})
         self.assertEqual(share_status, 202)
         self.assertEqual(self._req("POST", "/api/agent/v1/tmux", {})[1], {
-            "job": {"id": share["id"], "pane": "2:0", "target": "123:%2"},
+            "job": {"id": share["id"], "pane": "2:%0", "target": "123:%2"},
         })
         self.assertEqual(self._req("POST", agent, {"id": resume["id"], "error": "Already running"})[0], 200)
         self.assertEqual(self._req("GET", f"{ui}/{resume['id']}")[1],
@@ -548,15 +583,15 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(self._req("POST", ui, meta_start), (202, {"id": meta_start["id"]}))
         self.assertEqual(self._req("POST", agent, {})[1], {"job": meta_start})
         self.assertEqual(self._req("POST", agent, {
-            "id": meta_start["id"], "pane": "3:0", "target": "123:%3",
+            "id": meta_start["id"], "pane": "3:%0", "target": "123:%3",
         })[0], 200)
         meta_row = next(row for row in self._req("GET", sessions_url)[1]["sessions"]
-                        if row.get("tmux_pane") == "3:0")
+                        if row.get("tmux_pane") == "3:%0")
         self.assertEqual(meta_row["name"], "First line Second line;")
         self.assertEqual(meta_row["metadata"], meta)
 
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": time.time(), "providers": {"codex": {
+            "measured_at": time.time(), "usage_measured_at": time.time(), "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{
                 "runtime": "claude", "cwd": "/project", "name": "Reported", "status": "",
@@ -582,7 +617,7 @@ class YolodeskTest(unittest.TestCase):
     def test_launched_session_placeholder_keeps_reported_activity(self) -> None:
         def report(measured_at, sessions):
             self._req("PUT", "/api/agent/v1/report", {
-                "measured_at": measured_at, "providers": {"codex": {
+                "measured_at": measured_at, "usage_measured_at": measured_at, "providers": {"codex": {
                     "name": "Codex", "error": None, "agents": {}, "groups": [],
                 }}, "sessions": sessions,
             })
@@ -614,7 +649,7 @@ class YolodeskTest(unittest.TestCase):
     def test_launch_session_always_starts_in_home_and_suggests_subdirs(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [],
         })
@@ -658,11 +693,11 @@ class YolodeskTest(unittest.TestCase):
     def test_tmux_preview_returns_the_agent_snapshot_for_the_selected_pane(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [
                 {"runtime": "codex", "cwd": "", "name": "Session", "status": "",
-                 "updated_at": now, "tmux_pane": "1:1"},
+                 "updated_at": now, "tmux_pane": "1:%1"},
             ],
         })
         ui = "/api/ui/sessions/preview"
@@ -672,10 +707,10 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(missing.exception.code, 404)
         frame = {"cols": 80, "rows": 24, "screen": "\x1b[31mZażółć 界\x1b[0m\n"}
         with ThreadPoolExecutor() as pool:
-            preview = pool.submit(self._req, "GET", f"{ui}?pane=1%3A1")
+            preview = pool.submit(self._req, "GET", f"{ui}?pane=1%3A%251")
             _, reply = self._req("POST", agent, {})
             job = reply["job"]
-            self.assertEqual(job["pane"], "1:1")
+            self.assertEqual(job["pane"], "1:%1")
             with self.assertRaises(urllib.error.HTTPError) as malformed:
                 self._req("POST", agent, {**frame, "id": job["id"], "cols": True})
             self.assertEqual(malformed.exception.code, 400)
@@ -686,17 +721,17 @@ class YolodeskTest(unittest.TestCase):
         target = "123:%4"
         text = "Zażółć ;\n\nsecond line"
         with self.assertRaises(urllib.error.HTTPError) as control:
-            self._req("POST", input_path, {"pane": "1:1", "target": target, "text": "one\ttwo"})
+            self._req("POST", input_path, {"pane": "1:%1", "target": target, "text": "one\ttwo"})
         self.assertEqual(control.exception.code, 400)
         with ThreadPoolExecutor() as pool:
             sending = pool.submit(self._req, "POST", input_path, {
-                "pane": "1:1", "target": target, "text": text,
+                "pane": "1:%1", "target": target, "text": text,
             })
-            _, reply = self._req("POST", agent, {"accept_input": True, "accept_multiline": True})
+            _, reply = self._req("POST", agent, {})
             job = reply["job"]
-            self.assertEqual(job, {"id": job["id"], "pane": "1:1", "target": target, "text": text})
+            self.assertEqual(job, {"id": job["id"], "pane": "1:%1", "target": target, "text": text})
             with self.assertRaises(urllib.error.HTTPError) as pending:
-                self._req("POST", input_path, {"pane": "1:1", "target": target, "text": text})
+                self._req("POST", input_path, {"pane": "1:%1", "target": target, "text": text})
             self.assertEqual(pending.exception.code, 409)
             with self.assertRaises(urllib.error.HTTPError) as wrong_target:
                 self._req("POST", agent, {"id": job["id"], **frame, "target": "123:%9"})
@@ -704,9 +739,9 @@ class YolodeskTest(unittest.TestCase):
             updated = {**frame, "screen": text + "\n", "target": target}
             self.assertEqual(self._req("POST", agent, {"id": job["id"], **updated})[0], 200)
             self.assertEqual(sending.result(timeout=5), (200, updated))
-            self.assertEqual(self._req("GET", f"{ui}?pane=1%3A1"), (200, updated))
+            self.assertEqual(self._req("GET", f"{ui}?pane=1%3A%251"), (200, updated))
 
-        escape = {"pane": "1:1", "target": target, "key": "Escape"}
+        escape = {"pane": "1:%1", "target": target, "key": "Escape"}
         with self.assertRaises(urllib.error.HTTPError) as mixed:
             self._req("POST", input_path, {**escape, "text": ""})
         self.assertEqual(mixed.exception.code, 400)
@@ -714,12 +749,9 @@ class YolodeskTest(unittest.TestCase):
             for key in ("Escape", "Up", "Down", "Left", "Right"):
                 action = {**escape, "key": key}
                 sending = pool.submit(self._req, "POST", input_path, action)
-                _, reply = self._req("POST", agent, {
-                    "accept_input": True, "accept_escape": True, "accept_arrows": True,
-                })
+                _, reply = self._req("POST", agent, {})
                 job = reply["job"]
                 self.assertEqual(job, {"id": job["id"], **action})
-                updated = {**updated, "can_escape": True, "can_send_arrows": True}
                 self.assertEqual(self._req("POST", agent, {"id": job["id"], **updated})[0], 200)
                 self.assertEqual(sending.result(timeout=5), (200, updated))
 
@@ -727,8 +759,8 @@ class YolodeskTest(unittest.TestCase):
         now = 1_800_000_000.0
         measured_at = now
         path = Path(self.tmp.name) / "agent-usage.json"
-        cache = yolodesk.UsageCache(path, clock=lambda: now)
-        handler = yolodesk.make_handler(self.hub, usage=cache)
+        cache = UsageCache(path, clock=lambda: now)
+        handler = make_handler(self.hub, usage=cache)
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -740,7 +772,7 @@ class YolodeskTest(unittest.TestCase):
                 return json.load(response)
 
         def put(timestamp, provider, sessions=()):
-            body = {"measured_at": timestamp, "providers": {"codex": provider}, "sessions": list(sessions)}
+            body = {"measured_at": timestamp, "usage_measured_at": timestamp, "providers": {"codex": provider}, "sessions": list(sessions)}
             request = urllib.request.Request(
                 base + "/api/agent/v1/report", method="PUT", data=json.dumps(body).encode(),
             )
@@ -755,7 +787,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertIsNone(get()["data"])
         session = {
             "runtime": "codex", "cwd": "/test", "name": "Local session",
-            "status": "", "updated_at": now, "tmux_pane": "2:1",
+            "status": "", "updated_at": now, "tmux_pane": "2:%1",
         }
         self.assertEqual(put(now, good, [session]), 200)
         self.assertEqual(get()["data"]["providers"]["codex"]["groups"][0]["score"], 12.0)
@@ -772,7 +804,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(provider["name"], "Codex")
         self.assertIsNone(provider["error"])
         self.assertEqual(provider["groups"][0]["windows"][0]["used_percent"], 42)
-        reopened = yolodesk.UsageCache(path, clock=lambda: now)
+        reopened = UsageCache(path, clock=lambda: now)
         self.assertEqual(reopened.snapshot(), get())
         self.assertEqual(reopened.sessions_snapshot(), {"reported_at": measured_at + 30, "sessions": []})
 
@@ -786,7 +818,7 @@ class YolodeskTest(unittest.TestCase):
 
     def test_sessions_are_reported_apart_from_usage(self) -> None:
         now = 1_800_000_000.0
-        cache = yolodesk.UsageCache(None, clock=lambda: now)
+        cache = UsageCache(None, clock=lambda: now)
 
         def report(usage_at, providers) -> None:
             cache.ingest_report({"measured_at": now, "usage_measured_at": usage_at,
@@ -814,10 +846,10 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(cache.sessions_snapshot()["reported_at"], report_time)
 
     def test_usage_groups_carry_models_and_scores(self) -> None:
-        cache = yolodesk.UsageCache(None)
+        cache = UsageCache(None)
 
         def ingest(**group: object) -> None:
-            cache.ingest_report({"measured_at": time.time(), "sessions": [], "providers": {"agy": {
+            cache.ingest_report({"measured_at": time.time(), "usage_measured_at": time.time(), "sessions": [], "providers": {"agy": {
                 "name": "Antigravity", "error": None, "agents": {},
                 "groups": [{"name": "Gemini Models", "windows": [], **group}],
             }}})
@@ -825,17 +857,17 @@ class YolodeskTest(unittest.TestCase):
         ingest(models=["gemini-4-neon"], score=-12.5)
         group = cache.snapshot()["data"]["providers"]["agy"]["groups"][0]
         self.assertEqual((group["models"], group["score"]), (["gemini-4-neon"], -12.5))
-        ingest()  # an older agent sends neither
+        ingest()  # both are optional
         for bad in ({"models": "gemini"}, {"models": [1]}, {"score": "x"}, {"score": 1e12}):
             with self.assertRaises(ValueError):
                 ingest(**bad)
 
     def test_active_hosts_are_those_that_reported_recently(self) -> None:
         now = 1_800_000_000.0
-        cache = yolodesk.UsageCache(None, clock=lambda: now)
+        cache = UsageCache(None, clock=lambda: now)
         providers = {"agy": {"name": "Antigravity", "error": None, "agents": {}, "groups": []}}
         for hostname, ago in (("fresh", 10), ("stale", 600)):
-            cache.ingest_report({"hostname": hostname, "measured_at": now - ago,
+            cache.ingest_report({"hostname": hostname, "measured_at": now - ago, "usage_measured_at": now - ago,
                                  "sessions": [], "providers": providers})
         self.assertEqual(cache.known_hosts(), ["fresh", "stale"])
         self.assertEqual(cache.active_hosts(), ["fresh"])
@@ -853,7 +885,7 @@ class YolodeskTest(unittest.TestCase):
     def test_apk_download(self) -> None:
         apk_path = Path(self.tmp.name) / "yolodesk.apk"
         apk_path.write_bytes(b"apk contents")
-        with mock.patch.object(yolodesk, "APK_PATH", apk_path):
+        with mock.patch.object(web, "APK_PATH", apk_path):
             with urllib.request.urlopen(f"{self.base_url}/download/yolodesk.apk") as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.headers.get_content_type(), "application/vnd.android.package-archive")
@@ -862,7 +894,7 @@ class YolodeskTest(unittest.TestCase):
 
     def test_apk_download_not_found_when_no_apk_is_bundled(self) -> None:
         missing_apk = Path(self.tmp.name) / "missing.apk"
-        with mock.patch.object(yolodesk, "APK_PATH", missing_apk):
+        with mock.patch.object(web, "APK_PATH", missing_apk):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 urllib.request.urlopen(f"{self.base_url}/download/yolodesk.apk")
         self.assertEqual(error.exception.code, 404)
@@ -897,7 +929,7 @@ class YolodeskTest(unittest.TestCase):
                  "decision": {"decided_at": at(60), "labels": ["rule"]}},
             ],
         }
-        self.assertEqual(yolodesk.mobile_notifications(state, now=now), [
+        self.assertEqual(mobile_notifications(state, now=now), [
             {"id": "a", "title": "run: waiting", "text": "git push…"},
             {"id": "b", "title": "edit: waiting", "text": "/x/y.py"},
             {"id": "d", "title": "run: waiting", "text": long_cmd[:79] + "…"},
@@ -906,16 +938,16 @@ class YolodeskTest(unittest.TestCase):
             {"id": "g", "title": "run: auto-denied", "text": "rm x"},
         ])
         self.assertEqual(
-            yolodesk._mobile_text({"tool": "read", "arguments": {"TargetFile": "/a/b.py"}}),
+            _mobile_text({"tool": "read", "arguments": {"TargetFile": "/a/b.py"}}),
             "/a/b.py",
         )
         self.assertEqual(
-            yolodesk._mobile_text({"tool": "grep", "arguments": {"SearchPath": "/src", "Query": "foo"}}),
+            _mobile_text({"tool": "grep", "arguments": {"SearchPath": "/src", "Query": "foo"}}),
             "/src [foo]",
         )
 
     def test_extract_python_c_script_forms(self) -> None:
-        ex = yolodesk.extract_python_c_script
+        ex = extract_python_c_script
         self.assertEqual(ex("python3 -c 'print(1)'"), "print(1)")
         self.assertEqual(ex("python3 -I -c 'print(1)'"), "print(1)")
         self.assertEqual(ex("python3 -Ic 'print(1)'"), "print(1)")
@@ -929,7 +961,7 @@ class YolodeskTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(f"{self.base_url}/sessions/grid", timeout=5.0)
         self.assertEqual(ctx.exception.code, 404)
-        expected_host = yolodesk.html.escape(yolodesk.ui_host_label())
+        expected_host = html.escape(ui_host_label())
         for path in ("/", "/rules", "/history", "/ai-usage", "/sessions", "/projects", "/setup"):
             with urllib.request.urlopen(f"{self.base_url}{path}", timeout=5.0) as resp:
                 self.assertEqual(resp.status, 200)
@@ -1068,13 +1100,13 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn('id="session-copy-done-top"', page_html)
                 self.assertIn('onclick="copySessionCopy(this)"', page_html)
                 self.assertIn("terminal.classList.toggle('copy-mode', Boolean(selectedSession.copyMode));", page_html)
-        with mock.patch("yolodesk.socket.gethostname", return_value="workstation-01"):
+        with mock.patch("socket.gethostname", return_value="workstation-01"):
             with urllib.request.urlopen(f"{self.base_url}/", timeout=5.0) as resp:
                 page_html = resp.read().decode("utf-8")
                 self.assertIn("<title>workstation-01</title>", page_html)
 
                 self.assertIn('<span class="host-name">workstation-01</span></h1>', page_html)
-        with mock.patch("yolodesk.socket.gethostname", return_value=""):
+        with mock.patch("socket.gethostname", return_value=""):
             with urllib.request.urlopen(f"{self.base_url}/", timeout=5.0) as resp:
                 page_html = resp.read().decode("utf-8")
                 self.assertIn("<title>yolodesk</title>", page_html)
@@ -1089,7 +1121,7 @@ class YolodeskTest(unittest.TestCase):
         # The first-use build and start comes before the GitHub login.
         vm.has_saved_github_auth.return_value = False
         vm.status.return_value = {"state": "building"}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1119,7 +1151,7 @@ class YolodeskTest(unittest.TestCase):
         vm_manager = mock.Mock()
         vm = vm_manager.get.return_value
         vm.status.return_value = {"state": "booting"}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1146,7 +1178,7 @@ class YolodeskTest(unittest.TestCase):
     def test_onboarding_state_is_saved_on_server(self) -> None:
         vm_manager = mock.Mock()
         vm_manager.get.return_value.status.return_value = {"state": "ready", "onboarding_state": "complete"}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1169,7 +1201,7 @@ class YolodeskTest(unittest.TestCase):
         vm = vm_manager.get.return_value
         vm.hostname = "vm:default"
         vm.repos_status.return_value = {"vm_ready": True, "repos": []}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -1202,7 +1234,7 @@ class YolodeskTest(unittest.TestCase):
     def test_vm_login_start_passes_provider(self) -> None:
         vm_manager = mock.Mock()
         vm_manager.get.return_value.start_login.return_value = {"state": "waiting_user"}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1225,7 +1257,7 @@ class YolodeskTest(unittest.TestCase):
         vm = vm_manager.get.return_value
         vm.has_saved_github_auth.return_value = False
         vm.status.return_value = {"state": "booting"}
-        server = ThreadingHTTPServer(("127.0.0.1", 0), yolodesk.make_handler(self.hub, vm_manager=vm_manager))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1244,13 +1276,13 @@ class YolodeskTest(unittest.TestCase):
             thread.join(timeout=5.0)
 
     def test_command_rules_apply_across_shell_tools(self) -> None:
-        bash_git = yolodesk.Rule(id="r1", kind="command_prefix", tool="Bash", action="allow", prefix="git *")
-        agy_ls = yolodesk.Rule(id="r2", kind="command_prefix", tool="run_command", action="allow", prefix="ls *")
+        bash_git = Rule(id="r1", kind="command_prefix", tool="Bash", action="allow", prefix="git *")
+        agy_ls = Rule(id="r2", kind="command_prefix", tool="run_command", action="allow", prefix="ls *")
         self.assertTrue(bash_git.matches("run_command", {"CommandLine": "git status -s"}))
         self.assertTrue(agy_ls.matches("Bash", {"command": "ls -la docs/"}))
         # Only shell tools share command rules.
         self.assertFalse(bash_git.matches("SomeMcpTool", {"command": "git status"}))
-        tool_rule = yolodesk.Rule(id="r3", kind="tool", tool="Bash", action="allow")
+        tool_rule = Rule(id="r3", kind="tool", tool="Bash", action="allow")
         self.assertEqual(tool_rule.tool, "run")
         self.assertTrue(tool_rule.matches("run_command", {"CommandLine": "rm -rf /"}))
         self.assertFalse(tool_rule.matches("SomeMcpTool", {"command": "rm -rf /"}))
@@ -1290,7 +1322,7 @@ class YolodeskTest(unittest.TestCase):
         ) -> set[str]:
             """Every reviewer the random tie-break could return."""
             tied: list[str] = []
-            yolodesk.choose_review_agent(
+            choose_review_agent(
                 runtime, usage(*quota, **kw), model, previous=previous,
                 choice=lambda options: tied.extend(options) or options[0],
             )
@@ -1318,7 +1350,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(picks("antigravity", None, 40, 20, 50), {"claude-code"})
         # Unknown usage costs one point.
         self.assertEqual(picks("claude-code", None, None, None, None), {"gemini"})
-        self.assertEqual(yolodesk.choose_review_agent("codex", None, choice=min)[0], "claude")
+        self.assertEqual(choose_review_agent("codex", None, choice=min)[0], "claude")
         # Re-review: another reviewer on the same score wins over the previous one.
         self.assertEqual(picks("codex", None, 40, 20, 50, previous=["gemini"]), {"claude", "claude-code"})
         # ...and so does one a single point worse (gemini 0, claude 1).
@@ -1335,9 +1367,9 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(picks("claude-code", None, 40, 20, 50, previous=["claude", "gemini"]), {"claude"})
         # Unknown names are ignored.
         self.assertEqual(picks("codex", None, 40, 20, 50, previous=["unknown"]), {"claude", "gemini", "claude-code"})
-        self.assertIn("Previous reviewers: gemini, claude.", yolodesk.choose_review_agent(
+        self.assertIn("Previous reviewers: gemini, claude.", choose_review_agent(
             "codex", None, previous=["gemini", "claude"])[1])
-        agent, why = yolodesk.choose_review_agent("codex", usage(100, 30, 84))
+        agent, why = choose_review_agent("codex", usage(100, 30, 84))
         self.assertEqual(agent, "gemini")
         self.assertIn("gemini 0 (30% used)", why)
         self.assertIn("claude-code 101 (84% used)", why)
@@ -1357,19 +1389,19 @@ class YolodeskTest(unittest.TestCase):
 
         def picks(runtime: str, data: dict) -> set[str]:
             tied: list[str] = []
-            yolodesk.choose_review_agent(runtime, data, choice=lambda options: tied.extend(options) or options[0])
+            choose_review_agent(runtime, data, choice=lambda options: tied.extend(options) or options[0])
             return set(tied)
 
         # Claude on agy is not on the plan, even when everyone else is worse off.
-        penalties = yolodesk.review_penalties("codex", None, usage(95, 90, claude=95))
-        self.assertGreaterEqual(penalties["claude"][0], yolodesk.REVIEW_UNAVAILABLE_PENALTY)
+        penalties = review_penalties("codex", None, usage(95, 90, claude=95))
+        self.assertGreaterEqual(penalties["claude"][0], REVIEW_UNAVAILABLE_PENALTY)
         self.assertIn("not on plan", penalties["claude"][1])
         self.assertEqual(picks("codex", usage(95, 90, claude=95)), {"gemini", "claude-code"})
         # Within weekly pace Gemini is as good as Claude Code...
         self.assertEqual(picks("codex", usage(30, 50)), {"gemini", "claude-code"})
         # ...ahead of it, Claude Code takes the reviews.
         self.assertEqual(picks("codex", usage(40, 20)), {"claude-code"})
-        self.assertIn("ahead of weekly pace", yolodesk.review_penalties("codex", None, usage(40, 20))["gemini"][1])
+        self.assertIn("ahead of weekly pace", review_penalties("codex", None, usage(40, 20))["gemini"][1])
 
     def test_unavailable_providers_do_not_review(self) -> None:
         def group(used: float) -> dict:
@@ -1378,14 +1410,14 @@ class YolodeskTest(unittest.TestCase):
 
         def picks(data: dict, previous: list[str] | None = None) -> set[str]:
             tied: list[str] = []
-            yolodesk.choose_review_agent(
+            choose_review_agent(
                 "claude-code", data, previous=previous, choice=lambda o: tied.extend(o) or o[0])
             return set(tied)
 
         signed_out = {"error": "Not logged in", "groups": []}
         data = {"providers": {"agy": signed_out, "claude": group(16), "copilot": group(78)}}
         self.assertEqual(picks(data), {"claude-code", "copilot"})
-        self.assertIn("Unavailable: claude, gemini.", yolodesk.choose_review_agent("claude-code", data)[1])
+        self.assertIn("Unavailable: claude, gemini.", choose_review_agent("claude-code", data)[1])
         # Not even when the others are full or have already reviewed.
         data["providers"].update(claude=group(95), copilot=group(95))
         self.assertEqual(picks(data), {"copilot"})
@@ -1403,7 +1435,7 @@ class YolodeskTest(unittest.TestCase):
         def picks(runtime: str, model: str | None, others: float, copilot: dict) -> set[str]:
             tied: list[str] = []
             data = {"providers": {"agy": group(others), "claude": group(others), "copilot": copilot}}
-            yolodesk.choose_review_agent(runtime, data, model, choice=lambda o: tied.extend(o) or o[0])
+            choose_review_agent(runtime, data, model, choice=lambda o: tied.extend(o) or o[0])
             return set(tied)
 
         # Others have room: never first. All full: Copilot steps in.
@@ -1428,7 +1460,7 @@ class YolodeskTest(unittest.TestCase):
             data = {"providers": {"agy": group(others), "claude": group(others)}}
             if openrouter is not None:
                 data["providers"]["openrouter"] = openrouter
-            yolodesk.choose_review_agent(
+            choose_review_agent(
                 runtime, data, model, previous=previous, choice=lambda o: tied.extend(o) or o[0])
             return set(tied)
 
@@ -1448,7 +1480,7 @@ class YolodeskTest(unittest.TestCase):
         for data in (None, {"providers": {name: {"error": "Not logged in", "groups": []}
                                           for name in ("agy", "claude", "copilot", "openrouter")}}):
             tied: list[str] = []
-            yolodesk.choose_review_agent("codex", data, choice=lambda o: tied.extend(o) or o[0])
+            choose_review_agent("codex", data, choice=lambda o: tied.extend(o) or o[0])
             self.assertFalse(paid & set(tied))
 
     def test_agent_presets_map_to_their_quota_groups(self) -> None:
@@ -1463,8 +1495,8 @@ class YolodeskTest(unittest.TestCase):
             "codex": {"error": None, "groups": [{"name": "codex", "models": ["*"]}]},
         }}
         names = {
-            agent: [g["name"] for g in yolodesk.quota_groups(data, provider, model)]
-            for agent, (provider, _, model) in yolodesk.AGENT_PRESETS.items()
+            agent: [g["name"] for g in quota_groups(data, provider, model)]
+            for agent, (provider, _, model) in AGENT_PRESETS.items()
         }
         self.assertEqual(names, {
             "agy-claude": ["Claude and GPT models"],
@@ -1474,26 +1506,26 @@ class YolodeskTest(unittest.TestCase):
             "gemini": ["Gemini Models"],
             "maple": [],
         })
-        self.assertEqual([g["name"] for g in yolodesk.quota_groups(data, "claude", "sonnet")],
+        self.assertEqual([g["name"] for g in quota_groups(data, "claude", "sonnet")],
                          ["All models", "Sonnet only"])
         # A provider error or an unknown provider: no groups.
-        self.assertEqual(yolodesk.quota_groups({"providers": {"codex": {"error": "boom"}}}, "codex", None), [])
-        self.assertEqual(yolodesk.quota_groups(None, "agy", "gemini-4-neon"), [])
+        self.assertEqual(quota_groups({"providers": {"codex": {"error": "boom"}}}, "codex", None), [])
+        self.assertEqual(quota_groups(None, "agy", "gemini-4-neon"), [])
         free = {"providers": {"agy": {"error": None, "groups": [
             {"name": "Gemini Models", "models": ["gemini-helium", "gemini-hydrogen"]}]}}}
-        self.assertTrue(yolodesk.model_offered(free, "agy", "gemini-4-hydrogen-low"))
-        self.assertFalse(yolodesk.model_offered(free, "agy", "gemini-4-neon-low"))
-        self.assertFalse(yolodesk.model_offered(free, "agy", "claude-sonnet-5-5-medium"))
+        self.assertTrue(model_offered(free, "agy", "gemini-4-hydrogen-low"))
+        self.assertFalse(model_offered(free, "agy", "gemini-4-neon-low"))
+        self.assertFalse(model_offered(free, "agy", "claude-sonnet-5-5-medium"))
         # Groups from an agent too old to list models count as provider-wide.
         old = [{"name": "Gemini Models"}, {"name": "Claude and GPT models"}]
-        self.assertEqual(yolodesk.groups_for_model(old, "gemini-4-hydrogen-medium"), old)
+        self.assertEqual(groups_for_model(old, "gemini-4-hydrogen-medium"), old)
 
     def test_model_family(self) -> None:
         for model, family in (("gemini-4-hydrogen-medium", "gemini"), ("gpt-oss-120b-medium", "gpt"),
                               ("claude-sonnet-5-5-medium", "claude"), ("fable", "claude"), ("auto", None),
                               ("mai-code-2-flash", "mai"), ("gpt-6-luna", "gpt"), ("grok-4", "grok"),
                               ("kimi-k3", "kimi")):
-            self.assertEqual(yolodesk.model_family(model), family)
+            self.assertEqual(model_family(model), family)
 
     def test_review_uses_chosen_agent(self) -> None:
         class FakeUsage:
@@ -1526,8 +1558,8 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(done["review"]["explanation"], "claude-code")
 
     def test_remote_review_survives_restart_and_rejects_stale_lease(self) -> None:
-        rules = yolodesk.RuleStore(self.rules_path)
-        hub = yolodesk.ApprovalHub(rules, remote_review=True)
+        rules = RuleStore(self.rules_path)
+        hub = ApprovalHub(rules, remote_review=True)
         record, _ = hub.create_request({
             "tool": "Bash",
             "arguments": {"command": "python3 -c 'print(1)\n# line 2\n# line 3\n# line 4'"},
@@ -1539,8 +1571,8 @@ class YolodeskTest(unittest.TestCase):
         def claim():
             return self._req("POST", "/api/agent/v1/jobs/claim", {})[1]["job"]
 
-        hub = yolodesk.ApprovalHub(rules, remote_review=True)
-        handler = yolodesk.make_handler(hub)
+        hub = ApprovalHub(rules, remote_review=True)
+        handler = make_handler(hub)
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -1552,7 +1584,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(first["code"], record["python_script"])
         self.assertIsNone(hub.claim_review_job(wait=0))
 
-        with patch.object(yolodesk.time, "time", return_value=first["lease_until"] + 1):
+        with patch.object(time, "time", return_value=first["lease_until"] + 1):
             second = claim()
             self.assertEqual(second["id"], first["id"])
             self.assertNotEqual(second["lease"], first["lease"])
@@ -1565,7 +1597,7 @@ class YolodeskTest(unittest.TestCase):
             self.assertEqual(self._req("PUT", path, result)[0], 200)
             self.assertEqual(self._req("PUT", path, result)[0], 200)
 
-        restored = yolodesk.ApprovalHub(rules, remote_review=True)
+        restored = ApprovalHub(rules, remote_review=True)
         self.assertEqual(restored.submit_review_result(first["id"], result), 200)
         pending = restored.ui_state()["pending"][0]
         self.assertEqual(pending["status"], "pending")
@@ -1580,7 +1612,7 @@ class YolodeskTest(unittest.TestCase):
             ("  ", "Review agent could not complete the job."),
         ]:
             with self.subTest(error=error):
-                hub = yolodesk.ApprovalHub(yolodesk.RuleStore(self.rules_path), remote_review=True)
+                hub = ApprovalHub(RuleStore(self.rules_path), remote_review=True)
                 record, _ = hub.create_request({
                     "tool": "Bash",
                     "arguments": {"command": "python3 -c 'print(1)\n# line 2\n# line 3\n# line 4'"},
@@ -1594,14 +1626,14 @@ class YolodeskTest(unittest.TestCase):
                 self.assertEqual((review["status"], review["summary"]), ("error", summary))
 
     def test_remote_review_timeout_releases_request_for_manual_decision(self) -> None:
-        hub = yolodesk.ApprovalHub(yolodesk.RuleStore(self.rules_path), remote_review=True)
+        hub = ApprovalHub(RuleStore(self.rules_path), remote_review=True)
         now = time.time()
-        with patch.object(yolodesk.time, "time", return_value=now):
+        with patch.object(time, "time", return_value=now):
             record, _ = hub.create_request({
                 "tool": "Bash",
                 "arguments": {"command": "python3 -c 'print(1)\n# line 2\n# line 3\n# line 4'"},
             }, "remote-timeout")
-        with patch.object(yolodesk.time, "time", return_value=now + yolodesk.REVIEW_JOB_TIMEOUT):
+        with patch.object(time, "time", return_value=now + REVIEW_JOB_TIMEOUT):
             self.assertIsNone(hub.claim_review_job(wait=0))
             hub.expire_review_jobs()
             review = hub.ui_state()["pending"][0]["review"]
@@ -1610,11 +1642,11 @@ class YolodeskTest(unittest.TestCase):
             self.assertEqual(hub.decide_request(record["id"], "approved")["status"], "approved")
 
     def test_path_and_url_token_splitting_and_matching(self) -> None:
-        toks, prefs = yolodesk.command_tokens_and_prefixes("rm /tmp/foo")
+        toks, prefs = command_tokens_and_prefixes("rm /tmp/foo")
         self.assertEqual(toks, ["rm", "/tmp", "/foo"])
         self.assertEqual(prefs, ["rm *", "rm /tmp/* *", "rm /tmp/foo/* *"])
 
-        toks2, prefs2 = yolodesk.command_tokens_and_prefixes(
+        toks2, prefs2 = command_tokens_and_prefixes(
             "curl http://foo.bar/api/v2/get_stuff"
         )
         self.assertEqual(
@@ -1633,30 +1665,30 @@ class YolodeskTest(unittest.TestCase):
         )
 
         command = "curl http://localhost:8000/user/ -s -b /tmp/panda.jar -o /tmp/home.html"
-        tokens, prefixes = yolodesk.command_tokens_and_prefixes(command)
+        tokens, prefixes = command_tokens_and_prefixes(command)
         selected = prefixes[tokens.index("/localhost:8000")]
         self.assertEqual(selected, "curl http://localhost:8000/* *")
-        self.assertTrue(yolodesk._command_matches_prefix(command, selected))
-        self.assertFalse(yolodesk._command_matches_prefix("curl http://localhost:8001/user/ -s", selected))
+        self.assertTrue(_command_matches_prefix(command, selected))
+        self.assertFalse(_command_matches_prefix("curl http://localhost:8001/user/ -s", selected))
 
         # Wildcard matching within arguments and trailing *
-        self.assertTrue(yolodesk._command_matches_prefix("rm /tmp/foo/bar", "rm /tmp/*"))
-        self.assertFalse(yolodesk._command_matches_prefix("rm /tmp2/foo", "rm /tmp/*"))
-        self.assertTrue(yolodesk._command_matches_prefix("git status", "git status *"))
-        self.assertTrue(yolodesk._command_matches_prefix("git status -s", "git status *"))
+        self.assertTrue(_command_matches_prefix("rm /tmp/foo/bar", "rm /tmp/*"))
+        self.assertFalse(_command_matches_prefix("rm /tmp2/foo", "rm /tmp/*"))
+        self.assertTrue(_command_matches_prefix("git status", "git status *"))
+        self.assertTrue(_command_matches_prefix("git status -s", "git status *"))
         self.assertTrue(
-            yolodesk._command_matches_prefix(
+            _command_matches_prefix(
                 "curl http://api.xyz/v1/users", "curl http://*.xyz/*"
             )
         )
         self.assertFalse(
-            yolodesk._command_matches_prefix(
+            _command_matches_prefix(
                 "curl http://api.evil.com/v1/users", "curl http://*.xyz/*"
             )
         )
 
     def test_standalone_star_matches_any_tokens_anywhere(self) -> None:
-        m = yolodesk._command_matches_prefix
+        m = _command_matches_prefix
         # middle
         self.assertTrue(m("git push origin main", "git * main"))
         self.assertTrue(m("git main", "git * main"))
@@ -1680,15 +1712,15 @@ class YolodeskTest(unittest.TestCase):
         pattern = command + base + "/*"
         for suffix in ("", "/", "/child", "/child/nested"):
             with self.subTest(suffix=suffix):
-                self.assertTrue(yolodesk._command_matches_prefix(command + base + suffix, pattern))
+                self.assertTrue(_command_matches_prefix(command + base + suffix, pattern))
         for suffix in ("-other", "ed", "?query=1"):
             with self.subTest(suffix=suffix):
-                self.assertFalse(yolodesk._command_matches_prefix(command + base + suffix, pattern))
-        self.assertTrue(yolodesk._command_matches_prefix("rm /tmp", "rm /tmp/*"))
-        self.assertFalse(yolodesk._command_matches_prefix("rm /tmp2", "rm /tmp/*"))
-        self.assertTrue(yolodesk._match_token_wildcard("http://*.xyz/*", "http://api.xyz"))
-        self.assertFalse(yolodesk._match_token_wildcard("http://*.xyz/*", "http://api.xyz.evil"))
-        self.assertFalse(yolodesk._match_token_wildcard("/tmp/*/file", "/tmp/file"))
+                self.assertFalse(_command_matches_prefix(command + base + suffix, pattern))
+        self.assertTrue(_command_matches_prefix("rm /tmp", "rm /tmp/*"))
+        self.assertFalse(_command_matches_prefix("rm /tmp2", "rm /tmp/*"))
+        self.assertTrue(_match_token_wildcard("http://*.xyz/*", "http://api.xyz"))
+        self.assertFalse(_match_token_wildcard("http://*.xyz/*", "http://api.xyz.evil"))
+        self.assertFalse(_match_token_wildcard("/tmp/*/file", "/tmp/file"))
 
     def test_compound_command_splitting_and_partial_approval(self) -> None:
         cmd = (
@@ -1696,7 +1728,7 @@ class YolodeskTest(unittest.TestCase):
             "&& tail -35 apps/server/app/static/app.css "
             "&& tail -35 docs/v0.6_checklist.md"
         )
-        parts = yolodesk.split_compound_command(cmd)
+        parts = split_compound_command(cmd)
         self.assertEqual(len(parts), 3)
         self.assertTrue(parts[0].startswith("rg -n"))
         self.assertIn("layout_width|layout_left", parts[0])
@@ -1704,54 +1736,54 @@ class YolodeskTest(unittest.TestCase):
         self.assertTrue(parts[2].startswith("tail -35"))
 
         # Subshell stays unsplit (fail-closed)
-        self.assertEqual(yolodesk.split_compound_command("echo $(rm -rf /) && ls"), ["echo $(rm -rf /) && ls"])
+        self.assertEqual(split_compound_command("echo $(rm -rf /) && ls"), ["echo $(rm -rf /) && ls"])
 
         # Redirections containing & must not be split as background operators
-        self.assertEqual(yolodesk.split_compound_command("xyz 2>&1"), ["xyz 2>&1"])
+        self.assertEqual(split_compound_command("xyz 2>&1"), ["xyz 2>&1"])
         self.assertEqual(
-            yolodesk.split_compound_command("xyz 2>&1 && ls -la"),
+            split_compound_command("xyz 2>&1 && ls -la"),
             ["xyz 2>&1", "ls -la"],
         )
         self.assertEqual(
-            yolodesk.split_compound_command("xyz &>out.log; cat out.log"),
+            split_compound_command("xyz &>out.log; cat out.log"),
             ["xyz &>out.log; cat out.log"],
         )
         self.assertEqual(
-            yolodesk.split_compound_command('echo "a>" & ls'),
+            split_compound_command('echo "a>" & ls'),
             ['echo "a>" & ls'],
         )
 
         # Unsupported blocks stay intact; request validation rejects them.
         self.assertEqual(
-            yolodesk.split_compound_command("for wdt in 600 1200; do chromium --headless=new; done"),
+            split_compound_command("for wdt in 600 1200; do chromium --headless=new; done"),
             ["for wdt in 600 1200; do chromium --headless=new; done"],
         )
         self.assertEqual(
-            yolodesk.split_compound_command("if grep -q a b; then echo ok; else echo no; fi"),
+            split_compound_command("if grep -q a b; then echo ok; else echo no; fi"),
             ["if grep -q a b; then echo ok; else echo no; fi"],
         )
 
         # `timeout` wrapper splits before `--` or before the first letter-prefixed argument
         self.assertEqual(
-            yolodesk.split_compound_command("timeout -x 124 30 command arg1"),
+            split_compound_command("timeout -x 124 30 command arg1"),
             ["timeout -x 124 30", "command arg1"],
         )
         self.assertEqual(
-            yolodesk.split_compound_command("timeout 30 -- /usr/bin/ls -la && echo done"),
+            split_compound_command("timeout 30 -- /usr/bin/ls -la && echo done"),
             ["timeout 30", "-- /usr/bin/ls -la", "echo done"],
         )
         self.assertEqual(
-            yolodesk.split_compound_command("timeout 30"),
+            split_compound_command("timeout 30"),
             ["timeout 30"],
         )
         self.assertEqual(
-            yolodesk.split_compound_command("docker ps"),
+            split_compound_command("docker ps"),
             ["docker ps"],
         )
 
         # Pre-allow rg; only the two tail subcommands should remain pending
         self.hub.rules.add_rule(
-            yolodesk.Rule(id="r-rg", kind="command_prefix", tool="Bash", action="allow", prefix="rg *")
+            Rule(id="r-rg", kind="command_prefix", tool="Bash", action="allow", prefix="rg *")
         )
         _, created = self._req(
             "POST",
@@ -1823,10 +1855,10 @@ class YolodeskTest(unittest.TestCase):
     def test_rw_path_rule_replaces_covered_path_rules(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        store = yolodesk.RuleStore(Path(tmp.name) / "rules.json")
+        store = RuleStore(Path(tmp.name) / "rules.json")
 
-        def path_rule(prefix: str, mode: str, action: str = "allow", hits: int = 1) -> yolodesk.Rule:
-            return yolodesk.Rule(id=prefix + mode + action, kind="path_prefix", tool="*",
+        def path_rule(prefix: str, mode: str, action: str = "allow", hits: int = 1) -> Rule:
+            return Rule(id=prefix + mode + action, kind="path_prefix", tool="*",
                                action=action, prefix=prefix, mode=mode, hits=hits)
 
         store.add_rule(path_rule("/a/*", "ro"))
@@ -1955,7 +1987,7 @@ class YolodeskTest(unittest.TestCase):
                 {"Idempotency-Key": f"sub-{idx}"},
             )
             self.assertEqual(r["status"], "denied", tool_name)
-            self.assertEqual(r["decision"]["reason"], yolodesk.SUBAGENT_REASON)
+            self.assertEqual(r["decision"]["reason"], SUBAGENT_REASON)
 
     def test_web_search_without_domain_denied(self) -> None:
         # Denied ahead of rules, even a whole-tool allow
@@ -1977,7 +2009,7 @@ class YolodeskTest(unittest.TestCase):
             )
             self.assertEqual(r["status"], "denied", (tool_name, args))
             reason = r["decision"]["reason"]
-            self.assertTrue(reason.startswith(yolodesk.WEBRUN_SEARCH_REASON), reason)
+            self.assertTrue(reason.startswith(WEBRUN_SEARCH_REASON), reason)
             self.assertIn(json.dumps(args["query"], ensure_ascii=False), reason)
 
         ok_cases = [
@@ -2000,7 +2032,7 @@ class YolodeskTest(unittest.TestCase):
 
         # A `site:` in query targeting another domain is also extracted even when `domain` is set
         self.assertEqual(
-            yolodesk.extract_web_domains("search_web", {"domain": "github.com", "query": "site:evil.com x"}),
+            extract_web_domains("search_web", {"domain": "github.com", "query": "site:evil.com x"}),
             (["github.com", "evil.com"], False),
         )
 
@@ -2019,8 +2051,8 @@ class YolodeskTest(unittest.TestCase):
             ({"weather": [{"location": "Warsaw"}]}, ([], True)),
         ]
         for args, expected in cases:
-            self.assertEqual(yolodesk.extract_web_domains("webrun", args), expected, args)
-        self.assertEqual(yolodesk.extract_web_domains("WebFetch", {"url": "https://docs.python.org/3/"}),
+            self.assertEqual(extract_web_domains("webrun", args), expected, args)
+        self.assertEqual(extract_web_domains("WebFetch", {"url": "https://docs.python.org/3/"}),
                          (["docs.python.org"], False))
 
     def _webrun(self, key: str, args: dict) -> dict:
@@ -2057,8 +2089,8 @@ class YolodeskTest(unittest.TestCase):
                                     "search_query": [{"q": "no site"}]})
         self.assertEqual(r["status"], "denied")
         reason = r["decision"]["reason"]
-        self.assertIn(yolodesk.WEBRUN_SEARCH_REASON + '"no site"', reason)
-        self.assertIn(yolodesk.WEBRUN_REF_REASON + '"turn0search3"', reason)
+        self.assertIn(WEBRUN_SEARCH_REASON + '"no site"', reason)
+        self.assertIn(WEBRUN_REF_REASON + '"turn0search3"', reason)
         self.assertNotIn("x.org", reason)
 
     def test_webrun_search_without_one_site_denied(self) -> None:
@@ -2068,7 +2100,7 @@ class YolodeskTest(unittest.TestCase):
                                                    {"q": "site:a.com site:b.com y"}]})
         self.assertEqual(r["status"], "denied")
         reason = r["decision"]["reason"]
-        self.assertTrue(reason.startswith(yolodesk.WEBRUN_SEARCH_REASON), reason)
+        self.assertTrue(reason.startswith(WEBRUN_SEARCH_REASON), reason)
         self.assertIn('"site.b.com x"', reason)
         self.assertIn('"site:a.com site:b.com y"', reason)
         self.assertNotIn('"site:a.com ok"', reason)
@@ -2167,7 +2199,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(done_bad["status"], "pending")
         self.assertEqual(done_bad["review"]["decision"], "denied")
         self.assertEqual(done_bad["review"]["explanation"], "Assigns a password.")
-        self.assertEqual(done_bad["review"]["deny_reason"], "Remove the password; read it from the environment instead. " + yolodesk.SIMPLE_SCRIPT_HINT)
+        self.assertEqual(done_bad["review"]["deny_reason"], "Remove the password; read it from the environment instead. " + SIMPLE_SCRIPT_HINT)
 
         # Plain Approve on a python script creates no rule.
         _, once = self._req(
@@ -2223,7 +2255,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual([(r["id"], r["status"]) for r in lines], [(a["id"], "approved"), (b["id"], "denied")])
         self.assertTrue(all(r["logged_at"] and r["decision"]["decided_at"] for r in lines))
 
-        reloaded = yolodesk.ApprovalHub(yolodesk.RuleStore(self.rules_path))
+        reloaded = ApprovalHub(RuleStore(self.rules_path))
         history = reloaded.ui_state()["history"]
         self.assertEqual([r["id"] for r in history], [b["id"], a["id"]])
         self.assertEqual(history[0]["decision"]["reason"], "nope")
@@ -2257,7 +2289,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(ids_in_queue.get(can_req["id"]), "cancelled")
 
         # Persisted in queue.json across ApprovalHub reload
-        reloaded = yolodesk.ApprovalHub(yolodesk.RuleStore(self.rules_path))
+        reloaded = ApprovalHub(RuleStore(self.rules_path))
         reloaded_ids = {r["id"] for r in reloaded.ui_state()["pending"]}
         self.assertIn(exp_req["id"], reloaded_ids)
         self.assertIn(can_req["id"], reloaded_ids)
@@ -2363,18 +2395,18 @@ class YolodeskTest(unittest.TestCase):
                            {"tool": "Bash", "arguments": {"command": "rm -rf x"}}, {"Idempotency-Key": "p1"})
         self._req("POST", f"/api/ui/requests/{rec['id']}/decision", {"decision": "denied", "reason": "no"})
         self.assertEqual(self.hub.rules.list_rules(), [])
-        rule = yolodesk.Rule(id="a", kind="command_prefix", tool="Bash", action="allow", prefix="ls *", reason="x")
-        self.assertEqual(yolodesk.rule_decision_reason(rule), "Matched rule (command_prefix)")
+        rule = Rule(id="a", kind="command_prefix", tool="Bash", action="allow", prefix="ls *", reason="x")
+        self.assertEqual(rule_decision_reason(rule), "Matched rule (command_prefix)")
 
     def test_more_specific_rule_wins_and_deny_wins_ties(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        store = yolodesk.RuleStore(Path(tmp.name) / "rules.json")
-        store.add_rule(yolodesk.Rule(id="deny-git", kind="command_prefix", tool="Bash", action="deny",
+        store = RuleStore(Path(tmp.name) / "rules.json")
+        store.add_rule(Rule(id="deny-git", kind="command_prefix", tool="Bash", action="deny",
                                    prefix="git *", reason="Ask first."))
-        store.add_rule(yolodesk.Rule(id="allow-status", kind="command_prefix", tool="Bash", action="allow",
+        store.add_rule(Rule(id="allow-status", kind="command_prefix", tool="Bash", action="allow",
                                    prefix="git status *"))
-        store.add_rule(yolodesk.Rule(id="allow-bash", kind="tool", tool="Bash", action="allow"))
+        store.add_rule(Rule(id="allow-bash", kind="tool", tool="Bash", action="allow"))
 
         def winner(cmd: str) -> str | None:
             rule = store.match("Bash", {"command": cmd}, record_hit=False)
@@ -2384,17 +2416,17 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(winner("git log"), "deny-git")
         self.assertEqual(winner("ls"), "allow-bash")
         # A later allow that is no more specific still loses.
-        store.add_rule(yolodesk.Rule(id="allow-git-any", kind="command_prefix", tool="Bash", action="allow",
+        store.add_rule(Rule(id="allow-git-any", kind="command_prefix", tool="Bash", action="allow",
                                    prefix="git * *"))
         self.assertEqual(winner("git log -1"), "deny-git")
         # Equal specificity: deny wins.
-        store.add_rule(yolodesk.Rule(id="allow-a", kind="path_prefix", tool="*", action="allow", prefix="/a/*", mode="ro"))
-        store.add_rule(yolodesk.Rule(id="deny-a", kind="path_prefix", tool="*", action="deny", prefix="/a/*", mode="rw"))
-        store.add_rule(yolodesk.Rule(id="allow-a2", kind="path_prefix", tool="*", action="allow", prefix="/a/*", mode="ro"))
+        store.add_rule(Rule(id="allow-a", kind="path_prefix", tool="*", action="allow", prefix="/a/*", mode="ro"))
+        store.add_rule(Rule(id="deny-a", kind="path_prefix", tool="*", action="deny", prefix="/a/*", mode="rw"))
+        store.add_rule(Rule(id="allow-a2", kind="path_prefix", tool="*", action="allow", prefix="/a/*", mode="ro"))
         self.assertEqual(store.match("Read", {"file_path": "/a/x"}, record_hit=False).id, "deny-a")
 
     def test_builtin_curl_and_wget_rules_require_url_before_options(self) -> None:
-        store = yolodesk.RuleStore(Path(self.tmp.name) / "rules.json")
+        store = RuleStore(Path(self.tmp.name) / "rules.json")
         for command, rule_id in (
             ("curl -fsSL https://example.com/file", "builtin-curl-url-first"),
             ("wget --quiet https://example.com/file", "builtin-wget-url-first"),
@@ -2419,7 +2451,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIsNone(store.match("Bash", {"command": command}, record_hit=False))
 
         # A saved allow cannot override these hard-coded denials.
-        store.add_rule(yolodesk.Rule(
+        store.add_rule(Rule(
             id="allow-curl", kind="command_prefix", tool="Bash",
             action="allow", prefix="curl *",
         ))
@@ -2431,14 +2463,14 @@ class YolodeskTest(unittest.TestCase):
     def test_rule_with_opposite_action_is_replaced(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        store = yolodesk.RuleStore(Path(tmp.name) / "rules.json")
-        store.add_rule(yolodesk.Rule(id="a", kind="command_prefix", tool="Bash", action="allow", prefix="git push *"))
-        store.add_rule(yolodesk.Rule(id="d", kind="command_prefix", tool="Bash", action="deny", prefix="git push *",
+        store = RuleStore(Path(tmp.name) / "rules.json")
+        store.add_rule(Rule(id="a", kind="command_prefix", tool="Bash", action="allow", prefix="git push *"))
+        store.add_rule(Rule(id="d", kind="command_prefix", tool="Bash", action="deny", prefix="git push *",
                                    reason="No pushing."))
         self.assertEqual([(r["id"], r["action"], r["reason"]) for r in store.list_rules()],
                          [("d", "deny", "No pushing.")])
         # Re-adding the same deny rule updates its reason.
-        store.add_rule(yolodesk.Rule(id="d2", kind="command_prefix", tool="Bash", action="deny", prefix="git push *",
+        store.add_rule(Rule(id="d2", kind="command_prefix", tool="Bash", action="deny", prefix="git push *",
                                    reason="Ask first."))
         self.assertEqual([(r["id"], r["reason"]) for r in store.list_rules()], [("d", "Ask first.")])
 
@@ -2538,16 +2570,16 @@ class YolodeskTest(unittest.TestCase):
             ("FOO=bar bash -c \"X=1 a && b\"", ["FOO=bar", "bash -c", "X=1", "a", "b"]),
         ):
             with self.subTest(command=command):
-                self.assertEqual([p.text for p in yolodesk.parse_shell_command(command)], expected)
+                self.assertEqual([p.text for p in parse_shell_command(command)], expected)
         long_script = "print(1)\n" * 5
         for command in (
             "FOO=bar", "A=1 B=2", "FOO=bar; ls", "timeout 5 A=b", "\"A\"=b", "xargs A=b",
             f"FOO=1 python3 -c \"{long_script}\"",
             f"FOO=1 bash -c \"python3 -c \x27{long_script}\x27\"",
         ):
-            with self.subTest(command=command), self.assertRaises(yolodesk.UnsupportedShell):
-                yolodesk.parse_shell_command(command)
-        self.assertEqual(yolodesk.command_tokens_and_prefixes("FOO=bar"), (["FOO=", "bar"], ["FOO=*", "FOO=bar"]))
+            with self.subTest(command=command), self.assertRaises(UnsupportedShell):
+                parse_shell_command(command)
+        self.assertEqual(command_tokens_and_prefixes("FOO=bar"), (["FOO=", "bar"], ["FOO=*", "FOO=bar"]))
 
     def test_assignment_rules(self) -> None:
         self._allow_bash("envcmd", "zed run", allow_always="prefix", prefix="zed *")
@@ -2599,8 +2631,8 @@ class YolodeskTest(unittest.TestCase):
 
     def test_bundled_rules(self) -> None:
         path = Path(self.tmp.name) / "with-bundled.json"
-        before = yolodesk.BUNDLED_RULES_PATH.read_bytes()
-        store = yolodesk.RuleStore(path, yolodesk.BUNDLED_RULES_PATH)
+        before = BUNDLED_RULES_PATH.read_bytes()
+        store = RuleStore(path, BUNDLED_RULES_PATH)
 
         def action(command: str) -> str | None:
             rule = store.match("Bash", {"command": command})
@@ -2623,14 +2655,14 @@ class YolodeskTest(unittest.TestCase):
         # Hits are kept in rule-hits.json and survive a restart.
         self.assertFalse(path.exists())
         store.match("Bash", {"command": "ls"}, record_hit=False)
-        reloaded = yolodesk.RuleStore(path, yolodesk.BUNDLED_RULES_PATH)
+        reloaded = RuleStore(path, BUNDLED_RULES_PATH)
         hits = {r["id"]: (r["hits"], r["hits_3d"]) for r in reloaded.list_rules()}
         self.assertEqual((hits["bundled-ls"], hits["bundled-rg-pre"], hits["bundled-df"]), ((1, 1), (2, 2), (0, 0)))
 
         # They cannot be changed or deleted, but an allow or deny copy beats an ask.
         self.assertFalse(store.delete_rule("bundled-find-delete"))
         self.assertIsNone(store.update_rule("bundled-find-delete", action="allow"))
-        copy = store.add_rule(yolodesk.Rule(id="copy", kind="command_prefix", tool="Bash",
+        copy = store.add_rule(Rule(id="copy", kind="command_prefix", tool="Bash",
                                             action="allow", prefix="find * -delete *"))
         self.assertEqual(action("find . -delete"), "allow")
         store.update_rule(copy.id, action="deny")
@@ -2638,17 +2670,17 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in json.loads(path.read_text())], ["copy"])
         store.delete_rule(copy.id)
         self.assertEqual(action("find . -delete"), "ask")
-        self.assertEqual(yolodesk.BUNDLED_RULES_PATH.read_bytes(), before)
+        self.assertEqual(BUNDLED_RULES_PATH.read_bytes(), before)
 
     def test_action_priority_on_equal_specificity(self) -> None:
-        store = yolodesk.RuleStore(Path(self.tmp.name) / "priority.json")
-        store.add_rule(yolodesk.Rule(id="dom-allow", kind="domain", tool="*", action="allow", prefix="a.example"))
-        store.add_rule(yolodesk.Rule(id="dom-ask", kind="domain", tool="*", action="ask", prefix="b.example"))
+        store = RuleStore(Path(self.tmp.name) / "priority.json")
+        store.add_rule(Rule(id="dom-allow", kind="domain", tool="*", action="allow", prefix="a.example"))
+        store.add_rule(Rule(id="dom-ask", kind="domain", tool="*", action="ask", prefix="b.example"))
         both = {"query": "q", "allowed_domains": ["a.example", "b.example"]}
         self.assertEqual(store.match("WebSearch", both, record_hit=False).id, "dom-ask")
 
         for action in ("deny", "ask", "allow"):
-            store.add_rule(yolodesk.Rule(id=f"path-{action}", kind="path_prefix", tool="*", action=action,
+            store.add_rule(Rule(id=f"path-{action}", kind="path_prefix", tool="*", action=action,
                                          prefix={"deny": "/t/a*", "ask": "/t/*a", "allow": "/t*/a"}[action], mode="rw"))
         self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-deny")
         store.delete_rule("path-deny")
@@ -2668,8 +2700,8 @@ class YolodeskTest(unittest.TestCase):
         now = int(time.time())
         old_ts = now - 4 * 86400
         recent_ts = now - 3600
-        store = yolodesk.RuleStore(Path(tmp.name) / "rules.json")
-        store.add_rule(yolodesk.Rule(
+        store = RuleStore(Path(tmp.name) / "rules.json")
+        store.add_rule(Rule(
             id="r1",
             kind="tool",
             tool="ask",
@@ -2691,14 +2723,14 @@ class YolodeskTest(unittest.TestCase):
         store.match("ask_question", {})
         store.record_hit("r1")
         self.assertEqual(store.path.stat().st_mtime_ns, before)
-        self.assertEqual(yolodesk.RuleStore(store.path).list_rules()[0]["hits"], 13)
+        self.assertEqual(RuleStore(store.path).list_rules()[0]["hits"], 13)
         store.delete_rule("r1")
         self.assertEqual(json.loads(store.path.with_name("rule-hits.json").read_text()), {})
 
     def test_session_report_accepts_waiting_for_approval_activity(self) -> None:
-        usage = yolodesk.UsageCache(None)
+        usage = UsageCache(None)
         usage.ingest_report({
-            "measured_at": time.time(),
+            "measured_at": time.time(), "usage_measured_at": time.time(),
             "providers": {"antigravity": {"name": "Antigravity", "groups": [], "error": None, "agents": {}}},
             "sessions": [{
                 "runtime": "antigravity",
@@ -2706,7 +2738,7 @@ class YolodeskTest(unittest.TestCase):
                 "name": "Status Icons",
                 "status": "Idle",
                 "updated_at": time.time(),
-                "tmux_pane": "1:0",
+                "tmux_pane": "1:%0",
                 "session_id": "00000000-0000-0000-0000-000000000001",
                 "activity": "waiting_for_approval",
             }],
@@ -2715,11 +2747,11 @@ class YolodeskTest(unittest.TestCase):
 
     def test_review_picker_reads_model_from_session_report(self) -> None:
         identifier = "00000000-0000-0000-0000-000000000001"
-        usage = yolodesk.UsageCache(None)
+        usage = UsageCache(None)
 
         def report(model: str) -> None:
             usage.ingest_report({
-                "measured_at": time.time(),
+                "measured_at": time.time(), "usage_measured_at": time.time(),
                 "providers": {"agy": {"name": "Antigravity", "error": None, "agents": {}, "groups": [
                     {"name": "Claude and GPT models", "windows": [{"label": "5h", "used_percent": 10}]},
                     {"name": "Gemini models", "windows": [{"label": "5h", "used_percent": 10}]},
@@ -2746,9 +2778,9 @@ class YolodeskTest(unittest.TestCase):
 
     def test_request_records_session_project_in_history_log(self) -> None:
         identifier = "00000000-0000-0000-0000-000000000002"
-        usage = yolodesk.UsageCache(None)
+        usage = UsageCache(None)
         usage.ingest_report({
-            "measured_at": time.time(),
+            "measured_at": time.time(), "usage_measured_at": time.time(),
             "providers": {"antigravity": {"name": "Antigravity", "groups": [], "error": None, "agents": {}}},
             "sessions": [{"runtime": "claude", "cwd": "~", "name": "S", "status": "Idle",
                           "updated_at": time.time(), "session_id": identifier,
@@ -2759,8 +2791,8 @@ class YolodeskTest(unittest.TestCase):
         record, _ = self.hub.create_request(
             {"tool": "Bash", "arguments": {"command": "echo p"}, "context": context}, "proj-1")
         self.assertEqual((record["project"], record["agent_preset"]), ("yolodesk", "claude-code"))
-        self.assertNotIn("project", yolodesk.aap_view(record))
-        self.assertNotIn("agent_preset", yolodesk.aap_view(record))
+        self.assertNotIn("project", aap_view(record))
+        self.assertNotIn("agent_preset", aap_view(record))
         self.hub.decide_request(record["id"], "approved")
         log = self.rules_path.with_name("history.jsonl")
         logged = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
@@ -2778,7 +2810,7 @@ class YolodeskTest(unittest.TestCase):
             page_html = resp.read().decode("utf-8")
         self.assertNotIn("__YOLODESK_AGENT_PRESETS__", page_html)
         presets = json.loads(re.search(r"const AGENT_PRESETS = (.*);", page_html).group(1))
-        self.assertEqual(list(presets), [*yolodesk.AGENT_PRESETS, "or-kimi"])
+        self.assertEqual(list(presets), [*AGENT_PRESETS, "or-kimi"])
         self.assertEqual(presets["gemini"], {"provider": "agy", "runtime": "antigravity",
                                             "model": "gemini-4-hydrogen-medium"})
         self.assertIn("runtime: preset.runtime, model: preset.model || undefined", page_html)
@@ -2850,7 +2882,7 @@ class YolodeskTest(unittest.TestCase):
         # Visible in both /api/ui/projects and /api/ui/state, and persisted to disk.
         self.assertEqual(self._req("GET", "/api/ui/projects")[1]["projects"], [created])
         self.assertEqual(self._req("GET", "/api/ui/state")[1]["projects"], [created])
-        reloaded = yolodesk.ProjectStore(self.rules_path.with_name("projects.json"))
+        reloaded = ProjectStore(self.rules_path.with_name("projects.json"))
         self.assertEqual(reloaded.list_projects(), [created])
 
         # Edit project.
@@ -2874,12 +2906,12 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(colored["name"], "Yolodesk")
         status, renamed = self._req("PUT", f"/api/ui/projects/{project_id}", {"name": "Yolodesk 2"})
         self.assertEqual(renamed["color"], 7)
-        reloaded = yolodesk.ProjectStore(self.rules_path.with_name("projects.json"))
+        reloaded = ProjectStore(self.rules_path.with_name("projects.json"))
         self.assertEqual(reloaded.list_projects()[0]["color"], 7)
         # Projects saved before colors existed load without one.
         legacy_path = self.rules_path.with_name("legacy-projects.json")
         legacy_path.write_text(json.dumps([{"id": "old", "name": "Old"}]), encoding="utf-8")
-        legacy = yolodesk.ProjectStore(legacy_path)
+        legacy = ProjectStore(legacy_path)
         self.assertIsNone(legacy.list_projects()[0]["color"])
         # ...and cannot be saved again until they get one.
         with self.assertRaises(ValueError):
@@ -3044,7 +3076,7 @@ class YolodeskTest(unittest.TestCase):
                     )
                     self.assertEqual(status, 201)
                     self.assertEqual(body["status"], "approved")
-                    self.assertEqual(body["decision"]["reason"], yolodesk.SESSION_METADATA_FILE_REASON)
+                    self.assertEqual(body["decision"]["reason"], SESSION_METADATA_FILE_REASON)
         # Non-materialized: no rule was added to rules.json.
         self.assertEqual(self.hub.rules.list_rules(), [])
 
@@ -3067,7 +3099,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertEqual(body["status"], "pending")
 
         # Explicit deny rule still overrides the built-in allow.
-        self.hub.rules.add_rule(yolodesk.Rule(
+        self.hub.rules.add_rule(Rule(
             id="deny-meta", kind="path_prefix", tool="write", action="deny",
             prefix="/home/flynn/.local/state/yolodesk-agent/sessions/*", mode="rw",
             reason="Blocked explicitly",

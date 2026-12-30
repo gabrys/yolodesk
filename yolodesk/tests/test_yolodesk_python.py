@@ -6,18 +6,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import yolodesk
+from yolodesk_server.approvals import ApprovalHub, REVIEW_HIDE_SECONDS
+from yolodesk_server.rules import Rule, RuleStore
+from yolodesk_server.shell import extract_python_c_script, extract_reviewable_python_script
 
 
 class PythonRequestTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.rules = yolodesk.RuleStore(Path(self.tmp.name) / "rules.json")
-        self.hub = yolodesk.ApprovalHub(self.rules)
+        self.rules = RuleStore(Path(self.tmp.name) / "rules.json")
+        self.hub = ApprovalHub(self.rules)
         self.started = threading.Event()
         self.finished = threading.Event()
-        self.review_patch = patch("yolodesk.run_python_review", side_effect=self.fake_review)
+        self.review_patch = patch("yolodesk_server.approvals.run_python_review", side_effect=self.fake_review)
         self.runner = self.review_patch.start()
         self.addCleanup(self.review_patch.stop)
 
@@ -53,8 +55,8 @@ class PythonRequestTests(unittest.TestCase):
         ):
             with self.subTest(script=script):
                 command = "python3 -c " + shlex.quote(script)
-                self.assertEqual(yolodesk.extract_python_c_script(command), script)
-                self.assertEqual(yolodesk.extract_reviewable_python_script(command), script if expected else None)
+                self.assertEqual(extract_python_c_script(command), script)
+                self.assertEqual(extract_reviewable_python_script(command), script if expected else None)
 
     def test_short_python_is_regular_command_and_can_create_rule(self):
         record = self.request("print(1)")
@@ -66,7 +68,7 @@ class PythonRequestTests(unittest.TestCase):
         self.assertEqual(self.request("print(1)")["status"], "approved")
 
     def test_short_python_matches_existing_tool_rule(self):
-        self.rules.add_rule(yolodesk.Rule(id="allow", kind="tool", tool="Bash", action="allow"))
+        self.rules.add_rule(Rule(id="allow", kind="tool", tool="Bash", action="allow"))
         self.assertEqual(self.request("print(1)")["status"], "approved")
         self.runner.assert_not_called()
 
@@ -103,7 +105,7 @@ class PythonRequestTests(unittest.TestCase):
         self.runner.assert_called_once()
 
     def test_denied_requests_do_not_start_review(self):
-        self.rules.add_rule(yolodesk.Rule(id="deny", kind="tool", tool="Bash", action="deny"))
+        self.rules.add_rule(Rule(id="deny", kind="tool", tool="Bash", action="deny"))
         self.assertEqual(self.request("#" * 201)["status"], "denied")
         self.runner.assert_not_called()
 
@@ -112,7 +114,7 @@ class PythonRequestTests(unittest.TestCase):
         self.hub._requests[record["id"]]["python_script"] = "print(1)"
         self.hub._requests[record["id"]]["review"] = {"status": "done", "decision": "denied"}
         self.hub._save_queue()
-        reloaded = yolodesk.ApprovalHub(self.rules).get_request(record["id"])
+        reloaded = ApprovalHub(self.rules).get_request(record["id"])
         self.assertIsNone(reloaded["python_script"])
         self.assertNotIn("review", reloaded)
 
@@ -128,7 +130,7 @@ class PythonRequestTests(unittest.TestCase):
 
     def test_visibility_deadline_uses_arrival_and_not_retry_time(self):
         self.block_review()
-        with patch("yolodesk.time.time", return_value=1000.0) as clock, patch("yolodesk.threading.Timer") as timer:
+        with patch("time.time", return_value=1000.0) as clock, patch("threading.Timer") as timer:
             record = self.request("#" * 201, key="same")
             try:
                 self.assertTrue(self.started.wait(1))
@@ -136,12 +138,12 @@ class PythonRequestTests(unittest.TestCase):
                 self.assertEqual(self.hub.get_request(record["id"])["status"], "pending")
                 clock.return_value = 1005.0
                 self.request("#" * 201, key="same")
-                self.assertEqual(self.hub.get_request(record["id"])["ui_visible_after"], 1000.0 + yolodesk.REVIEW_HIDE_SECONDS)
-                clock.return_value = 1000.0 + yolodesk.REVIEW_HIDE_SECONDS - 0.001
+                self.assertEqual(self.hub.get_request(record["id"])["ui_visible_after"], 1000.0 + REVIEW_HIDE_SECONDS)
+                clock.return_value = 1000.0 + REVIEW_HIDE_SECONDS - 0.001
                 self.assertEqual(self.hub.ui_state()["pending"], [])
-                clock.return_value = 1000.0 + yolodesk.REVIEW_HIDE_SECONDS
+                clock.return_value = 1000.0 + REVIEW_HIDE_SECONDS
                 self.assertEqual(self.hub.ui_state()["pending"][0]["id"], record["id"])
-                self.assertEqual(timer.call_args.args[0], yolodesk.REVIEW_HIDE_SECONDS)
+                self.assertEqual(timer.call_args.args[0], REVIEW_HIDE_SECONDS)
                 subscriber = self.hub.subscribe()
                 timer.call_args.args[1]()
                 self.assertEqual(subscriber.get_nowait(), "update")
@@ -152,7 +154,7 @@ class PythonRequestTests(unittest.TestCase):
 
     def test_ready_review_is_visible_early_and_does_not_hide_on_rereview(self):
         self.block_review()
-        with patch("yolodesk.time.time", return_value=1000.0) as clock, patch("yolodesk.threading.Timer"):
+        with patch("time.time", return_value=1000.0) as clock, patch("threading.Timer"):
             record = self.request("#" * 201)
             try:
                 self.assertTrue(self.started.wait(1))
@@ -170,21 +172,21 @@ class PythonRequestTests(unittest.TestCase):
                 self.wait_review(record["id"])
 
     def test_regular_request_is_visible_immediately(self):
-        with patch("yolodesk.time.time", return_value=1000.0), patch("yolodesk.threading.Timer") as timer:
+        with patch("time.time", return_value=1000.0), patch("threading.Timer") as timer:
             record = self.request("print(1)")
             self.assertEqual(self.hub.ui_state()["pending"][0]["id"], record["id"])
             timer.assert_not_called()
 
     def test_visibility_deadline_survives_reload(self):
         self.block_review()
-        with patch("yolodesk.time.time", return_value=1000.0) as clock, patch("yolodesk.threading.Timer"):
+        with patch("time.time", return_value=1000.0) as clock, patch("threading.Timer"):
             record = self.request("#" * 201)
             try:
                 self.assertTrue(self.started.wait(1))
-                reloaded = yolodesk.ApprovalHub(self.rules)
-                clock.return_value = 1000.0 + yolodesk.REVIEW_HIDE_SECONDS - 1
+                reloaded = ApprovalHub(self.rules)
+                clock.return_value = 1000.0 + REVIEW_HIDE_SECONDS - 1
                 self.assertEqual(reloaded.ui_state()["pending"], [])
-                clock.return_value = 1000.0 + yolodesk.REVIEW_HIDE_SECONDS
+                clock.return_value = 1000.0 + REVIEW_HIDE_SECONDS
                 self.assertEqual(reloaded.ui_state()["pending"][0]["id"], record["id"])
             finally:
                 self.finished.set()

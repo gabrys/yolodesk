@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import yolodesk
+from yolodesk_server.approvals import REVIEW_JOB_TIMEOUT, REVIEW_LEASE_SECONDS
+from yolodesk_server.reviewers import REVIEW_CANDIDATES, SIMPLE_SCRIPT_HINT, run_python_review
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "yolodesk-agent"), *sys.path]):
     import review_python
@@ -26,13 +27,11 @@ class ReviewerResponseTests(unittest.TestCase):
             cmd = run.call_args.args[0]
             self.assertEqual(cmd[0], "agy")
             self.assertIn("--sandbox", cmd)
-            self.assertEqual(cmd[cmd.index("--model") + 1], review_python.REVIEW_MODELS[
-                review_python.LEGACY_AGENTS.get(agent, agent)
-            ])
+            self.assertEqual(cmd[cmd.index("--model") + 1], review_python.REVIEW_MODELS[agent])
             return verdict
 
     def test_both_models_preserve_separate_fields(self):
-        for agent in ("claude", "gemini", "gpt", "codex"):
+        for agent in ("claude", "gemini"):
             for decision, reason in (("accept", ""), ("reject", "Uses eval. Replace it with json.loads.")):
                 with self.subTest(agent=agent, decision=decision):
                     payload = {"decision": decision, "explanation": "Parses input.", "deny_reason": reason}
@@ -73,13 +72,13 @@ class ReviewerResponseTests(unittest.TestCase):
         cmd = called.call_args.args[0]
         for flag in ("--available-tools=", "--disable-builtin-mcps", "--no-custom-instructions"):
             self.assertIn(flag, cmd)
-        self.assertEqual(cmd[cmd.index("--model") + 1], yolodesk.REVIEW_CANDIDATES["copilot"][2])
+        self.assertEqual(cmd[cmd.index("--model") + 1], REVIEW_CANDIDATES["copilot"][2])
 
     def test_openrouter_runs_the_exact_model_in_locked_down_pi(self):
         payload = {"decision": "accept", "explanation": "Prints 1.", "deny_reason": ""}
         self.assertTrue(review_python.PI_REVIEW_EXTENSION.is_file())
         self.assertEqual(review_python.OPENROUTER_MODELS, {
-            name: model for name, (_, provider, model) in yolodesk.REVIEW_CANDIDATES.items() if provider == "openrouter"
+            name: model for name, (_, provider, model) in REVIEW_CANDIDATES.items() if provider == "openrouter"
         })
         for agent, model in review_python.OPENROUTER_MODELS.items():
             for listed in (model, f"{model}-mini"):
@@ -153,34 +152,34 @@ console.log(JSON.stringify(handler({{payload: {{model: "m", max_tokens: 1, max_c
                 review_python.review("print(1)", raise_on_failure=True)
 
     def test_server_limits_outlast_the_reviewer(self):
-        self.assertLess(review_python.REVIEW_TIMEOUT_SECONDS, yolodesk.REVIEW_LEASE_SECONDS)
-        self.assertLess(yolodesk.REVIEW_LEASE_SECONDS, yolodesk.REVIEW_JOB_TIMEOUT)
+        self.assertLess(review_python.REVIEW_TIMEOUT_SECONDS, REVIEW_LEASE_SECONDS)
+        self.assertLess(REVIEW_LEASE_SECONDS, REVIEW_JOB_TIMEOUT)
         payload = {"decision": "accept", "explanation": "Prints 1.", "deny_reason": ""}
         with patch.object(
-            yolodesk.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), ""),
+            subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), ""),
         ) as run:
-            yolodesk.run_python_review(["reviewer"], "print(1)")
+            run_python_review(["reviewer"], "print(1)")
         self.assertLess(review_python.REVIEW_TIMEOUT_SECONDS, run.call_args.kwargs["timeout"])
 
     def test_ui_keeps_description_out_of_deny_reason(self):
         payload = {"decision": "reject", "explanation": "Evaluates input.", "deny_reason": "Uses eval. Use json.loads instead."}
-        with patch.object(yolodesk.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
-            result = yolodesk.run_python_review(["reviewer"], "eval(data)")
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
+            result = run_python_review(["reviewer"], "eval(data)")
         self.assertEqual(result["explanation"], payload["explanation"])
-        self.assertEqual(result["deny_reason"], payload["deny_reason"] + " " + yolodesk.SIMPLE_SCRIPT_HINT)
+        self.assertEqual(result["deny_reason"], payload["deny_reason"] + " " + SIMPLE_SCRIPT_HINT)
         self.assertNotIn(payload["explanation"], result["deny_reason"])
 
     def test_ui_acceptance_has_no_deny_hint(self):
         payload = {"decision": "accept", "explanation": "Prints 1.", "deny_reason": ""}
-        with patch.object(yolodesk.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
-            result = yolodesk.run_python_review(["reviewer"], "print(1)")
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
+            result = run_python_review(["reviewer"], "print(1)")
         self.assertEqual(result, {**payload, "decision": "approved"})
 
     def test_ui_invalid_response_fails_closed(self):
-        with patch.object(yolodesk.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"decision":"accept"}', "")):
-            result = yolodesk.run_python_review(["reviewer"], "print(1)")
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"decision":"accept"}', "")):
+            result = run_python_review(["reviewer"], "print(1)")
         self.assertEqual(result["decision"], "denied")
-        self.assertTrue(result["deny_reason"].endswith(yolodesk.SIMPLE_SCRIPT_HINT))
+        self.assertTrue(result["deny_reason"].endswith(SIMPLE_SCRIPT_HINT))
 
 
 if __name__ == "__main__":

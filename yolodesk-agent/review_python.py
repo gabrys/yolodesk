@@ -17,15 +17,12 @@ from typing import Any
 import uuid
 
 # Gemini through agy often takes 35-90s even for tiny scripts. Keep this below
-# REVIEW_LEASE_SECONDS and the run_python_review timeout in yolodesk/yolodesk.py.
+# REVIEW_LEASE_SECONDS and the run_python_review timeout in yolodesk/yolodesk_server.
 REVIEW_TIMEOUT_SECONDS = 120
 REVIEW_MODELS = {
     "claude": "claude-sonnet-5-5-medium",
     "gemini": "gemini-4-hydrogen-low",
 }
-# agy no longer offers GPT models. Persisted jobs and older servers may still
-# ask for the GPT mode ("gpt", or "codex" before that); they run on Claude.
-LEGACY_AGENTS = {"gpt": "claude", "codex": "claude"}
 # Reviews run on the Claude Code subscription instead of agy quota.
 CLAUDE_CODE_AGENT = "claude-code"
 CLAUDE_CODE_MODEL = "sonnet"
@@ -110,7 +107,7 @@ def _reviewer_cmd(agent: str, prompt: str) -> tuple[list[str] | None, str]:
             "--model", f"openrouter/{OPENROUTER_MODELS[agent]}", "--thinking", "low",
             "--", prompt,
         ], "pi"
-    model = REVIEW_MODELS.get(LEGACY_AGENTS.get(agent, agent))
+    model = REVIEW_MODELS.get(agent)
     if model is None:
         raise ValueError(f"Unsupported review mode: {agent}")
     agy_bin = _find_agy()
@@ -316,10 +313,10 @@ def main() -> int:
         action="store_true",
         help="Print verbose diagnostic logs to stderr.",
     )
-    parser.add_argument("--agent", choices=(*REVIEW_MODELS, *LEGACY_AGENTS, CLAUDE_CODE_AGENT, COPILOT_AGENT,
+    parser.add_argument("--agent", choices=(*REVIEW_MODELS, CLAUDE_CODE_AGENT, COPILOT_AGENT,
                                             *OPENROUTER_MODELS), default="claude",
                         help="Model family used by agy, claude-code for `claude -p`, copilot, or or-... for "
-                             "OpenRouter through Pi (default: claude; gpt and codex are legacy aliases for claude).")
+                             "OpenRouter through Pi (default: claude).")
     parser.add_argument("--cwd", help="Working directory the script will run in (shown to the reviewer).")
     args = parser.parse_args()
     verdict = review(

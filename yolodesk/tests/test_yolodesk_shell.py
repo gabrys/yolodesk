@@ -5,20 +5,29 @@ import unittest
 import time
 from unittest.mock import patch
 
-import yolodesk
+from yolodesk_server.approvals import ApprovalHub
+from yolodesk_server.rules import Rule, RuleStore
+from yolodesk_server.shell import (
+    FILE_REDIRECTION_REASON,
+    PYTHON_C_EXTRAS_REASON,
+    UNSUPPORTED_SHELL_REASON,
+    UnsupportedShell,
+    _command_matches_prefix,
+    parse_shell_command,
+)
 
 
 class ShellPolicyTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        reviewer = patch("yolodesk.run_python_review", return_value={
+        reviewer = patch("yolodesk_server.approvals.run_python_review", return_value={
             "decision": "approved", "explanation": "Prints a value.", "deny_reason": "",
         })
         reviewer.start()
         self.addCleanup(reviewer.stop)
         self.addCleanup(self.wait_for_reviews)
-        self.hub = yolodesk.ApprovalHub(yolodesk.RuleStore(Path(tmp.name) / "rules.json"))
+        self.hub = ApprovalHub(RuleStore(Path(tmp.name) / "rules.json"))
 
     def wait_for_reviews(self):
         deadline = time.monotonic() + 2
@@ -42,7 +51,7 @@ class ShellPolicyTests(unittest.TestCase):
         return record
 
     def test_unsupported_syntax_is_denied_before_tool_rules(self):
-        self.hub.rules.add_rule(yolodesk.Rule(
+        self.hub.rules.add_rule(Rule(
             id="allow-bash", kind="tool", tool="Bash", action="allow"
         ))
         commands = (
@@ -68,7 +77,7 @@ class ShellPolicyTests(unittest.TestCase):
             with self.subTest(command=command):
                 record = self.request(command)
                 self.assertEqual(record["status"], "denied")
-                self.assertEqual(record["decision"]["reason"], yolodesk.UNSUPPORTED_SHELL_REASON)
+                self.assertEqual(record["decision"]["reason"], UNSUPPORTED_SHELL_REASON)
                 self.assertFalse(record["in_queue"])
                 self.assertEqual(record["subcommands"], [])
 
@@ -98,7 +107,7 @@ class ShellPolicyTests(unittest.TestCase):
             '-o -name "*.yaml" -o -name "*.md" -o -name "*.txt" \\) | '
             'xargs grep -l -i "qemu\\|onboarding" 2>/dev/null'
         )
-        parts = yolodesk.parse_shell_command(command)
+        parts = parse_shell_command(command)
         self.assertEqual(
             [(part.text, part.operator_after) for part in parts],
             [
@@ -108,20 +117,20 @@ class ShellPolicyTests(unittest.TestCase):
             ],
         )
 
-        options = yolodesk.parse_shell_command("xargs -0 -n 1 grep -l qemu")
+        options = parse_shell_command("xargs -0 -n 1 grep -l qemu")
         self.assertEqual([part.text for part in options], [
             "xargs -0 -n 1", "grep -l qemu",
         ])
-        replacement = yolodesk.parse_shell_command("xargs -I '{}' grep '{}'")
+        replacement = parse_shell_command("xargs -I '{}' grep '{}'")
         self.assertEqual([part.text for part in replacement], [
             "xargs -I '{}'", "grep '{}'",
         ])
         self.assertEqual(
-            [part.text for part in yolodesk.parse_shell_command("xargs -0")],
+            [part.text for part in parse_shell_command("xargs -0")],
             ["xargs -0"],
         )
         self.assertEqual(
-            [part.text for part in yolodesk.parse_shell_command("xargs --unknown grep")],
+            [part.text for part in parse_shell_command("xargs --unknown grep")],
             ["xargs --unknown grep"],
         )
 
@@ -145,13 +154,13 @@ class ShellPolicyTests(unittest.TestCase):
             "xargs xargs grep qemu",
         ):
             with self.subTest(command=command):
-                with self.assertRaises(yolodesk.UnsupportedShell):
-                    yolodesk.parse_shell_command(command)
+                with self.assertRaises(UnsupportedShell):
+                    parse_shell_command(command)
 
     def test_bash_quoting_and_escaping_are_decoded_without_evaluation(self):
-        part, = yolodesk.parse_shell_command(r'''echo "\$HOME" "a\qb" 'x"y' a\ b''')
+        part, = parse_shell_command(r'''echo "\$HOME" "a\qb" 'x"y' a\ b''')
         self.assertEqual(part.words, ["echo", "$HOME", r"a\qb", 'x"y', "a b"])
-        self.assertFalse(yolodesk._command_matches_prefix(
+        self.assertFalse(_command_matches_prefix(
             "'FOO=bar' cmd", "FOO=bar cmd *"
         ))
 
@@ -167,7 +176,7 @@ class ShellPolicyTests(unittest.TestCase):
 
     def test_python_requires_one_time_approval_even_with_existing_allow_rule(self):
         for kind, prefix in (("tool", ""), ("command_prefix", "python3 *")):
-            self.hub.rules.add_rule(yolodesk.Rule(
+            self.hub.rules.add_rule(Rule(
                 id=kind, kind=kind, tool="Bash", action="allow", prefix=prefix
             ))
         script = shlex.quote("print(1)\n# line 2\n# line 3\n# line 4")
@@ -187,11 +196,11 @@ class ShellPolicyTests(unittest.TestCase):
             with self.subTest(command=command):
                 record = self.request(command)
                 self.assertEqual(record["status"], "denied")
-                self.assertEqual(record["decision"]["reason"], yolodesk.PYTHON_C_EXTRAS_REASON)
+                self.assertEqual(record["decision"]["reason"], PYTHON_C_EXTRAS_REASON)
 
     def test_nested_shell_script_is_parsed(self):
         def parts(command):
-            return [(p.text, p.operator_after) for p in yolodesk.parse_shell_command(command)]
+            return [(p.text, p.operator_after) for p in parse_shell_command(command)]
 
         for shell in ("bash -c", "bash -lc", "sh -c", "zsh -lc", "/bin/bash -c", "/usr/bin/zsh -c"):
             with self.subTest(shell=shell):
@@ -210,26 +219,26 @@ class ShellPolicyTests(unittest.TestCase):
             ("echo bash -c 'ls; pwd'", ["echo bash -c 'ls; pwd'"]),
         ):
             with self.subTest(command=command):
-                result = yolodesk.parse_shell_command(command)
+                result = parse_shell_command(command)
                 self.assertEqual([p.text for p in result], expected)
                 for part in result:
-                    again, = yolodesk.parse_shell_command(part.text, allow_assignment=True)
+                    again, = parse_shell_command(part.text, allow_assignment=True)
                     self.assertEqual((again.words, again.assignments), (part.words, part.assignments))
 
     def test_nested_shell_rejects_unsupported_scripts(self):
-        self.hub.rules.add_rule(yolodesk.Rule(
+        self.hub.rules.add_rule(Rule(
             id="allow-bash", kind="tool", tool="Bash", action="allow"
         ))
         long_python = shlex.quote("print(1)\n# 2\n# 3\n# 4")
         cases = [
-            ("bash -c 'until grep -q X /tmp/f; do sleep 10; done'", yolodesk.UNSUPPORTED_SHELL_REASON),
-            ("sh -c 'echo $(whoami)'", yolodesk.UNSUPPORTED_SHELL_REASON),
-            (r'bash -c "echo \$HOME"', yolodesk.UNSUPPORTED_SHELL_REASON),
-            ("timeout 5 /bin/bash -lc 'ls *.py'", yolodesk.UNSUPPORTED_SHELL_REASON),
-            ("zsh -c ''", yolodesk.UNSUPPORTED_SHELL_REASON),
-            ("bash -c ls arg", yolodesk.UNSUPPORTED_SHELL_REASON),
-            ("bash -c 'echo hi > /tmp/f'", yolodesk.FILE_REDIRECTION_REASON),
-            ("FOO=1 bash -c " + shlex.quote("python3 -c " + long_python), yolodesk.PYTHON_C_EXTRAS_REASON),
+            ("bash -c 'until grep -q X /tmp/f; do sleep 10; done'", UNSUPPORTED_SHELL_REASON),
+            ("sh -c 'echo $(whoami)'", UNSUPPORTED_SHELL_REASON),
+            (r'bash -c "echo \$HOME"', UNSUPPORTED_SHELL_REASON),
+            ("timeout 5 /bin/bash -lc 'ls *.py'", UNSUPPORTED_SHELL_REASON),
+            ("zsh -c ''", UNSUPPORTED_SHELL_REASON),
+            ("bash -c ls arg", UNSUPPORTED_SHELL_REASON),
+            ("bash -c 'echo hi > /tmp/f'", FILE_REDIRECTION_REASON),
+            ("FOO=1 bash -c " + shlex.quote("python3 -c " + long_python), PYTHON_C_EXTRAS_REASON),
         ]
         for command, reason in cases:
             with self.subTest(command=command):
@@ -239,7 +248,7 @@ class ShellPolicyTests(unittest.TestCase):
 
     def test_nested_shell_commands_use_their_own_rules(self):
         for prefix in ("bash -c *", "git status *", "timeout *"):
-            self.hub.rules.add_rule(yolodesk.Rule(
+            self.hub.rules.add_rule(Rule(
                 id=prefix, kind="command_prefix", tool="Bash", action="allow", prefix=prefix
             ))
         self.assertEqual(self.request("bash -c 'git status'")["status"], "approved")
@@ -267,7 +276,7 @@ class ShellPolicyTests(unittest.TestCase):
         self.assertEqual(record["suggested_prefixes"], [])
         self.assertIsNone(record["python_script"])
 
-        self.hub.rules.add_rule(yolodesk.Rule(
+        self.hub.rules.add_rule(Rule(
             id="allow-patch", kind="tool", tool="apply_patch", action="allow"
         ))
         record, _ = self.hub.create_request(

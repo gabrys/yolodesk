@@ -17,7 +17,8 @@ AGENT = ROOT.parent / "yolodesk-agent"
 
 with patch.object(sys, "path", [str(AGENT), str(ROOT), *sys.path]):
     import copilot_aap_hook
-    import yolodesk
+    from yolodesk_server.common import SESSION_RUNTIMES
+    from yolodesk_server.tools import canonical_tool
     import yolodesk_agent
     import local_sessions
     import vm_manager
@@ -283,12 +284,12 @@ class CopilotHookTests(unittest.TestCase):
 
 class CopilotYolodeskTests(unittest.TestCase):
     def test_copilot_tools_map_to_canonical_names(self):
-        self.assertEqual({name: yolodesk.canonical_tool(name) for name in
-                          ("bash", "view", "create", "edit", "glob", "grep", "task", "read_bash", "write_bash")},
+        self.assertEqual({name: canonical_tool(name) for name in
+                          ("bash", "view", "create", "edit", "glob", "grep", "rg", "task", "read_bash", "write_bash")},
                          {"bash": "run", "view": "read", "create": "write", "edit": "edit", "glob": "glob",
-                          "grep": "grep", "task": "subagent", "read_bash": "manage_task",
+                          "grep": "grep", "rg": "grep", "task": "subagent", "read_bash": "manage_task",
                           "write_bash": "write_bash"})
-        self.assertIn("copilot", yolodesk.SESSION_RUNTIMES)
+        self.assertIn("copilot", SESSION_RUNTIMES)
 
     def test_vm_installs_hook_with_long_timeout_and_private_config(self):
         script = vm_manager._copilot_hook_install_py("http://127.0.0.1:8788/api/aap", "secret-token")

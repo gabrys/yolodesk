@@ -6,7 +6,7 @@ Copilot CLI jest czwartym runtime’em sesji (`copilot`) i presetem agenta `copi
 
 `aap` nie obsługuje Copilota, więc hook `preToolUse` to własny skrypt, [`copilot_aap_hook.py`](../../yolodesk-agent/copilot_aap_hook.py). Tworzy zgłoszenie w API AAP z `context.runtime = "copilot"`, czeka na decyzję, a zgodę konsumuje przed uruchomieniem narzędzia. Copilot uruchamia narzędzie, gdy hook przekroczy limit czasu, dlatego hook ma `timeoutSec` dłuższy niż tydzień, a skrypt odmawia przy każdym błędzie. Gdy Yolodesk jest chwilowo niedostępny, skrypt ponawia żądania.
 
-Nazwy narzędzi Copilota (`bash`, `view`, `create`, `edit`, `task`, `read_bash` i inne) są w [`TOOL_ALIASES`](../yolodesk.py). `write_bash` wpisuje tekst do działającej powłoki, więc zostaje bez aliasu i zawsze czeka na decyzję.
+Nazwy narzędzi Copilota (`bash`, `view`, `create`, `edit`, `task`, `read_bash` i inne) są w [`TOOL_ALIASES`](../yolodesk_server/tools.py). `write_bash` wpisuje tekst do działającej powłoki, więc zostaje bez aliasu i zawsze czeka na decyzję.
 
 ## AI review
 

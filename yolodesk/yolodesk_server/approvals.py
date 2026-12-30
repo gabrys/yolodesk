@@ -1,0 +1,1193 @@
+"""Approval requests, submitted scripts and review jobs."""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timezone
+from hashlib import sha256
+from http import HTTPStatus
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shlex
+import sys
+import threading
+import time
+from typing import Any
+import uuid
+
+from yolodesk_server.aap import TERMINAL_STATUSES, aap_approval_expires_at
+from yolodesk_server.common import (
+    AGENT_PRESETS,
+    SESSION_MODEL_PATTERN,
+    _iso_to_datetime,
+    parse_timeout_seconds,
+    utc_after_iso,
+    utc_now_iso,
+)
+from yolodesk_server.openrouter import OpenRouterStore
+from yolodesk_server.projects import ProjectStore
+from yolodesk_server.reviewers import choose_review_agent, normalize_review, review_history, run_python_review
+from yolodesk_server.rules import Rule, RuleStore, merge_labels, rule_decision_reason, rule_label
+from yolodesk_server.shell import (
+    ShellCommand,
+    UnsupportedShell,
+    YscriptWord,
+    _split_word_segments,
+    command_tokens_and_prefixes,
+    extract_reviewable_python_script,
+    is_reviewable_python_script,
+    parse_shell_command,
+    part_directories,
+    runs_unpinned_code,
+    suggest_command_prefixes,
+    temp_script_error,
+)
+from yolodesk_server.tools import (
+    SESSION_METADATA_FILE_REASON,
+    SHELL_TOOLS,
+    WEB_TOOLS,
+    _extract_path_arg,
+    _path_tool_level,
+    extract_web_domains,
+    is_session_metadata_file_access,
+    request_tool,
+    web_domain_error,
+)
+from yolodesk_server.usage import UsageCache
+
+# A Python script under AI review stays out of the queue (web UI and mobile
+# notifications) until the verdict is in, but at most this long.
+REVIEW_HIDE_SECONDS = 45.0
+REVIEW_JOB_TIMEOUT = 300.0
+# Longer than REVIEW_TIMEOUT_SECONDS in yolodesk-agent/review_python.py, plus upload time.
+REVIEW_LEASE_SECONDS = 140.0
+REVIEW_POLL_SECONDS = 25.0
+# Scripts submitted with `yscript review` (yolodesk-agent/yscript.py). The server
+# gives each code a random ID of its own, so what was accepted is exactly what runs.
+YSCRIPT_TOOL = "yscript"
+SCRIPT_MAX_BYTES = 100_000  # the reviewer gets its prompt as one argument (Linux: 128 KiB)
+SCRIPT_TTL_SECONDS = 12 * 3600
+SCRIPT_MAX_PENDING = 20
+YSCRIPT_UNKNOWN_REASON = (
+    "This script is not accepted, or its acceptance has expired. Submit it with "
+    "yscript review FILE.py and use the command it prints."
+)
+SUBAGENT_REASON = (
+    "Built-in rule: agents may not start subagents. Do the work yourself in "
+    "this session."
+)
+
+
+class ApprovalHub:
+    """In-memory AAP request queue with long-polling and SSE notifications."""
+
+    def __init__(
+        self, rules: RuleStore, history_limit: int = 500, *, remote_review: bool = False,
+    ) -> None:
+        self.rules = rules
+        self.projects = ProjectStore(self.rules.path.with_name("projects.json"))
+        self.openrouter = OpenRouterStore(self.rules.path.with_name("openrouter.json"))
+        self.remote_review = remote_review
+        # `--agent <name>` is appended per review by choose_review_agent().
+        self.review_cmd: list[str] = [
+            sys.executable,
+            str(Path(__file__).resolve().parents[2] / "yolodesk-agent" / "review_python.py"),
+        ]
+        self.usage: UsageCache | None = None
+        self._cond = threading.Condition()
+        self._requests: dict[str, dict[str, Any]] = {}
+        self._idempotency: dict[str, tuple[str, str]] = {}  # key -> (payload_hash, req_id)
+        self._consume_keys: dict[str, str] = {}  # req_id -> Idempotency-Key that consumed it
+        # Decisions on `yscript review` scripts, kept for 12h or until a restart.
+        self._script_ids: dict[bytes, str] = {}  # SHA-256 of the code -> ID, never reused for other code
+        self._scripts: dict[str, dict[str, Any]] = {}  # accepted, by ID
+        self._rejected_scripts: dict[str, tuple[float, str]] = {}  # ID -> (until, reason)
+        self._history: deque[str] = deque(maxlen=history_limit)
+        self._subscribers: set[queue.Queue[str]] = set()
+        self._queue_path = self.rules.path.with_name("queue.json")
+        # Every decision is appended here (one JSON record per line), so the
+        # History tab survives restarts and wait times can be analysed later.
+        self._history_path = self.rules.path.with_name("history.jsonl")
+        self._load_history()
+        self._load_queue()
+
+    def _load_history(self) -> None:
+        """Restore the most recent decided records from history.jsonl."""
+        if not self._history_path.exists():
+            return
+        latest: dict[str, dict[str, Any]] = {}
+        try:
+            with self._history_path.open(encoding="utf-8") as f:
+                # A request can be logged more than once (e.g. expired, then
+                # decided); the last line for an id wins.
+                for line in deque(f, maxlen=(self._history.maxlen or 100) * 5):
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(item, dict) and item.get("id"):
+                        latest.pop(item["id"], None)
+                        latest[item["id"]] = item
+        except OSError:
+            return
+        for item in latest.values():  # oldest first, so the newest ends up in front
+            item.pop("logged_at", None)
+            item["in_queue"] = False
+            self._requests[item["id"]] = item
+            self._history.appendleft(item["id"])
+
+    def _add_history(self, req_id: str) -> None:
+        """Move req_id to the front of the history and append it to the log."""
+        if req_id in self._history:
+            self._history.remove(req_id)
+        self._history.appendleft(req_id)
+        record = self._requests.get(req_id)
+        if record is None:
+            return
+        try:
+            self._history_path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps({**self._public_view(record), "logged_at": utc_now_iso()}, ensure_ascii=False)
+            with self._history_path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
+    def _load_queue(self) -> None:
+        if not self._queue_path.exists():
+            return
+        try:
+            items = json.loads(self._queue_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            if item.get("tool") == YSCRIPT_TOOL:
+                continue  # everything about submitted scripts ends with a restart
+            for target in [item, *(item.get("subcommands") or [])]:
+                if target.get("python_script") is not None and not is_reviewable_python_script(target["python_script"]):
+                    target["python_script"] = None
+                    target.pop("review", None)
+                    target.pop("_review_job", None)
+                elif self.remote_review and (target.get("review") or {}).get("status") == "running":
+                    if "_review_job" not in target:
+                        self._finish_review(item, target, {"status": "error", "summary": "Review interrupted. Retry review."})
+            item.setdefault("in_queue", True)
+            item.setdefault("deadline_ts", time.monotonic() + parse_timeout_seconds(item.get("timeout")))
+            self._requests[item["id"]] = item
+
+    def _save_queue(self, *, required: bool = False) -> None:
+        try:
+            self._queue_path.parent.mkdir(parents=True, exist_ok=True)
+            queued = [
+                {key: value for key, value in r.items() if key != "deadline_ts"}
+                for r in self._requests.values() if r.get("in_queue")
+            ]
+            tmp = self._queue_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(queued, indent=2), encoding="utf-8")
+            tmp.replace(self._queue_path)
+        except OSError:
+            if required:
+                raise
+
+    def subscribe(self) -> queue.Queue[str]:
+        q: queue.Queue[str] = queue.Queue(maxsize=64)
+        with self._cond:
+            self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[str]) -> None:
+        with self._cond:
+            self._subscribers.discard(q)
+
+    def _notify_ui(self, event: str = "update") -> None:
+        dead: list[queue.Queue[str]] = []
+        for q in self._subscribers:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                dead.append(q)
+        for q in dead:
+            self._subscribers.discard(q)
+
+    def create_request(
+        self, payload: dict[str, Any], idempotency_key: str
+    ) -> tuple[dict[str, Any], int]:
+        received_at = time.time()
+        canonical = json.dumps(payload, sort_keys=True)
+        raw_tool = str(payload.get("tool") or "")
+        arguments = payload.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = {}
+        tool = request_tool(raw_tool, arguments)
+        context = payload.get("context")
+        if not isinstance(context, dict):
+            context = {}
+        timeout_sec = parse_timeout_seconds(payload.get("timeout"))
+        project, agent_preset = self._request_session(context)
+
+        with self._cond:
+            if idempotency_key in self._idempotency:
+                prev_payload, prev_id = self._idempotency[idempotency_key]
+                if prev_payload != canonical:
+                    raise ValueError("idempotency_conflict")
+                return dict(self._requests[prev_id]), HTTPStatus.OK
+
+            req_id = str(uuid.uuid4())
+            now = utc_now_iso()
+            # Only shell tools carry shell commands; other tools may use a
+            # `command` key for something else (Codex apply_patch puts the
+            # patch text there), which must not go through the shell parser.
+            has_cmd = tool in SHELL_TOOLS and ("command" in arguments or "CommandLine" in arguments)
+            cmd_str = str(arguments.get("command") or arguments.get("CommandLine") or "") if has_cmd else ""
+            shell_parts: list[ShellCommand] = []
+            shell_error = ""
+            if has_cmd:
+                try:
+                    shell_parts = parse_shell_command(cmd_str)
+                except UnsupportedShell as exc:
+                    shell_error = str(exc)
+            sub_cmds = [part.text for part in shell_parts]
+            directories = part_directories(shell_parts, context.get("cwd"))
+            # A web search with no resolved domain, or a webrun page given by
+            # result reference instead of URL, reaches a domain the rules cannot
+            # check; it is denied ahead of every rule. Subagents are never
+            # allowed, whatever the rules say.
+            pre_deny = (
+                (SUBAGENT_REASON if tool == "subagent" else "")
+                or shell_error
+                or temp_script_error(shell_parts, directories)
+                or self._yscript_error(shell_parts)
+                or web_domain_error(tool, arguments)
+            )
+            subcommands: list[dict[str, Any]] = []
+            ask_rule_id: str | None = None  # the "ask" rule that queued this call
+            if pre_deny:
+                status = "denied"
+                decision = {"status": status, "decided_at": now, "reason": pre_deny}
+            elif len(sub_cmds) > 1:
+                all_approved = True
+                any_denied: Rule | None = None
+                allow_labels: set[str] = set()
+                for idx, sc in enumerate(sub_cmds):
+                    sc_rule = self.rules.match(tool, {"command": sc})
+                    sc_ask_id = None
+                    if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
+                        sc_rule, sc_ask_id = None, sc_rule.id
+                    sc_tokens, sc_prefixes = command_tokens_and_prefixes(sc)
+                    if sc_rule is not None and sc_rule.action == "allow":
+                        allow_labels.add(rule_label(sc_rule))
+                        sc_status = "approved"
+                    elif sc_rule is not None and sc_rule.action == "deny":
+                        sc_status = "denied"
+                        any_denied = any_denied or sc_rule
+                        all_approved = False
+                    else:
+                        sc_status = "pending"
+                        all_approved = False
+                    subcommands.append(
+                        {
+                            "index": idx,
+                            "command": sc,
+                            "operator_after": shell_parts[idx].operator_after,
+                            "status": sc_status,
+                            "command_tokens": sc_tokens,
+                            "command_prefixes": sc_prefixes,
+                            "python_script": extract_reviewable_python_script(sc),
+                            "review": None,
+                            "rule_id": sc_rule.id if sc_rule else None,
+                            "ask_rule_id": sc_ask_id,
+                            "labels": [rule_label(sc_rule)] if sc_rule else [],
+                            "one_time": runs_unpinned_code(shell_parts[idx], directories[idx]),
+                        }
+                    )
+                if any_denied is not None:
+                    status = "denied"
+                    decision = {
+                        "status": "denied",
+                        "decided_at": now,
+                        "reason": rule_decision_reason(any_denied),
+                        "rule_id": any_denied.id,
+                        "labels": [rule_label(any_denied)],
+                    }
+                elif all_approved:
+                    status = "approved"
+                    decision = {
+                        "status": "approved",
+                        "decided_at": now,
+                        "reason": "All subcommands matched allow rules",
+                        "rule_ids": [sc["rule_id"] for sc in subcommands if sc.get("rule_id")],
+                        "labels": merge_labels(allow_labels),
+                    }
+                else:
+                    status = "pending"
+                    decision = None
+            else:
+                matched = self.rules.match(tool, arguments)
+                status = "pending"
+                decision = None
+                if matched is not None and matched.action not in {"allow", "deny"}:
+                    ask_rule_id = matched.id
+                elif matched is not None:
+                    status = "approved" if matched.action == "allow" else "denied"
+                    decision = {
+                        "status": status,
+                        "decided_at": now,
+                        "reason": rule_decision_reason(matched),
+                        "rule_id": matched.id,
+                        "labels": [rule_label(matched)],
+                    }
+                elif is_session_metadata_file_access(tool, arguments):
+                    status = "approved"
+                    decision = {
+                        "status": "approved",
+                        "decided_at": now,
+                        "reason": SESSION_METADATA_FILE_REASON,
+                    }
+
+            path_val = _extract_path_arg(arguments)
+            path_mode: str | None = None
+            if has_cmd:
+                cmd_tokens, cmd_prefixes = command_tokens_and_prefixes(cmd_str)
+            elif isinstance(path_val, str) and path_val.strip():
+                segs = _split_word_segments(path_val.strip())
+                cmd_tokens = segs
+                cmd_prefixes = []
+                acc = ""
+                for seg in segs:
+                    acc += seg
+                    cmd_prefixes.append(acc + "*" if acc.endswith("/") else acc + "/*")
+                path_mode = _path_tool_level(tool) or "ro"
+            else:
+                cmd_tokens, cmd_prefixes = [], []
+            web_domains, web_unresolved = extract_web_domains(tool, arguments)
+            record: dict[str, Any] = {
+                "id": req_id,
+                "tool": tool,
+                "raw_tool": raw_tool,
+                "server": payload.get("server") or "",
+                "arguments": arguments,
+                "agent_reasoning": payload.get("agent_reasoning") or "",
+                "timeout": payload.get("timeout") or "604800s",
+                "deadline_ts": time.monotonic() + timeout_sec,
+                "context": context,
+                "status": status,
+                "created_at": now,
+                "decision": decision,
+                "ask_rule_id": ask_rule_id,
+                "consumption": None,
+                "suggested_prefixes": suggest_command_prefixes(cmd_str) if cmd_str else [],
+                "command_tokens": cmd_tokens,
+                "command_prefixes": cmd_prefixes,
+                "subcommands": subcommands,
+                "python_script": extract_reviewable_python_script(cmd_str) if (has_cmd and not subcommands) else None,
+                "path_mode": path_mode,
+                "domains": web_domains,
+                "domains_unresolved": web_unresolved and tool in WEB_TOOLS,
+                "review": None,
+                "in_queue": status == "pending",
+            }
+            if len(shell_parts) == 1:
+                record["one_time"] = runs_unpinned_code(shell_parts[0], directories[0])
+            if project:
+                record["project"] = project
+            if agent_preset:
+                record["agent_preset"] = agent_preset
+            python_targets = [
+                target for target in [record, *subcommands]
+                if target.get("python_script") is not None and target["status"] == "pending"
+            ]
+            if status == "pending" and python_targets:
+                self._hide_during_review(record, received_at)
+            self._requests[req_id] = record
+            self._idempotency[idempotency_key] = (canonical, req_id)
+            if status == "pending":
+                if subcommands:
+                    for sc in subcommands:
+                        if sc["status"] == "pending" and sc.get("python_script") is not None:
+                            self.review_request(req_id, sub_index=sc["index"])
+                elif record["python_script"] is not None:
+                    self.review_request(req_id)
+            if status in TERMINAL_STATUSES:
+                self._add_history(req_id)
+            else:
+                self._save_queue()
+            self._cond.notify_all()
+            self._notify_ui()
+            return self._public_view(record), HTTPStatus.CREATED
+
+    def _hide_during_review(self, record: dict[str, Any], received_at: float) -> None:
+        record["ui_visible_after"] = received_at + REVIEW_HIDE_SECONDS
+        reveal = threading.Timer(
+            max(0.0, record["ui_visible_after"] - time.time()),
+            lambda: self._reveal_request(record["id"]),
+        )
+        reveal.daemon = True
+        reveal.start()
+
+    def _script_id(self, code: bytes) -> str:
+        """The ID of a code, the same until a restart. Random and not a counter, so that
+        an ID an agent remembers from before a restart does not name another script."""
+        digest = sha256(code).digest()
+        if digest not in self._script_ids:
+            used = set(self._script_ids.values())
+            while (script_id := uuid.uuid4().hex[:6]) in used:
+                pass
+            self._script_ids[digest] = script_id
+        return self._script_ids[digest]
+
+    def _accepted_script(self, script_id: str) -> dict[str, Any] | None:
+        script = self._scripts.get(script_id)
+        if script is not None and time.time() >= script["until"]:
+            del self._scripts[script_id]
+            return None
+        return script
+
+    def _yscript_error(self, parts: list[ShellCommand]) -> str:
+        """Why a command may not run the submitted scripts it names, or ""."""
+        ids = [word.script_id for part in parts for word in part.words if isinstance(word, YscriptWord)]
+        return YSCRIPT_UNKNOWN_REASON if any(self._accepted_script(i) is None for i in ids) else ""
+
+    def _pending_script(self, script_id: str) -> dict[str, Any] | None:
+        for record in self._requests.values():
+            if record["tool"] == YSCRIPT_TOOL and record.get("script_id") == script_id:
+                self._check_expiry(record)
+                if record["status"] == "pending":
+                    return record
+        return None
+
+    def _rejected_script(self, script_id: str) -> str | None:
+        now = time.time()
+        self._rejected_scripts = {k: v for k, v in self._rejected_scripts.items() if v[0] > now}
+        return self._rejected_scripts.get(script_id, (0, None))[1]
+
+    def _script_status(self, script_id: str) -> dict[str, Any]:
+        if self._accepted_script(script_id) is not None:
+            return {"id": script_id, "status": "accepted"}
+        if self._pending_script(script_id) is not None:
+            return {"id": script_id, "status": "pending"}
+        reason = self._rejected_script(script_id)
+        if reason is not None:
+            return {"id": script_id, "status": "rejected", "reason": reason}
+        return {"id": script_id, "status": "unknown"}
+
+    def script_status(self, script_id: Any, wait: Any = 0) -> dict[str, Any]:
+        """Decision on a submitted script, waiting up to `wait` seconds for it."""
+        if not isinstance(script_id, str) or type(wait) not in (int, float):
+            raise ValueError("Invalid script status request")
+        until = time.monotonic() + max(0.0, min(wait, REVIEW_POLL_SECONDS))
+        with self._cond:
+            while True:
+                status = self._script_status(script_id)
+                left = until - time.monotonic()
+                if status["status"] != "pending" or left <= 0:
+                    return status
+                self._cond.wait(left)
+
+    def fetch_script(self, script_id: Any) -> str | None:
+        """Code of an accepted script."""
+        with self._cond:
+            script = self._accepted_script(script_id) if isinstance(script_id, str) else None
+            if script is None:
+                return None
+            script["runs"] += 1
+            self._notify_ui()
+            return script["code"]
+
+    def revoke_script(self, script_id: str) -> bool:
+        with self._cond:
+            if self._scripts.pop(script_id, None) is None:
+                return False
+            self._notify_ui()
+            return True
+
+    def submit_script(self, code: Any, cwd: Any, path: Any, hostname: str | None = None) -> dict[str, Any]:
+        """Queue a `yscript review` script for review and a decision. Never consults
+        the rules: a rule cannot see the code."""
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("The script is empty")
+        encoded = code.encode("utf-8")
+        if len(encoded) > SCRIPT_MAX_BYTES or "\0" in code:
+            raise ValueError(f"The script must be text of at most {SCRIPT_MAX_BYTES} bytes")
+        if not isinstance(cwd, str) or not cwd.startswith("/") or len(cwd) > 4096:
+            raise ValueError("Invalid working directory")
+        if not isinstance(path, str) or not path or len(path) > 4096:
+            raise ValueError("Invalid path")
+        cwd = os.path.normpath(cwd)
+        with self._cond:
+            script_id = self._script_id(encoded)
+            status = self._script_status(script_id)
+            if status["status"] != "unknown":
+                return status
+            if sum(r["tool"] == YSCRIPT_TOOL and r["status"] == "pending"
+                   for r in self._requests.values()) >= SCRIPT_MAX_PENDING:
+                raise ValueError("Too many scripts are waiting for a decision")
+            context = {"cwd": cwd}
+            if hostname and hostname.startswith("vm:"):
+                context["source_host"] = hostname
+            command = f"yscript review {shlex.quote(path)}"
+            record: dict[str, Any] = {
+                "id": str(uuid.uuid4()),
+                "tool": YSCRIPT_TOOL,
+                "raw_tool": YSCRIPT_TOOL,
+                "server": "",
+                "arguments": {"command": command},
+                "agent_reasoning": "",
+                "timeout": f"{SCRIPT_TTL_SECONDS}s",
+                "deadline_ts": time.monotonic() + SCRIPT_TTL_SECONDS,
+                "context": context,
+                "status": "pending",
+                "created_at": utc_now_iso(),
+                "decision": None,
+                "ask_rule_id": None,
+                "consumption": None,
+                "suggested_prefixes": [],
+                "command_tokens": [],
+                "command_prefixes": [],
+                "subcommands": [],
+                "python_script": code,
+                "script_id": script_id,
+                "path_mode": None,
+                "domains": [],
+                "domains_unresolved": False,
+                "review": None,
+                "in_queue": True,
+            }
+            self._hide_during_review(record, time.time())
+            self._requests[record["id"]] = record
+            self.review_request(record["id"])
+            self._save_queue()
+            self._notify_ui()
+            return {"id": script_id, "status": "pending"}
+
+    def _script_decided(self, record: dict[str, Any]) -> None:
+        """Remember the decision on a submitted script."""
+        if record["tool"] != YSCRIPT_TOOL or record["status"] == "pending":
+            return
+        # Always from the code, so that an ID never gets other code.
+        script_id = self._script_id(record["python_script"].encode("utf-8"))
+        until = time.time() + SCRIPT_TTL_SECONDS
+        if record["status"] == "approved":
+            script = self._accepted_script(script_id) or {
+                "id": script_id, "code": record["python_script"], "runs": 0,
+                "name": shlex.split(record["arguments"]["command"])[-1], "created_at": utc_now_iso(),
+            }
+            script.update(until=until, expires_at=utc_after_iso(SCRIPT_TTL_SECONDS))
+            self._scripts[script_id] = script
+            self._rejected_scripts.pop(script_id, None)
+        elif record["status"] == "denied":
+            self._rejected_scripts[script_id] = (until, record["decision"]["reason"])
+
+    def _reveal_request(self, req_id: str) -> None:
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is not None and record.get("in_queue"):
+                self._notify_ui()
+
+    def _check_expiry(self, record: dict[str, Any]) -> None:
+        if record["status"] == "pending" and time.monotonic() >= record["deadline_ts"]:
+            record["status"] = "expired"
+            record["decision"] = {
+                "status": "expired",
+                "decided_at": utc_now_iso(),
+                "reason": "Approval request timed out",
+            }
+            self._script_decided(record)
+            self._add_history(record["id"])
+            self._save_queue()
+            self._cond.notify_all()
+            self._notify_ui()
+
+    @staticmethod
+    def _public_view(record: dict[str, Any]) -> dict[str, Any]:
+        view = {k: v for k, v in record.items() if k not in {"deadline_ts", "_review_job"}}
+        if "subcommands" in view:
+            view["subcommands"] = [
+                {k: v for k, v in sub.items() if k != "_review_job"}
+                for sub in view["subcommands"]
+            ]
+        return view
+
+    def get_request(self, req_id: str, wait_sec: float = 0.0) -> dict[str, Any] | None:
+        deadline = time.monotonic() + max(0.0, min(wait_sec, 30.0))
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None
+            self._check_expiry(record)
+            while record["status"] == "pending" and time.monotonic() < deadline:
+                remaining = min(deadline - time.monotonic(), max(0.1, record["deadline_ts"] - time.monotonic()))
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+                self._check_expiry(record)
+            return self._public_view(record)
+
+    def _rule_for_decision(
+        self,
+        record: dict[str, Any],
+        target_sub: dict[str, Any] | None,
+        action: str,
+        allow_always: str | None,
+        prefix: str,
+        reason: str = "",
+    ) -> Rule | None:
+        """The rule a UI decision creates: whole tool, domain, prefix, or
+        (allow only) this exact call for 12h."""
+        tool = record["tool"]
+        args = {"command": target_sub["command"]} if target_sub is not None else record["arguments"]
+        base = {
+            "id": str(uuid.uuid4()),
+            "tool": tool,
+            "action": action,
+            "hits": 1,
+            "recent_hits": [int(time.time())],
+            "reason": reason,
+        }
+        if allow_always == "tool":
+            return Rule(kind="tool", **base)
+        if allow_always == "domain":
+            chosen = prefix.strip() or next(iter(record.get("domains") or []), "")
+            return Rule(kind="domain", prefix=chosen, **{**base, "tool": "*"}) if chosen else None
+        if allow_always == "prefix":
+            chosen = prefix.strip() or (
+                record["suggested_prefixes"][0] if record["suggested_prefixes"] else ""
+            )
+            if not chosen:
+                return None
+            if "command" in args or "CommandLine" in args:
+                return Rule(kind="command_prefix", prefix=chosen, **base)
+            # A deny path rule blocks reads and writes alike.
+            mode = "rw" if action == "deny" else (_path_tool_level(tool) or "ro")
+            return Rule(kind="path_prefix", prefix=chosen, mode=mode, **{**base, "tool": "*"})
+        if action != "allow":
+            return None
+        # Plain Approve remembers this exact call with a 12h TTL
+        return Rule(kind="exact", arguments=args, expires_at=utc_after_iso(12 * 3600), **base)
+
+    def _apply_new_rule(
+        self, rule: Rule, record: dict[str, Any], target_sub: dict[str, Any] | None
+    ) -> None:
+        """Decide other pending requests (and steps) that the new rule now
+        governs, i.e. where it is the rule RuleStore.match picks."""
+
+        def governs(tool: str, arguments: dict[str, Any]) -> bool:
+            winner = self.rules.match(tool, arguments, record_hit=False)
+            return winner is not None and winner.id == rule.id
+
+        status = "approved" if rule.action == "allow" else "denied"
+        for other in self._requests.values():
+            if other["status"] != "pending":
+                continue
+            if other["tool"] == YSCRIPT_TOOL:
+                continue  # only a decision on the script itself ends it
+            if status == "denied" and other is record:
+                continue  # decide_request denies it itself
+            other_subs = other.get("subcommands") or []
+            if other_subs:
+                hit = False
+                for sc in other_subs:
+                    if sc["status"] == "pending" and governs(other["tool"], {"command": sc["command"]}):
+                        sc["status"] = status
+                        sc["rule_id"] = rule.id
+                        sc["labels"] = [rule_label(rule)]
+                        hit = True
+                        if sc is not target_sub:
+                            self.rules.record_hit(rule.id)
+                if status == "approved" and all(sc["status"] == "approved" for sc in other_subs):
+                    labels = merge_labels(*(s.get("labels") for s in other_subs))
+                elif status == "denied" and hit:
+                    labels = [rule_label(rule)]
+                else:
+                    continue
+            elif other is not record and governs(other["tool"], other["arguments"]):
+                labels = [rule_label(rule)]
+                self.rules.record_hit(rule.id)
+            else:
+                continue
+            other["status"] = status
+            other["in_queue"] = False
+            other["decision"] = {
+                "status": status,
+                "decided_at": utc_now_iso(),
+                "reason": rule_decision_reason(rule),
+                "rule_id": rule.id,
+                "labels": labels,
+            }
+            self._add_history(other["id"])
+
+    def decide_request(
+        self,
+        req_id: str,
+        decision_status: str,
+        reason: str = "",
+        allow_always: str | None = None,
+        prefix: str = "",
+        sub_index: int | None = None,
+        lazy: bool = False,
+    ) -> dict[str, Any] | None:
+        """Decide from the UI; `lazy` marks an automatic decision made because
+        the operator did not react (labels the decision "lazy", not "click")."""
+        if decision_status not in {"approved", "denied"}:
+            raise ValueError("invalid_decision")
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None
+            self._check_expiry(record)
+            if record["status"] not in {"pending", "expired", "cancelled"} and not record.get("in_queue"):
+                return self._public_view(record)
+
+            subcommands: list[dict[str, Any]] = record.get("subcommands") or []
+            target_sub: dict[str, Any] | None = None
+            if subcommands and sub_index is not None:
+                if 0 <= sub_index < len(subcommands):
+                    target_sub = subcommands[sub_index]
+
+            created_rule: dict[str, Any] | None = None
+            one_time = (
+                target_sub.get("python_script") is not None if target_sub is not None
+                else record.get("python_script") is not None
+                    or any(sc.get("python_script") is not None for sc in subcommands)
+            )
+            # Long Python scripts never create approval rules, and calls whose
+            # code may change later only the prefix or tool rule asked for.
+            # Denials create a rule only when one was asked for
+            # (tool/domain/prefix); the deny reason becomes the rule's reason
+            # for later matches.
+            new_rule: Rule | None = None
+            if allow_always not in {"tool", "domain", "prefix"}:
+                one_time = one_time or bool((target_sub or record).get("one_time"))
+            if record["tool"] == YSCRIPT_TOOL:
+                pass  # the decision covers this script only
+            elif decision_status == "approved" and not one_time:
+                new_rule = self._rule_for_decision(record, target_sub, "allow", allow_always, prefix)
+            elif decision_status == "denied" and allow_always in {"tool", "domain", "prefix"}:
+                new_rule = self._rule_for_decision(record, target_sub, "deny", allow_always, prefix, reason.strip())
+            if new_rule is not None:
+                created_rule = self.rules.add_rule(new_rule).to_dict()
+                self._apply_new_rule(Rule.from_dict(created_rule), record, target_sub)
+
+            target = target_sub if target_sub is not None else record
+            if decision_status == "denied" and not reason.strip():
+                reason = self.rules.reason_of(target.get("ask_rule_id"))
+            review = target.get("review")
+            own_labels = merge_labels(
+                ["ai-review"] if isinstance(review, dict) and review.get("status") == "done" and review.get("decision") else [],
+                ["lazy" if lazy else "click"],
+                [] if created_rule is None else ["new-12h" if created_rule.get("kind") == "exact" else "new-rule"],
+            )
+
+            if target_sub is not None:
+                target_sub["status"] = decision_status
+                target_sub["labels"] = own_labels
+                if created_rule is not None:
+                    target_sub["rule_id"] = created_rule["id"]
+                if decision_status == "denied":
+                    record["status"] = "denied"
+                    record["in_queue"] = False
+                    record["decision"] = {
+                        "status": "denied",
+                        "decided_at": utc_now_iso(),
+                        "reason": reason.strip() or f"Denied subcommand: {target_sub['command']}",
+                        "labels": own_labels,
+                    }
+                    if created_rule is not None:
+                        record["decision"]["rule_id"] = created_rule["id"]
+                    self._add_history(req_id)
+                elif all(sc["status"] == "approved" for sc in subcommands):
+                    record["status"] = "approved"
+                    record["in_queue"] = False
+                    record["decision"] = {
+                        "status": "approved",
+                        "decided_at": utc_now_iso(),
+                        "reason": reason.strip() or "All subcommands approved",
+                        "labels": merge_labels(*(sc.get("labels") for sc in subcommands)),
+                    }
+                    if created_rule is not None:
+                        record["decision"]["rule_id"] = created_rule["id"]
+                    self._add_history(req_id)
+                self._save_queue()
+                self._cond.notify_all()
+                self._notify_ui()
+                return self._public_view(record)
+
+            record["status"] = decision_status
+            record["in_queue"] = False
+            record["decision"] = {
+                "status": decision_status,
+                "decided_at": utc_now_iso(),
+                "reason": reason.strip() or (
+                    "Approved in UI" if decision_status == "approved" else "Denied in UI"
+                ),
+                "labels": own_labels,
+            }
+            if created_rule is not None:
+                record["decision"]["rule_id"] = created_rule["id"]
+            self._script_decided(record)
+            self._add_history(req_id)
+            self._save_queue()
+            self._cond.notify_all()
+            self._notify_ui()
+            return self._public_view(record)
+
+    def review_request(self, req_id: str, sub_index: int | None = None) -> dict[str, Any] | None:
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None
+            target: dict[str, Any] = record
+            if sub_index is not None:
+                subs = record.get("subcommands") or []
+                if not isinstance(sub_index, int) or sub_index < 0 or sub_index >= len(subs):
+                    raise ValueError("Invalid sub_index")
+                target = subs[sub_index]
+            script = target.get("python_script")
+            if not isinstance(script, str) or not script:
+                raise ValueError("Not a reviewable Python script")
+            if self.remote_review and (record["status"] != "pending" or target["status"] != "pending"):
+                return self._public_view(record)
+            existing = target.get("review")
+            if isinstance(existing, dict) and existing.get("status") == "running":
+                return self._public_view(record)
+            context = record.get("context") or {}
+            previous = review_history(existing)
+            agent, agent_why = self._pick_review_agent(context, previous)
+            target["review"] = {
+                "status": "running",
+                "started_at": utc_now_iso(),
+                "summary": "Reviewing script...",
+                "agent": agent,
+                "agent_reason": agent_why,
+                "previous_agents": previous,
+            }
+            if self.remote_review:
+                target["_review_job"] = {
+                    "id": uuid.uuid4().hex,
+                    "expires_at": time.time() + REVIEW_JOB_TIMEOUT,
+                    "lease": None,
+                    "lease_until": 0,
+                }
+                try:
+                    self._save_queue(required=True)
+                except OSError:
+                    target.pop("_review_job")
+                    self._finish_review(record, target, {"status": "error", "summary": "Could not save review job."})
+                self._cond.notify_all()
+                self._notify_ui()
+                return self._public_view(record)
+            review_cmd = [*self.review_cmd, "--agent", agent]
+            cwd = str(context.get("cwd") or "")
+            if cwd:
+                review_cmd += ["--cwd", cwd]
+            self._notify_ui()
+
+        def _finish() -> None:
+            # Only record the verdict; the user decides in the UI.
+            verdict = run_python_review(review_cmd, script)
+            with self._cond:
+                self._finish_review(record, target, {"status": "done", **verdict})
+                self._save_queue()
+                self._notify_ui()
+
+        threading.Thread(target=_finish, daemon=True).start()
+        return self._public_view(record)
+
+    @staticmethod
+    def _finish_review(record: dict[str, Any], target: dict[str, Any], result: dict[str, Any]) -> None:
+        prior = target["review"]
+        target["review"] = {
+            **result,
+            "finished_at": utc_now_iso(),
+            "agent": prior.get("agent"),
+            "agent_reason": prior.get("agent_reason"),
+            "previous_agents": prior.get("previous_agents") or [],
+        }
+        if not any(
+            entry["status"] == "pending" and (entry.get("review") or {}).get("status") == "running"
+            for entry in [record, *(record.get("subcommands") or [])]
+        ):
+            record["ui_visible_after"] = 0.0
+
+    def _review_jobs(self):
+        for record in self._requests.values():
+            for target in [record, *(record.get("subcommands") or [])]:
+                if job := target.get("_review_job"):
+                    yield record, target, job
+
+    @staticmethod
+    def _review_pending(record: dict[str, Any], target: dict[str, Any]) -> bool:
+        return (
+            record.get("in_queue") and record["status"] == "pending"
+            and target["status"] == "pending" and target["review"]["status"] == "running"
+            and time.monotonic() < record["deadline_ts"]
+        )
+
+    def expire_review_jobs(self) -> None:
+        with self._cond:
+            now = time.time()
+            changed = False
+            for record, target, job in self._review_jobs():
+                if target["review"]["status"] == "running" and job["expires_at"] <= now:
+                    self._finish_review(record, target, {
+                        "status": "error", "summary": "Review timed out waiting for the agent.",
+                    })
+                    changed = True
+            if changed:
+                self._save_queue()
+                self._cond.notify_all()
+                self._notify_ui()
+
+    @staticmethod
+    def _review_matches_host(record: dict[str, Any], hostname: str | None) -> bool:
+        if not hostname:
+            return True
+        source_host = (record.get("context") or {}).get("source_host")
+        if source_host:
+            return source_host == hostname
+        return not hostname.startswith("vm:")
+
+    def claim_review_job(
+        self, wait: float = REVIEW_POLL_SECONDS, *, hostname: str | None = None,
+    ) -> dict[str, Any] | None:
+        until = time.monotonic() + wait
+        with self._cond:
+            while True:
+                now = time.time()
+                available = None
+                wake_in = until - time.monotonic()
+                for record, target, job in self._review_jobs():
+                    if job["expires_at"] <= now or not self._review_pending(record, target):
+                        continue
+                    if not self._review_matches_host(record, hostname):
+                        continue
+                    if job["lease_until"] > now:
+                        available = None
+                        wake_in = min(wake_in, job["lease_until"] - now)
+                        break
+                    if available is None:
+                        available = record, target, job
+                if available is not None:
+                    record, target, job = available
+                    leased = {
+                        **job, "lease": uuid.uuid4().hex,
+                        "lease_until": min(now + REVIEW_LEASE_SECONDS, job["expires_at"]),
+                    }
+                    target["_review_job"] = leased
+                    try:
+                        self._save_queue(required=True)
+                    except OSError:
+                        target["_review_job"] = job
+                        raise
+                    return {
+                        "id": job["id"], "type": "review_python",
+                        "lease": leased["lease"], "lease_until": leased["lease_until"],
+                        "agent": target["review"]["agent"], "code": target["python_script"],
+                        "cwd": str((record.get("context") or {}).get("cwd") or ""),
+                    }
+                if wake_in <= 0:
+                    return None
+                self._cond.wait(wake_in)
+
+    def submit_review_result(self, job_id: str, payload: dict[str, Any]) -> HTTPStatus:
+        with self._cond:
+            for record, target, job in self._review_jobs():
+                if job["id"] != job_id:
+                    continue
+                if job["lease"] is None or payload.get("lease") != job["lease"]:
+                    return HTTPStatus.CONFLICT
+                if job.get("completed"):
+                    return HTTPStatus.OK
+                if not self._review_pending(record, target) or job["lease_until"] <= time.time():
+                    return HTTPStatus.CONFLICT
+                if payload.get("failed") is True:
+                    summary = "Review agent could not complete the job."
+                    error = payload.get("error")
+                    if isinstance(error, str) and (error := " ".join(error.split())[:500]):
+                        summary = f"Review agent could not complete the job: {error}"
+                    result = {"status": "error", "summary": summary}
+                else:
+                    result = {"status": "done", **normalize_review(payload.get("result"))}
+                prior = target["review"]
+                visible_after = record.get("ui_visible_after", 0.0)
+                self._finish_review(record, target, result)
+                job["completed"] = True
+                try:
+                    self._save_queue(required=True)
+                except OSError:
+                    target["review"] = prior
+                    record["ui_visible_after"] = visible_after
+                    del job["completed"]
+                    raise
+                self._cond.notify_all()
+                self._notify_ui()
+                return HTTPStatus.OK
+        return HTTPStatus.NOT_FOUND
+
+    def _pick_review_agent(self, context: dict[str, Any], previous: list[str] | None = None) -> tuple[str, str]:
+        data = self.usage.snapshot().get("data") if self.usage is not None else None
+        runtime = str(context.get("runtime") or "")
+        model = context.get("model")
+        if not isinstance(model, str) or not model:
+            # AAP clients do not send the model; the session metadata records the one chosen at launch.
+            model = self._session_model(runtime, context.get("session_id"))
+        return choose_review_agent(runtime, data, model, previous=previous)
+
+    def agent_presets(self) -> dict[str, tuple[str, str, str | None]]:
+        """The built-in agent presets and the user's OpenRouter ones."""
+        return {**AGENT_PRESETS, **{
+            name: ("openrouter", "pi", f"openrouter/{model}")
+            for name, model in self.openrouter.presets().items()
+        }}
+
+    def _session_metadata(self, runtime: str, session_id: Any) -> dict[str, Any]:
+        """Metadata of the reported session the request comes from, or {}."""
+        if self.usage is None or not isinstance(session_id, str) or not session_id:
+            return {}
+        runtime = {"agy": "antigravity", "claude-code": "claude"}.get(runtime, runtime)
+        for session in self.usage.sessions_snapshot()["sessions"]:
+            if session.get("runtime") == runtime and session.get("session_id") == session_id.lower():
+                return session.get("metadata") or {}
+        return {}
+
+    def _session_model(self, runtime: str, session_id: Any) -> str | None:
+        model = self._session_metadata(runtime, session_id).get("model")
+        return model if isinstance(model, str) and re.fullmatch(SESSION_MODEL_PATTERN, model) else None
+
+    def _request_session(self, context: dict[str, Any]) -> tuple[str, str]:
+        """Project and agent preset of the session a request comes from, kept on the record
+        so the history log still names them after the session leaves the recent list."""
+        session_id = context.get("session_id") or context.get("thread_id") or context.get("conversation_id")
+        metadata = self._session_metadata(str(context.get("runtime") or ""), session_id)
+        project = metadata.get("project")
+        agent_preset = metadata.get("agent_preset") or metadata.get("preset")
+        return (
+            project.strip()[:200] if isinstance(project, str) else "",
+            agent_preset if isinstance(agent_preset, str) and agent_preset in self.agent_presets() else "",
+        )
+
+    def consume_request(
+        self, req_id: str, idempotency_key: str
+    ) -> tuple[dict[str, Any] | None, int, str | None]:
+        """Consume an approval once (AAP consume).
+
+        Returns (record, http_status, error_code). Repeating with the key that
+        consumed it returns the request again; any other key gets already_consumed.
+        """
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None, HTTPStatus.NOT_FOUND, "request_not_found"
+            self._check_expiry(record)
+            if record["status"] != "approved":
+                return None, HTTPStatus.CONFLICT, "not_approved"
+            if record["consumption"] is not None:
+                if self._consume_keys.get(req_id) == idempotency_key:
+                    return self._public_view(record), HTTPStatus.OK, None
+                return None, HTTPStatus.CONFLICT, "already_consumed"
+            expires_at = aap_approval_expires_at(record["decision"]["decided_at"])
+            if datetime.now(timezone.utc) >= _iso_to_datetime(expires_at):
+                return None, HTTPStatus.CONFLICT, "approval_expired"
+            record["consumption"] = {"consumed_at": utc_now_iso()}
+            self._consume_keys[req_id] = idempotency_key
+            self._save_queue()
+            self._notify_ui()
+            return self._public_view(record), HTTPStatus.OK, None
+
+    def report_outcome(
+        self, req_id: str, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, int, str | None]:
+        """Record the agent-reported result of a consumed approval (AAP outcome).
+
+        Returns (record, http_status, error_code). Never changes status or decision.
+        """
+        extra = set(payload) - {"status", "note"}
+        if extra:
+            return None, HTTPStatus.BAD_REQUEST, "unknown_field"
+        status = payload.get("status")
+        if status not in ("succeeded", "failed"):
+            return None, HTTPStatus.BAD_REQUEST, "invalid_status"
+        note = payload.get("note")
+        if note is not None and (not isinstance(note, str) or not 1 <= len(note) <= 1000):
+            return None, HTTPStatus.BAD_REQUEST, "invalid_note"
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None, HTTPStatus.NOT_FOUND, "request_not_found"
+            consumption = record.get("consumption")
+            if record["status"] != "approved" or consumption is None:
+                return self._public_view(record), HTTPStatus.CONFLICT, "not_consumed"
+            existing = consumption.get("outcome")
+            if existing is not None:
+                if existing.get("status") == status and existing.get("note") == note:
+                    return self._public_view(record), HTTPStatus.OK, None
+                return self._public_view(record), HTTPStatus.CONFLICT, "outcome_conflict"
+            outcome: dict[str, Any] = {"status": status, "reported_at": utc_now_iso()}
+            if note is not None:
+                outcome["note"] = note
+            consumption["outcome"] = outcome
+            self._save_queue()
+            self._notify_ui()
+            return self._public_view(record), HTTPStatus.OK, None
+
+    def cancel_request(self, req_id: str) -> dict[str, Any] | None:
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None
+            if record["status"] == "pending":
+                record["status"] = "cancelled"
+                record["decision"] = {
+                    "status": "cancelled",
+                    "decided_at": utc_now_iso(),
+                    "reason": "Cancelled by agent",
+                }
+                self._add_history(record["id"])
+                self._save_queue()
+                self._cond.notify_all()
+                self._notify_ui()
+            return self._public_view(record)
+
+    def ui_state(self) -> dict[str, Any]:
+        with self._cond:
+            for r in list(self._requests.values()):
+                self._check_expiry(r)
+            pending = [
+                self._public_view(r)
+                for r in self._requests.values()
+                if r.get("in_queue", r["status"] == "pending")
+                and (
+                    r["status"] != "pending"
+                    or time.time() >= r.get("ui_visible_after", 0.0)
+                )
+            ]
+            pending.sort(key=lambda r: r["created_at"])
+            history = [
+                self._public_view(self._requests[rid])
+                for rid in self._history
+                if rid in self._requests
+            ]
+            return {
+                "pending": pending,
+                "history": history[:500],
+                "rules": self.rules.list_rules(),
+                "scripts": [
+                    {k: v for k, v in script.items() if k != "until"}
+                    for script_id in list(self._scripts)
+                    if (script := self._accepted_script(script_id)) is not None
+                ],
+                "projects": self.projects.list_projects(),
+                "agent_presets": agent_presets_view(self.agent_presets()),
+            }
+
+
+def agent_presets_view(presets: dict[str, tuple[str, str, str | None]]) -> dict[str, dict[str, str | None]]:
+    return {
+        name: {"provider": provider, "runtime": runtime, "model": model}
+        for name, (provider, runtime, model) in presets.items()
+    }

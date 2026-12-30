@@ -1,0 +1,183 @@
+"""HTTP API of the managed VM."""
+
+from __future__ import annotations
+
+import base64
+from hashlib import sha1
+from http import HTTPStatus
+import subprocess
+import threading
+from typing import Any
+
+from yolodesk_server.api import ApiError, ApiHandler, route
+from yolodesk_server.websocket import _WS_MAGIC, _bridge_websocket_pty
+
+
+class VmApi(ApiHandler):
+    def _vm(self, name: Any = None) -> Any:
+        """The VM of a request; an unknown name raises ValueError."""
+        if self.vm_manager is None:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "VM manager unavailable.")
+        return self.vm_manager.get(str(name or "default"))
+
+    @route("GET", "/api/ui/vm")
+    def _get_vm(self) -> None:
+        self._send_json(HTTPStatus.OK, self._vm(self.query.get("name")).status())
+
+    @route("POST", "/api/ui/vm/(build|start|stop|restart|reset-system|reset-data)")
+    def _control_vm(self, action: str) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        settings = {}
+        if "ram_gb" in payload or "install_agents" in payload:
+            settings = {"ram_gb": payload.get("ram_gb"), "install_agents": payload.get("install_agents")}
+        if action == "build":
+            if payload.get("start_after_build") is True:
+                settings = {"ram_gb": payload.get("ram_gb"), "install_agents": payload.get("install_agents"),
+                            "start_after_build": True}
+            vm.build_base(**settings)
+        elif action == "start":
+            vm.start(**settings)
+        else:
+            threading.Thread(target=getattr(vm, action.replace("-", "_")), daemon=True).start()
+        self._send_json(HTTPStatus.ACCEPTED, vm.status())
+
+    @route("PUT", "/api/ui/vm/autostart")
+    def _put_vm_autostart(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        vm.set_autostart(bool(payload.get("autostart")))
+        self._send_json(HTTPStatus.OK, vm.status())
+
+    @route("PUT", "/api/ui/vm/config")
+    def _put_vm_config(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        raw_toml = payload.get("config_toml")
+        if not isinstance(raw_toml, str):
+            raise ValueError("config_toml must be a string")
+        vm.save_config_toml(raw_toml)
+        self._send_json(HTTPStatus.OK, vm.status())
+
+    @route("POST", "/api/ui/vm/onboarding")
+    def _set_vm_onboarding(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        vm.set_onboarding_state(payload.get("state"))
+        self._send_json(HTTPStatus.OK, vm.status())
+
+    @route("PUT", "/api/ui/vm/git")
+    def _put_vm_git(self) -> None:
+        payload = self._read_json()
+        saved = self._vm(payload.get("name")).save_git_config(
+            payload.get("git_name", ""), payload.get("git_email", ""))
+        self._send_json(HTTPStatus.OK, {"git": saved})
+
+    # --- Repositories
+
+    @route("GET", "/api/ui/vm/repos")
+    def _get_vm_repos(self) -> None:
+        self._send_json(HTTPStatus.OK, self._vm(self.query.get("name")).repos_status())
+
+    @route("GET", "/api/ui/vm/repos/github")
+    def _get_github_repos(self) -> None:
+        vm = self._vm(self.query.get("name"))
+        try:
+            repos = vm.list_github_repos()
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ValueError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, {"repos": repos})
+
+    @route("PUT", "/api/ui/vm/repos")
+    def _put_vm_repos(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        vm.save_repos(payload.get("repos"))
+        vm.start_repo_sync()
+        self._send_json(HTTPStatus.OK, vm.repos_status())
+
+    @route("POST", "/api/ui/vm/repos/add")
+    def _add_vm_repos(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        vm.add_repos(payload.get("repos"))
+        vm.start_repo_sync()
+        self._send_json(HTTPStatus.OK, vm.repos_status())
+
+    @route("POST", "/api/ui/vm/repos/create")
+    def _create_vm_repo(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        try:
+            created = vm.create_repo(payload.get("repo"))
+            vm.start_repo_sync()
+            status = vm.repos_status()
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ValueError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, {**status, "created": created})
+
+    @route("POST", "/api/ui/vm/repos/sync")
+    def _sync_vm_repos(self) -> None:
+        vm = self._vm(self._read_json().get("name"))
+        vm.start_repo_sync()
+        self._send_json(HTTPStatus.ACCEPTED, vm.repos_status())
+
+    # --- Accounts
+
+    @route("GET", "/api/ui/vm/auth")
+    def _get_vm_auth(self) -> None:
+        self._send_json(HTTPStatus.OK, self._vm(self.query.get("name")).auth_status())
+
+    @route("GET", "/api/ui/vm/login/status")
+    def _get_vm_login(self) -> None:
+        self._send_json(HTTPStatus.OK, self._vm(self.query.get("name")).login_status())
+
+    @route("POST", "/api/ui/vm/login/(start|submit|cancel)")
+    def _vm_login(self, action: str) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        try:
+            if action == "start":
+                status, result = HTTPStatus.ACCEPTED, vm.start_login(str(payload.get("provider") or ""))
+            elif action == "submit":
+                status, result = HTTPStatus.OK, vm.submit_login(str(payload.get("value") or ""))
+            else:
+                status, result = HTTPStatus.OK, vm.cancel_login()
+        except OSError as exc:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, str(exc)) from exc
+        self._send_json(status, result)
+
+    @route("POST", "/api/ui/vm/oauth-callback")
+    def _vm_oauth_callback(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        self._send_json(HTTPStatus.OK, vm.forward_localhost_callback(payload.get("url", "")))
+
+    @route("PUT", "/api/ui/vm/openrouter-key")
+    def _put_vm_openrouter_key(self) -> None:
+        payload = self._read_json()
+        self._vm(payload.get("name")).set_openrouter_key(payload.get("key"))
+        self._send_json(HTTPStatus.OK, {"ok": True})
+
+    # --- Terminal
+
+    @route("GET", "/api/ui/vm/terminal")
+    def _vm_terminal(self) -> None:
+        vm = self._vm(self.query.get("name"))
+        ws_key = self.headers.get("Sec-WebSocket-Key", "").strip()
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not ws_key:
+            raise ValueError("Expected WebSocket upgrade.")
+        cols = max(20, min(300, int(self.query.get("cols", "100"))))
+        rows = max(5, min(120, int(self.query.get("rows", "30"))))
+        cmd = vm.ssh_pty_command(self.query.get("mode", "shell"))
+        accept = base64.b64encode(sha1((ws_key + _WS_MAGIC).encode("ascii")).digest()).decode("ascii")
+        self.wfile.write((
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n"
+            "\r\n"
+        ).encode("ascii"))
+        self.wfile.flush()
+        self.close_connection = True
+        _bridge_websocket_pty(self.connection, cmd, cols=cols, rows=rows)

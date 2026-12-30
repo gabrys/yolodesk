@@ -6,7 +6,19 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import yolodesk
+from yolodesk_server.approvals import ApprovalHub
+from yolodesk_server.rules import Rule, RuleStore
+from yolodesk_server.shell import (
+    PYTHON_C_EXTRAS_REASON,
+    UNSUPPORTED_SHELL_REASON,
+    UnsupportedShell,
+    _command_matches_prefix,
+    command_tokens_and_prefixes,
+    extract_python_c_script,
+    parse_shell_command,
+    split_compound_command,
+    suggest_command_prefixes,
+)
 
 
 class CommandEnvironmentTests(unittest.TestCase):
@@ -23,13 +35,13 @@ class CommandEnvironmentTests(unittest.TestCase):
         ]
         for command, expected in cases:
             with self.subTest(command=command):
-                self.assertEqual(yolodesk.split_compound_command(command), expected)
+                self.assertEqual(split_compound_command(command), expected)
 
     def test_assignments_are_split_in_each_chain_or_pipeline_part(self):
         for separator in (" && ", " || ", "; ", "\n", " | "):
             with self.subTest(separator=separator):
                 self.assertEqual(
-                    yolodesk.split_compound_command(
+                    split_compound_command(
                         "FOO='a | b' cmd --flag" + separator + "OTHER=two next"
                     ),
                     ["FOO='a | b'", "cmd --flag", "OTHER=two", "next"],
@@ -37,7 +49,7 @@ class CommandEnvironmentTests(unittest.TestCase):
 
     def test_redirections_remain_with_the_command(self):
         self.assertEqual(
-            yolodesk.split_compound_command(
+            split_compound_command(
                 "CI=1 pytest -q 2>&1 | LABEL=tests tail -1"
             ),
             ["CI=1", "pytest -q 2>&1", "LABEL=tests", "tail -1"],
@@ -51,7 +63,7 @@ class CommandEnvironmentTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertFalse(
-                    yolodesk._command_matches_prefix(command, "git status *")
+                    _command_matches_prefix(command, "git status *")
                 )
 
     def test_assignment_rule_covers_one_value_or_all_values_of_one_variable(self):
@@ -71,30 +83,30 @@ class CommandEnvironmentTests(unittest.TestCase):
             ("FOO=bar CI=1 cmd", "FOO=bar CI=1 cmd *", False),
         ):
             with self.subTest(command=command, prefix=prefix):
-                self.assertEqual(yolodesk._command_matches_prefix(command, prefix), expected)
+                self.assertEqual(_command_matches_prefix(command, prefix), expected)
 
     def test_quoted_assignment_values_match_without_losing_word_boundaries(self):
         self.assertTrue(
-            yolodesk._command_matches_prefix('FOO="two words"', "FOO='two words'")
+            _command_matches_prefix('FOO="two words"', "FOO='two words'")
         )
         self.assertFalse(
-            yolodesk._command_matches_prefix("FOO=two words", "FOO='two words'")
+            _command_matches_prefix("FOO=two words", "FOO='two words'")
         )
 
     def test_generated_prefixes_cover_a_single_part(self):
         self.assertEqual(
-            yolodesk.command_tokens_and_prefixes("FOO='two words'"),
+            command_tokens_and_prefixes("FOO='two words'"),
             (["FOO=", "two words"], ["FOO=*", "'FOO=two words'"]),
         )
-        self.assertEqual(yolodesk.command_tokens_and_prefixes("FOO="), (["FOO="], ["FOO="]))
-        self.assertEqual(yolodesk.suggest_command_prefixes("FOO='two words'"), ["'FOO=two words'"])
+        self.assertEqual(command_tokens_and_prefixes("FOO="), (["FOO="], ["FOO="]))
+        self.assertEqual(suggest_command_prefixes("FOO='two words'"), ["'FOO=two words'"])
         for command in ("FOO='two words'", "FOO=bar", "FOO="):
-            for prefix in yolodesk.command_tokens_and_prefixes(command)[1]:
+            for prefix in command_tokens_and_prefixes(command)[1]:
                 with self.subTest(command=command, prefix=prefix):
-                    self.assertTrue(yolodesk._command_matches_prefix(command, prefix))
+                    self.assertTrue(_command_matches_prefix(command, prefix))
         # Prefixes are generated for one part, never for a command with its assignments.
-        self.assertEqual(yolodesk.command_tokens_and_prefixes("CI=1 cmd --flag"), ([], []))
-        self.assertEqual(yolodesk.suggest_command_prefixes("CI=1 cmd --flag"), [])
+        self.assertEqual(command_tokens_and_prefixes("CI=1 cmd --flag"), ([], []))
+        self.assertEqual(suggest_command_prefixes("CI=1 cmd --flag"), [])
 
     def test_reviewed_python_with_environment_assignments_or_arguments_is_rejected(self):
         # Review and the Python card see only the script, so nothing else may steer it.
@@ -121,10 +133,10 @@ class CommandEnvironmentTests(unittest.TestCase):
             f"ls && LD_PRELOAD=/tmp/x.so python3 -c {script}",
         ):
             with self.subTest(command=command):
-                with self.assertRaises(yolodesk.UnsupportedShell) as ctx:
-                    yolodesk.parse_shell_command(command)
-                self.assertEqual(str(ctx.exception), yolodesk.PYTHON_C_EXTRAS_REASON)
-                self.assertIsNone(yolodesk.extract_python_c_script(command))
+                with self.assertRaises(UnsupportedShell) as ctx:
+                    parse_shell_command(command)
+                self.assertEqual(str(ctx.exception), PYTHON_C_EXTRAS_REASON)
+                self.assertIsNone(extract_python_c_script(command))
         short = shlex.quote('import os; print(os.environ["FOO"])')
         for command in (f"python3 -c {script}", f"timeout 5 python3 -I -c {script}",
                         f"env python3 -c {script}", f"env -- python3 -I -c {script}",
@@ -134,24 +146,24 @@ class CommandEnvironmentTests(unittest.TestCase):
                         f"FOO=bar python3 -c {short}", f"python3 -Ic {short} arg",
                         f"env FOO=bar python3 -c {short}"):
             with self.subTest(command=command):
-                yolodesk.parse_shell_command(command)
+                parse_shell_command(command)
         # The script is taken from its own part, not from the command with its assignment.
         assigned = f"FOO=bar python3 -c {short}"
-        self.assertIsNone(yolodesk.extract_python_c_script(assigned))
-        self.assertEqual(yolodesk.extract_python_c_script(yolodesk.split_compound_command(assigned)[1]),
+        self.assertIsNone(extract_python_c_script(assigned))
+        self.assertEqual(extract_python_c_script(split_compound_command(assigned)[1]),
                          'import os; print(os.environ["FOO"])')
 
     def test_assignment_arguments_are_not_treated_as_environment_prefixes(self):
         self.assertIsNone(
-            yolodesk.extract_python_c_script("echo FOO=bar python3 -c 'print(1)'")
+            extract_python_c_script("echo FOO=bar python3 -c 'print(1)'")
         )
         self.assertIsNone(
-            yolodesk.extract_python_c_script("FOO=bar echo python3 -c 'print(1)'")
+            extract_python_c_script("FOO=bar echo python3 -c 'print(1)'")
         )
 
     def test_timeout_is_split_from_leading_assignments(self):
         command = "FITPANDA_TEST_URL=http://localhost:18123 timeout 300 python abc"
-        parts = yolodesk.parse_shell_command(command)
+        parts = parse_shell_command(command)
         self.assertEqual(
             [(p.text, p.words, p.assignments, p.operator_after) for p in parts],
             [
@@ -162,12 +174,12 @@ class CommandEnvironmentTests(unittest.TestCase):
         )
         # Rules for the commands do not cover the assignment.
         for prefix in ("timeout *", "python *"):
-            self.assertFalse(yolodesk._command_matches_prefix(parts[0].text, prefix))
-        self.assertTrue(yolodesk._command_matches_prefix(parts[0].text, "FITPANDA_TEST_URL=*"))
-        self.assertTrue(yolodesk._command_matches_prefix(parts[1].text, "timeout *"))
-        self.assertTrue(yolodesk._command_matches_prefix(parts[2].text, "python *"))
+            self.assertFalse(_command_matches_prefix(parts[0].text, prefix))
+        self.assertTrue(_command_matches_prefix(parts[0].text, "FITPANDA_TEST_URL=*"))
+        self.assertTrue(_command_matches_prefix(parts[1].text, "timeout *"))
+        self.assertTrue(_command_matches_prefix(parts[2].text, "python *"))
 
-        multi = yolodesk.parse_shell_command("FOO='two words' CI=1 timeout 30 python abc && echo done")
+        multi = parse_shell_command("FOO='two words' CI=1 timeout 30 python abc && echo done")
         self.assertEqual(
             [(p.text, p.assignments, p.operator_after) for p in multi],
             [("FOO='two words'", 1, ""), ("CI=1", 1, ""), ("timeout 30", 0, ""),
@@ -176,7 +188,7 @@ class CommandEnvironmentTests(unittest.TestCase):
 
     def test_env_is_split_from_its_assignments_and_command(self):
         command = "env FITPANDA_TEST_URL=http://localhost:18123 python abc"
-        parts = yolodesk.parse_shell_command(command)
+        parts = parse_shell_command(command)
         self.assertEqual(
             [(p.text, p.words, p.assignments, p.operator_after) for p in parts],
             [
@@ -186,12 +198,12 @@ class CommandEnvironmentTests(unittest.TestCase):
             ],
         )
         # Rules for `env` and the command do not cover the assignment.
-        self.assertTrue(yolodesk._command_matches_prefix(parts[0].text, "env *"))
+        self.assertTrue(_command_matches_prefix(parts[0].text, "env *"))
         for prefix in ("env *", "python *"):
-            self.assertFalse(yolodesk._command_matches_prefix(parts[1].text, prefix))
+            self.assertFalse(_command_matches_prefix(parts[1].text, prefix))
 
         # Leading shell assignments come before `env`, its own after it.
-        multi = yolodesk.parse_shell_command("A=1 env FOO='two words' CI=1 python abc && echo done")
+        multi = parse_shell_command("A=1 env FOO='two words' CI=1 python abc && echo done")
         self.assertEqual(
             [(p.text, p.assignments, p.operator_after) for p in multi],
             [("A=1", 1, ""), ("env", 0, ""), ("FOO='two words'", 1, ""), ("CI=1", 1, ""),
@@ -199,7 +211,7 @@ class CommandEnvironmentTests(unittest.TestCase):
         )
 
         # Fully quoted assignment arguments are normalized so re-parsing still recognizes them.
-        quoted = yolodesk.parse_shell_command("env 'FOO=two words' cmd --flag")
+        quoted = parse_shell_command("env 'FOO=two words' cmd --flag")
         self.assertEqual(
             [(p.text, p.words, p.assignments) for p in quoted],
             [
@@ -208,12 +220,12 @@ class CommandEnvironmentTests(unittest.TestCase):
                 ("cmd --flag", ["cmd", "--flag"], 0),
             ],
         )
-        reparsed, = yolodesk.parse_shell_command(quoted[1].text, allow_assignment=True)
+        reparsed, = parse_shell_command(quoted[1].text, allow_assignment=True)
         self.assertEqual((reparsed.words, reparsed.assignments), (["FOO=two words"], 1))
 
         # Absolute env path and redirections.
         self.assertEqual(
-            yolodesk.split_compound_command("/usr/bin/env FOO=1 /usr/bin/ls -la 2>&1 | tail -1"),
+            split_compound_command("/usr/bin/env FOO=1 /usr/bin/ls -la 2>&1 | tail -1"),
             ["/usr/bin/env", "FOO=1", "/usr/bin/ls -la 2>&1", "tail -1"],
         )
 
@@ -250,11 +262,11 @@ class CommandEnvironmentTests(unittest.TestCase):
         ]
         for command, expected in cases:
             with self.subTest(command=command):
-                parts = yolodesk.parse_shell_command(command)
+                parts = parse_shell_command(command)
                 self.assertEqual([(p.text, p.assignments) for p in parts], expected)
                 # Every emitted part must re-parse cleanly as a single atomic part.
                 for part in parts:
-                    reparsed = yolodesk.parse_shell_command(part.text, allow_assignment=True)
+                    reparsed = parse_shell_command(part.text, allow_assignment=True)
                     self.assertEqual(len(reparsed), 1)
                     self.assertEqual(reparsed[0].words, part.words)
                     self.assertEqual(reparsed[0].assignments, part.assignments)
@@ -275,9 +287,9 @@ class CommandEnvironmentTests(unittest.TestCase):
             "env 123=456 ls",
         ):
             with self.subTest(command=command):
-                with self.assertRaises(yolodesk.UnsupportedShell) as ctx:
-                    yolodesk.parse_shell_command(command)
-                self.assertEqual(str(ctx.exception), yolodesk.UNSUPPORTED_SHELL_REASON)
+                with self.assertRaises(UnsupportedShell) as ctx:
+                    parse_shell_command(command)
+                self.assertEqual(str(ctx.exception), UNSUPPORTED_SHELL_REASON)
 
     def test_env_and_timeout_nested_wrappers(self):
         cases = [
@@ -315,28 +327,28 @@ class CommandEnvironmentTests(unittest.TestCase):
         ]
         for command, expected in cases:
             with self.subTest(command=command):
-                parts = yolodesk.parse_shell_command(command)
+                parts = parse_shell_command(command)
                 self.assertEqual(
                     [(p.text, p.assignments, p.operator_after) for p in parts],
                     expected,
                 )
                 for part in parts:
-                    reparsed = yolodesk.parse_shell_command(part.text, allow_assignment=True)
+                    reparsed = parse_shell_command(part.text, allow_assignment=True)
                     self.assertEqual(len(reparsed), 1)
 
     def test_env_rule_does_not_bypass_command_environment_rules(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        reviewer = patch("yolodesk.run_python_review", return_value={
+        reviewer = patch("yolodesk_server.approvals.run_python_review", return_value={
             "decision": "approved", "explanation": "ok", "deny_reason": "",
         })
         reviewer.start()
         self.addCleanup(reviewer.stop)
-        hub = yolodesk.ApprovalHub(yolodesk.RuleStore(Path(tmp.name) / "rules.json"))
-        hub.rules.add_rule(yolodesk.Rule(
+        hub = ApprovalHub(RuleStore(Path(tmp.name) / "rules.json"))
+        hub.rules.add_rule(Rule(
             id="allow-env", kind="command_prefix", tool="Bash", action="allow", prefix="env *"
         ))
-        hub.rules.add_rule(yolodesk.Rule(
+        hub.rules.add_rule(Rule(
             id="allow-git", kind="command_prefix", tool="Bash", action="allow", prefix="git status *"
         ))
 
@@ -356,7 +368,7 @@ class CommandEnvironmentTests(unittest.TestCase):
             {"tool": "Bash", "arguments": {"command": 'env -S "rm -rf /"'}}, "env-3"
         )
         self.assertEqual(split_str["status"], "denied")
-        self.assertEqual(split_str["decision"]["reason"], yolodesk.UNSUPPORTED_SHELL_REASON)
+        self.assertEqual(split_str["decision"]["reason"], UNSUPPORTED_SHELL_REASON)
 
 
 if __name__ == "__main__":

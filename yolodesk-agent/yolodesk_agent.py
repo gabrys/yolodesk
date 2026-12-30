@@ -958,10 +958,7 @@ def work_session_launches(base_url, credentials):
     endpoint = base_url + "/api/agent/v1/sessions/launch"
     while True:
         try:
-            job = request_json(opener, endpoint, credentials, {
-                "accept_close": True, "accept_delete_recent": True, "accept_delete_recent_many": True,
-            },
-                               method="POST", timeout=30)["job"]
+            job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
             if job is None:
                 continue
             try:
@@ -1276,9 +1273,7 @@ def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None)
     cols, rows, dead = map(int, dimensions.split())
     if dead or not (1 <= cols <= 1000 and 1 <= rows <= 1000 and cols * rows <= 100000):
         raise ValueError("Invalid tmux pane dimensions")
-    return {"cols": cols, "rows": rows, "screen": screen, "target": target_id,
-            "can_escape": True, "can_send_arrows": True, "can_backspace": True,
-            "can_tab_only": True, "can_multiline": True}
+    return {"cols": cols, "rows": rows, "screen": screen, "target": target_id}
 
 
 def work_tmux_previews(base_url, credentials, sizes):
@@ -1286,11 +1281,7 @@ def work_tmux_previews(base_url, credentials, sizes):
     endpoint = base_url + "/api/agent/v1/tmux/preview"
     while True:
         try:
-            job = request_json(opener, endpoint, credentials,
-                               {"accept_input": True, "accept_escape": True, "accept_arrows": True,
-                                "accept_backspace": True, "accept_tab_only": True,
-                                "accept_multiline": True},
-                               method="POST", timeout=30)["job"]
+            job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
             if job is None:
                 continue
             job_id = job["id"]

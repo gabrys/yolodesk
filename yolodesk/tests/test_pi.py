@@ -19,7 +19,9 @@ EXTENSION = AGENT / "pi_yolodesk_extension.js"
 with patch.object(sys, "path", [str(AGENT), str(ROOT), *sys.path]):
     import copilot_aap_hook
     import local_sessions
-    import yolodesk
+    from yolodesk_server.common import SESSION_RUNTIMES
+    from yolodesk_server.page import UI_HTML, ui_agent_presets_json
+    from yolodesk_server.usage import HOST_ACTIVE_SECONDS, UsageCache
     import yolodesk_agent
 
 SESSION_ID = "0cb916db-26aa-40f2-86b5-1ba81b225fd2"
@@ -101,7 +103,7 @@ class PiSessionTests(PiTestCase):
         self.assertFalse(meta.exists())
 
     def test_server_accepts_pi_sessions(self):
-        self.assertEqual(yolodesk.SESSION_RUNTIMES, local_sessions.SESSION_RUNTIMES)
+        self.assertEqual(SESSION_RUNTIMES, local_sessions.SESSION_RUNTIMES)
 
 
 class PiLaunchTests(PiTestCase):
@@ -169,14 +171,14 @@ class MapleAvailabilityTests(PiTestCase):
 
     def test_server_passes_on_models_of_active_hosts(self):
         now = [1000.0]
-        cache = yolodesk.UsageCache(clock=lambda: now[0])
+        cache = UsageCache(clock=lambda: now[0])
 
         def report(**fields):
             cache.ingest({"hostname": "vm", "measured_at": now[0], "usage_measured_at": None, "providers": {}, **fields})
 
         report(local_models=["maple"])
         self.assertEqual(cache.snapshot()["local_models"], ["maple"])
-        now[0] += yolodesk.HOST_ACTIVE_SECONDS + 1
+        now[0] += HOST_ACTIVE_SECONDS + 1
         self.assertEqual(cache.snapshot()["local_models"], [])
         report()  # an older agent
         self.assertEqual(cache.snapshot()["local_models"], [])
@@ -194,7 +196,7 @@ class MapleAvailabilityTests(PiTestCase):
 
     def test_server_passes_on_runtimes_once_every_active_host_reports_them(self):
         now = [1000.0]
-        cache = yolodesk.UsageCache(clock=lambda: now[0])
+        cache = UsageCache(clock=lambda: now[0])
 
         def report(hostname, **fields):
             cache.ingest({"hostname": hostname, "measured_at": now[0], "usage_measured_at": None, "providers": {},
@@ -204,7 +206,7 @@ class MapleAvailabilityTests(PiTestCase):
         report("old")  # an older agent
         report("vm", runtimes=["codex"])
         self.assertIsNone(cache.snapshot()["runtimes"])
-        now[0] += yolodesk.HOST_ACTIVE_SECONDS + 1
+        now[0] += HOST_ACTIVE_SECONDS + 1
         report("vm", runtimes=["codex"])
         self.assertEqual(cache.snapshot()["runtimes"], ["codex"])
         report("laptop", runtimes=["claude", "codex"])
@@ -218,9 +220,9 @@ class MapleAvailabilityTests(PiTestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node is not installed")
-        page = yolodesk.UI_HTML
+        page = UI_HTML
         source = page[page.index("function agentPresetAvailable("):page.index("function agentPresetUsage(")]
-        script = f"""const AGENT_PRESETS = {yolodesk.ui_agent_presets_json()};
+        script = f"""const AGENT_PRESETS = {ui_agent_presets_json()};
 let usage = null;
 {source}
 const seen = [];
