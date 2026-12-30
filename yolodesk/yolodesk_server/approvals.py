@@ -37,6 +37,7 @@ from yolodesk_server.shell import (
     YscriptWord,
     _split_word_segments,
     command_tokens_and_prefixes,
+    exact_command_pattern,
     extract_reviewable_python_script,
     is_reviewable_python_script,
     parse_shell_command,
@@ -230,6 +231,7 @@ class ApprovalHub:
             context = {}
         timeout_sec = parse_timeout_seconds(payload.get("timeout"))
         project, agent_preset = self._request_session(context)
+        scope = {"project": project, "session": self._session_id(context)}
 
         with self._cond:
             if idempotency_key in self._idempotency:
@@ -275,7 +277,7 @@ class ApprovalHub:
                 any_denied: Rule | None = None
                 allow_labels: set[str] = set()
                 for idx, sc in enumerate(sub_cmds):
-                    sc_rule = self.rules.match(tool, {"command": sc})
+                    sc_rule = self.rules.match(tool, {"command": sc}, **scope)
                     sc_ask_id = None
                     if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
                         sc_rule, sc_ask_id = None, sc_rule.id
@@ -298,6 +300,7 @@ class ApprovalHub:
                             "status": sc_status,
                             "command_tokens": sc_tokens,
                             "command_prefixes": sc_prefixes,
+                            "rule_text": exact_command_pattern(sc),
                             "python_script": extract_reviewable_python_script(sc),
                             "review": None,
                             "rule_id": sc_rule.id if sc_rule else None,
@@ -328,7 +331,7 @@ class ApprovalHub:
                     status = "pending"
                     decision = None
             else:
-                matched = self.rules.match(tool, arguments)
+                matched = self.rules.match(tool, arguments, **scope)
                 status = "pending"
                 decision = None
                 if matched is not None and matched.action not in {"allow", "deny"}:
@@ -384,6 +387,8 @@ class ApprovalHub:
                 "suggested_prefixes": suggest_command_prefixes(cmd_str) if cmd_str else [],
                 "command_tokens": cmd_tokens,
                 "command_prefixes": cmd_prefixes,
+                # Suggested when the user types a rule instead of picking a prefix.
+                "rule_text": exact_command_pattern(cmd_str) if has_cmd else (path_val or "").strip(),
                 "subcommands": subcommands,
                 "python_script": extract_reviewable_python_script(cmd_str) if (has_cmd and not subcommands) else None,
                 "path_mode": path_mode,
@@ -636,12 +641,18 @@ class ApprovalHub:
         allow_always: str | None,
         prefix: str,
         reason: str = "",
+        scope: str = "all",
     ) -> Rule | None:
         """The rule a UI decision creates: whole tool, domain, prefix, or
-        (allow only) this exact call for 12h."""
+        (allow only) this exact call for 12h. `scope` limits it to the
+        request's "project" or "session"."""
         tool = record["tool"]
         args = {"command": target_sub["command"]} if target_sub is not None else record["arguments"]
+        limits = self._record_scope(record)
+        if scope != "all" and not limits.get(scope):
+            raise ValueError(f"This request has no known {scope}" if scope in limits else "Invalid rule scope")
         base = {
+            **({} if scope == "all" else {scope: limits[scope]}),
             "id": str(uuid.uuid4()),
             "tool": tool,
             "action": action,
@@ -677,7 +688,7 @@ class ApprovalHub:
         governs, i.e. where it is the rule RuleStore.match picks."""
 
         def governs(tool: str, arguments: dict[str, Any]) -> bool:
-            winner = self.rules.match(tool, arguments, record_hit=False)
+            winner = self.rules.match(tool, arguments, record_hit=False, **self._record_scope(other))
             return winner is not None and winner.id == rule.id
 
         status = "approved" if rule.action == "allow" else "denied"
@@ -721,6 +732,22 @@ class ApprovalHub:
             }
             self._add_history(other["id"])
 
+    def rule_matches_request(self, req_id: str, prefix: str, sub_index: int | None = None) -> bool | None:
+        """Whether a typed rule would cover the request; None without such a request."""
+        with self._cond:
+            record = self._requests.get(req_id)
+            if record is None:
+                return None
+            subs = record.get("subcommands") or []
+            target = subs[sub_index] if isinstance(sub_index, int) and 0 <= sub_index < len(subs) else None
+            return bool(prefix.strip()) and self._covers(
+                self._rule_for_decision(record, target, "allow", "prefix", prefix), record, target)
+
+    @staticmethod
+    def _covers(rule: Rule | None, record: dict[str, Any], target_sub: dict[str, Any] | None) -> bool:
+        args = {"command": target_sub["command"]} if target_sub is not None else record["arguments"]
+        return rule is not None and rule.matches(record["tool"], args)
+
     def decide_request(
         self,
         req_id: str,
@@ -730,9 +757,11 @@ class ApprovalHub:
         prefix: str = "",
         sub_index: int | None = None,
         lazy: bool = False,
+        scope: str = "all",
     ) -> dict[str, Any] | None:
         """Decide from the UI; `lazy` marks an automatic decision made because
-        the operator did not react (labels the decision "lazy", not "click")."""
+        the operator did not react (labels the decision "lazy", not "click").
+        A rule created by the decision applies to `scope`: "all", "project" or "session"."""
         if decision_status not in {"approved", "denied"}:
             raise ValueError("invalid_decision")
         with self._cond:
@@ -766,9 +795,12 @@ class ApprovalHub:
             if record["tool"] == YSCRIPT_TOOL:
                 pass  # the decision covers this script only
             elif decision_status == "approved" and not one_time:
-                new_rule = self._rule_for_decision(record, target_sub, "allow", allow_always, prefix)
+                new_rule = self._rule_for_decision(record, target_sub, "allow", allow_always, prefix, scope=scope)
             elif decision_status == "denied" and allow_always in {"tool", "domain", "prefix"}:
-                new_rule = self._rule_for_decision(record, target_sub, "deny", allow_always, prefix, reason.strip())
+                new_rule = self._rule_for_decision(
+                    record, target_sub, "deny", allow_always, prefix, reason.strip(), scope)
+            if new_rule is not None and allow_always == "prefix" and not self._covers(new_rule, record, target_sub):
+                raise ValueError("The rule does not match this request")
             if new_rule is not None:
                 created_rule = self.rules.add_rule(new_rule).to_dict()
                 self._apply_new_rule(Rule.from_dict(created_rule), record, target_sub)
@@ -1058,6 +1090,18 @@ class ApprovalHub:
     def _session_model(self, runtime: str, session_id: Any) -> str | None:
         model = self._session_metadata(runtime, session_id).get("model")
         return model if isinstance(model, str) and re.fullmatch(SESSION_MODEL_PATTERN, model) else None
+
+    @staticmethod
+    def _session_id(context: dict[str, Any]) -> str:
+        session_id = context.get("session_id") or context.get("thread_id") or context.get("conversation_id")
+        return session_id.strip().lower() if isinstance(session_id, str) and len(session_id) <= 200 else ""
+
+    def _record_scope(self, record: dict[str, Any]) -> dict[str, str]:
+        """The project and session that scoped rules compare a request with."""
+        return {
+            "project": record.get("project") or "",
+            "session": self._session_id(record.get("context") or {}),
+        }
 
     def _request_session(self, context: dict[str, Any]) -> tuple[str, str]:
         """Project and agent preset of the session a request comes from, kept on the record

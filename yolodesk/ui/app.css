@@ -195,8 +195,19 @@
   .empty { text-align: center; color: var(--muted); padding: 48px 16px; border: 1px dashed var(--border); border-radius: 8px; }
   .status-approved { color: #3fb950; } .status-denied, .status-expired, .status-cancelled { color: #f85149; }
   .prefix-builder { margin: 8px 0 4px; padding: 8px 10px; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; }
-  .prefix-label { font-size: 11px; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
-  .prefix-preview { font-family: ui-monospace, monospace; color: #79c0ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 8px; font-size: 13px; color: var(--muted); }
+  .scope-bar .sort-btn { padding: 6px 12px; font-size: 13px; }
+  .scope-bar .sort-btn.active { background: var(--blue); color: #fff; }
+  .scope-bar .sort-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .rule-scope { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rule-scope-filter { max-width: 100%; }
+  textarea.rule-text { display: block; width: 100%; resize: vertical; background: var(--card); border: 1px solid #6e7681; color: var(--text); border-radius: 6px; padding: 8px 10px; font: 13px/1.45 ui-monospace, monospace; }
+  textarea.rule-text.invalid { border-color: #f85149; }
+  .rule-text-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 12.5px; }
+  .rule-save:disabled { background: #484f58; cursor: default; }
+  .prefix-label { font-size: 11px; color: var(--muted); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .prefix-label > :not(.prefix-preview) { flex: none; }
+  .prefix-preview { flex: 1;font-family: ui-monospace, monospace; color: #79c0ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .token-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .approve-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-right: 2px; }
   .token-btn { background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; font-size: 12.5px; font-family: ui-monospace, monospace; cursor: pointer; transition: background 0.08s, border-color 0.08s; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; text-align: left; }

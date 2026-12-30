@@ -15,6 +15,11 @@ function reasonInputId(requestId, subIndex = null) {
 }
 
 document.getElementById('queue-content').addEventListener('input', event => {
+  if (event.target.matches('textarea.rule-text')) {
+    reasonDrafts.set(event.target.id, event.target.value);
+    clearTimeout(ruleTextTimer);
+    ruleTextTimer = setTimeout(checkRuleText, 200);
+  }
   if (event.target.matches('input.reason')) {
     reasonDrafts.set(event.target.id, event.target.value);
     cancelAutoDecideForInput(event.target.id);
@@ -548,6 +553,7 @@ function clearHistoryFilter() {
 
 function jumpToRule(ruleId) {
   historyRuleFilter = null;
+  ruleScopeFilter = '';
   highlightedRuleId = ruleId;
   setTab('live');
   const el = document.getElementById('rule-' + ruleId);
@@ -600,9 +606,12 @@ async function decide(id, decision, allowAlways = null, prefix = '', subIndex = 
     const response = await fetch('/api/ui/requests/' + encodeURIComponent(id) + '/decision', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ decision, reason, allow_always: allowAlways, prefix, sub_index: subIndex }),
+      body: JSON.stringify({ decision, reason, allow_always: allowAlways, prefix, sub_index: subIndex, scope: decisionScope(id, subIndex) }),
     });
-    if (!response.ok) throw new Error('Could not record the decision.');
+    if (!response.ok) {
+      const { error } = await response.json().catch(() => ({}));
+      throw new Error(response.status === 400 && error ? error : 'Could not record the decision.');
+    }
     await fetchState();
     if (actions) {
       await new Promise(resolve => setTimeout(resolve, Math.max(0, feedbackUntil - performance.now())));
@@ -655,6 +664,9 @@ async function saveEditRule(id, kind) {
   if (reasonEl && action !== 'allow') body.reason = reasonEl.value.trim();
   const modeEl = document.getElementById('edit-mode-' + id);
   if (modeEl) body.mode = modeEl.value;
+  const scope = document.getElementById('edit-scope-' + id).value;
+  body.project = scope.startsWith('project:') ? scope.slice('project:'.length) : '';
+  body.session = scope.startsWith('session:') ? scope.slice('session:'.length) : '';
   if (kind === 'command_prefix' || kind === 'path_prefix' || kind === 'domain') {
     body.prefix = val;
   } else if (kind === 'exact') {
@@ -816,6 +828,101 @@ async function writeClipboard(text) {
 // Token bars start in Approve mode; the label toggles a card's bar to Deny
 // mode, where a click creates a deny rule with the reason typed below it.
 const denyModes = new Set();  // token bar keys in Deny mode
+const freeFormModes = new Set();  // token bar keys where the rule is typed instead of picked
+const ruleScopes = new Map();  // token bar key -> scope chosen for the rule of this decision
+let ruleTextTimer = null;
+
+const RULE_SCOPES = [['all', 'Everywhere'], ['project', 'This project'], ['session', 'This session']];
+
+function requestSessionId(req) {
+  const context = req.context || {};
+  const id = context.session_id || context.thread_id || context.conversation_id;
+  return typeof id === 'string' ? id.trim().toLowerCase() : '';
+}
+
+function ruleScopeAvailable(req, scope) {
+  return scope === 'all' || Boolean(scope === 'project' ? requestProjectName(req) : requestSessionId(req));
+}
+
+// The chosen scope, or the default: the project, else the session, else everywhere.
+function ruleScope(req, subIndex = null) {
+  const chosen = ruleScopes.get(tokenBarKey(req.id, subIndex));
+  return [chosen, 'project', 'session', 'all'].find(scope => scope && ruleScopeAvailable(req, scope));
+}
+
+function decisionScope(reqId, subIndex = null) {
+  const req = state.pending.find(r => r.id === reqId);
+  return req ? ruleScope(req, subIndex) : 'all';
+}
+
+function setRuleScope(reqId, subIndex, scope) {
+  ruleScopes.set(tokenBarKey(reqId, subIndex), scope);
+  render();
+}
+
+function renderScopeBar(req, subIndex = null) {
+  const current = ruleScope(req, subIndex);
+  const session = sessionForRequest(req);
+  const names = { all: 'All projects and sessions', project: requestProjectName(req), session: session?.name || requestSessionId(req) };
+  const buttons = RULE_SCOPES.map(([scope, label]) => {
+    const available = ruleScopeAvailable(req, scope);
+    const tip = available ? names[scope] : `This request has no known ${scope}`;
+    return `<button type="button" class="sort-btn${scope === current ? ' active' : ''}" aria-pressed="${scope === current}" ${available ? '' : 'disabled'}
+      onclick="setRuleScope('${esc(req.id)}', ${subIndex === null ? 'null' : subIndex}, '${scope}')" title="${esc(tip)}">${label}</button>`;
+  }).join('');
+  return `<div class="scope-bar"><span>Applies to</span><span class="sort-pills" role="group" aria-label="Applies to">${buttons}</span></div>`;
+}
+
+// Choosing Deny or typing a rule is a decision in progress: stop the auto-decision.
+function cancelAutoDecideFor(reqId, subIndex) {
+  if (autoCurrent && autoCurrent.reqId === reqId && autoCurrent.subIndex === subIndex) {
+    cancelAutoDecide(autoCurrent.key);
+  }
+}
+
+function ruleTextId(reqId, subIndex = null) {
+  return 'rule-text-' + tokenBarKey(reqId, subIndex);
+}
+
+function setFreeForm(reqId, subIndex, on) {
+  const key = tokenBarKey(reqId, subIndex);
+  if (on) {
+    freeFormModes.add(key);
+    cancelAutoDecideFor(reqId, subIndex);
+  } else {
+    freeFormModes.delete(key);
+  }
+  render();
+  if (on) document.getElementById(ruleTextId(reqId, subIndex))?.focus();
+}
+
+// Tells whether the typed rule covers the shown request; the server knows how rules match.
+async function checkRuleText() {
+  const input = document.querySelector('#queue-content textarea.rule-text');
+  if (!input) return;
+  const text = input.value;
+  let matches;
+  try {
+    const response = await fetch('/api/ui/requests/' + encodeURIComponent(input.dataset.req) + '/rule-check', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ prefix: text, sub_index: input.dataset.sub === '' ? null : Number(input.dataset.sub) }),
+    });
+    if (!response.ok) return;
+    ({ matches } = await response.json());
+  } catch (e) {
+    return;  // saving checks the rule again
+  }
+  // The card may have been rendered again meanwhile, or the text changed.
+  const shown = document.getElementById(input.id);
+  if (!shown || shown.value !== text) return;
+  shown.classList.toggle('invalid', !matches);
+  const box = shown.closest('.prefix-builder');
+  box.querySelector('.rule-save').disabled = !matches;
+  const status = box.querySelector('.rule-match');
+  status.textContent = matches ? 'Matches this request' : 'Does not match this request';
+  status.className = 'rule-match ' + (matches ? 'status-approved' : 'status-denied');
+}
 
 function tokenBarKey(reqId, subIndex = null) {
   return subIndex === null ? reqId : `${reqId}-sub-${subIndex}`;
@@ -853,10 +960,7 @@ function toggleTokenMode(reqId, subIndex = null) {
     denyModes.delete(key);
   } else {
     denyModes.add(key);
-    // Choosing Deny is a decision in progress: stop the auto-accept.
-    if (autoCurrent && autoCurrent.reqId === reqId && autoCurrent.subIndex === subIndex) {
-      cancelAutoDecide(autoCurrent.key);
-    }
+    cancelAutoDecideFor(reqId, subIndex);
   }
   queueMarkup = null;
   render();
@@ -864,9 +968,15 @@ function toggleTokenMode(reqId, subIndex = null) {
   if (input) input.focus();
 }
 
-function tokenClick(btn, reqId, subIndex = null) {
+function saveRuleText(reqId, subIndex = null) {
+  const text = document.getElementById(ruleTextId(reqId, subIndex)).value.trim();
+  if (text) createRule(text, reqId, subIndex);
+}
+
+// Decides the request with a new rule: allow, or deny with the reason typed below.
+function createRule(prefix, reqId, subIndex = null) {
   if (!denyModes.has(tokenBarKey(reqId, subIndex))) {
-    decide(reqId, 'approved', 'prefix', btn.dataset.prefix, subIndex);
+    decide(reqId, 'approved', 'prefix', prefix, subIndex);
     return;
   }
   const input = document.getElementById(ruleReasonInputId(reqId, subIndex));
@@ -875,29 +985,39 @@ function tokenClick(btn, reqId, subIndex = null) {
     if (input) { input.classList.add('invalid'); input.focus(); }
     return;
   }
-  decide(reqId, 'denied', 'prefix', btn.dataset.prefix, subIndex, reason);
+  decide(reqId, 'denied', 'prefix', prefix, subIndex, reason);
 }
 
-function renderTokenBar(reqId, tokens, prefixes, subIndex = null, approveLabel = 'Approve:') {
+function renderTokenBar(reqId, tokens, prefixes, ruleText, subIndex = null, approveLabel = 'Approve:') {
   if (!tokens.length || tokens.length !== prefixes.length) return '';
   const domKey = tokenBarKey(reqId, subIndex);
   const deny = denyModes.has(domKey);
+  const free = freeFormModes.has(domKey);
   const subArg = subIndex === null ? 'null' : subIndex;
+  const modeBtn = (on, label, tip) =>
+    `<button type="button" class="sort-btn${free === on ? ' active' : ''}" aria-pressed="${free === on}" onclick="setFreeForm('${esc(reqId)}', ${subArg}, ${on})" title="${tip}">${label}</button>`;
   const buttons = tokens.map((tok, i) =>
     `<button class="token-btn" data-prefix="${esc(prefixes[i])}"
       onmouseenter="highlightTokens('${esc(domKey)}', ${i})"
-      onclick="tokenClick(this, '${esc(reqId)}', ${subArg})"
+      onclick="createRule(this.dataset.prefix, '${esc(reqId)}', ${subArg})"
     >${esc(tok)}</button>`
   ).join('');
   const reasonRow = deny
     ? `<div class="rule-reason-row"><input class="reason" id="${esc(ruleReasonInputId(reqId, subIndex))}" placeholder="Deny reason, told to the agent (required)..." oninput="this.classList.remove('invalid')" /></div>`
     : '';
+  const editor = free
+    ? `<textarea class="rule-text" id="${esc(ruleTextId(reqId, subIndex))}" data-req="${esc(reqId)}" data-sub="${subIndex === null ? '' : subIndex}" data-suggested="${esc(ruleText || '')}" rows="2" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Rule"></textarea>
+      <div class="rule-text-actions"><button type="button" class="rule-save ${deny ? 'deny' : 'always'}" onclick="saveRuleText('${esc(reqId)}', ${subArg})">Save rule &amp; ${deny ? 'deny' : 'accept'}</button><span class="rule-match" role="status"></span></div>`
+    : `<div class="token-bar" id="tokens-${esc(domKey)}">${buttons}</div>`;
+  const hint = free ? 'Type any rule; * matches anything' : tokenPreviewIdle(deny);
   return `
     <div class="prefix-builder${deny ? ' deny-mode' : ''}" onmouseleave="highlightTokens('${esc(domKey)}', -1)">
       <div class="prefix-label">
-        <span id="preview-${esc(domKey)}" class="prefix-preview">${esc(tokenPreviewIdle(deny))}</span>
+        <button class="mode-toggle" onclick="toggleTokenMode('${esc(reqId)}', ${subArg})" title="Switch between creating allow and deny rules">${esc(deny ? 'Deny:' : approveLabel)}</button>
+        <span id="preview-${esc(domKey)}" class="prefix-preview">${esc(hint)}</span>
+        <span class="sort-pills" role="group" aria-label="How to write the rule">${modeBtn(false, 'Prefix', 'Pick how much of the call the rule covers')}${modeBtn(true, 'Free-form', 'Type the rule')}</span>
       </div>
-      <div class="token-bar" id="tokens-${esc(domKey)}"><button class="mode-toggle" onclick="toggleTokenMode('${esc(reqId)}', ${subArg})" title="Switch between creating allow and deny rules">${esc(deny ? 'Deny:' : approveLabel)}</button>${buttons}</div>
+      ${editor}
       ${reasonRow}
     </div>`;
 }
@@ -1136,7 +1256,7 @@ async function autoDecideTick() {
     await fetch('/api/ui/requests/' + encodeURIComponent(a.reqId) + '/decision', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: a.decision, reason, allow_always: a.allowAlways, prefix: '', sub_index: a.subIndex, lazy: true }),
+      body: JSON.stringify({ decision: a.decision, reason, allow_always: a.allowAlways, prefix: '', sub_index: a.subIndex, lazy: true, scope: decisionScope(a.reqId, a.subIndex) }),
     });
   } catch (e) {}
   await fetchState();
@@ -1145,15 +1265,20 @@ setInterval(autoDecideTick, 500);
 
 // Scripts from `yscript review` and ordinary commands are accepted for 12h; other
 // long Python scripts, and calls whose code may change later, once.
-function renderApproveActions(reqId, target, subIndex = null) {
-  const id = esc(reqId);
+function acceptedOnce(target) {
+  return target.tool !== 'yscript' && Boolean(target.python_script != null || target.one_time);
+}
+
+function renderApproveActions(req, target, subIndex = null) {
+  const id = esc(req.id);
   const subArg = subIndex === null ? 'null' : subIndex;
   const submitted = target.tool === 'yscript';
-  const once = !submitted && (target.python_script != null || target.one_time);
+  const once = acceptedOnce(target);
+  const where = submitted || once ? '' : { project: ' in project', session: ' in session' }[ruleScope(req, subIndex)] || '';
   const allowAlways = target.python_script != null ? 'null' : "'exact'";
   const title = submitted ? 'Let agents run this script without arguments for 12h, or until Yolodesk restarts'
-    : once ? 'Accept this call once' : 'Accept exact call for 12h';
-  return `<button class="approve" onclick="decide('${id}','approved',${allowAlways},'',${subArg},null,this)" title="${title}">Accept${once ? '' : ' (12h)'}</button>`;
+    : once ? 'Accept this call once' : `Accept exact call for 12h${where}`;
+  return `<button class="approve" onclick="decide('${id}','approved',${allowAlways},'',${subArg},null,this)" title="${title}">Accept${where}${once ? '' : ' (12h)'}</button>`;
 }
 
 function askRule(target) {
@@ -1196,10 +1321,11 @@ function renderQueue() {
     const subs = (req.subcommands || []).filter(sc => sc.status === 'pending');
     if (subs.length) {
       for (const sc of subs) {
-        const tokenBar = sc.python_script != null ? '' : renderTokenBar(req.id, sc.command_tokens || [], sc.command_prefixes || [], sc.index);
-        const approveAction = renderApproveActions(req.id, sc, sc.index);
+        const tokenBar = sc.python_script != null ? '' : renderTokenBar(req.id, sc.command_tokens || [], sc.command_prefixes || [], sc.rule_text, sc.index);
+        const scopeBar = tokenBar || !acceptedOnce(sc) ? renderScopeBar(req, sc.index) : '';
+        const approveAction = renderApproveActions(req, sc, sc.index);
         const auto = autoAction(req, sc, sc.index);
-        cards.push({ key: req.id + '#' + sc.index, inputId: reasonInputId(req.id, sc.index), ruleReasonId: ruleReasonInputId(req.id, sc.index), barKey: tokenBarKey(req.id, sc.index), auto, html: `
+        cards.push({ key: req.id + '#' + sc.index, inputId: reasonInputId(req.id, sc.index), ruleReasonId: ruleReasonInputId(req.id, sc.index), ruleTextId: ruleTextId(req.id, sc.index), barKey: tokenBarKey(req.id, sc.index), auto, html: `
           <div class="card queue-request">
             <div class="card-head">
               <div>${projectPill}${sessionLink} ${toolLabel(req, sc)} <span class="pill">step ${sc.index + 1}/${req.subcommands.length}</span>${stalePill}</div>
@@ -1210,6 +1336,7 @@ function renderQueue() {
               ${renderCallBody(req, sc, 'q-' + req.id + '-' + sc.index)}
               <details class="full-cmd-box" ${openScripts.has('full-' + req.id) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('full-${esc(req.id)}'); else openScripts.delete('full-${esc(req.id)}')"><summary>Full command</summary><pre>${esc(formatArgs(req))}</pre></details>
               ${renderReviewBox(sc.review)}
+              ${scopeBar}
               ${tokenBar}
             </div>
             <div class="actions">
@@ -1224,16 +1351,19 @@ function renderQueue() {
       continue;
     }
     const tokenBarLabel = req.path_mode ? `Approve (${req.path_mode}):` : 'Approve:';
-    const tokenBar = req.python_script != null ? '' : renderTokenBar(req.id, req.command_tokens || [], req.command_prefixes || [], null, tokenBarLabel);
-    const approveAction = renderApproveActions(req.id, req);
+    const tokenBar = req.python_script != null ? '' : renderTokenBar(req.id, req.command_tokens || [], req.command_prefixes || [], req.rule_text, null, tokenBarLabel);
+    const approveAction = renderApproveActions(req, req);
     const domainBtn = (req.domains || []).map(dom =>
       `<button class="always" onclick="decide('${esc(req.id)}','approved','domain','${esc(dom)}')">Allow domain: ${esc(dom)}</button>`
     ).join('');
     const allowToolBtn = (tokenBar || domainBtn || req.python_script != null)
       ? ''
       : `<button class="always" onclick="decide('${esc(req.id)}','approved','tool')" title="Allow always: ${esc(req.tool)}">Allow</button>`;
+    // Decisions on submitted scripts create no rule.
+    const scopeBar = req.tool !== 'yscript' && (tokenBar || domainBtn || allowToolBtn || !acceptedOnce(req))
+      ? renderScopeBar(req) : '';
     const auto = autoAction(req, req, null);
-    cards.push({ key: req.id, inputId: reasonInputId(req.id), ruleReasonId: ruleReasonInputId(req.id), barKey: tokenBarKey(req.id), auto, html: `
+    cards.push({ key: req.id, inputId: reasonInputId(req.id), ruleReasonId: ruleReasonInputId(req.id), ruleTextId: ruleTextId(req.id), barKey: tokenBarKey(req.id), auto, html: `
       <div class="card queue-request">
         <div class="card-head">
           <div>${projectPill}${sessionLink} ${toolLabel(req)}${stalePill}</div>
@@ -1243,6 +1373,7 @@ function renderQueue() {
           ${renderAskRule(req)}
           ${renderCallBody(req, req, 'q-' + req.id)}
           ${renderReviewBox(req.review)}
+          ${scopeBar}
           ${tokenBar}
         </div>
         <div class="actions">
@@ -1333,6 +1464,30 @@ function pathModeOf(r) {
   return rwTools.has(r.tool) ? 'rw' : 'ro';
 }
 
+// Names the project or session a rule is limited to; most rules apply everywhere and show nothing.
+function ruleScopeBadge(r) {
+  if (r.session) return `<span class="pill rule-scope" title="Only in session ${esc(r.session)}. Removed with the session, or after 3 days without a match.">session: ${esc(ruleSessionName(r))}</span>`;
+  return renderProjectPill(r.project, 'rule-scope');
+}
+
+function ruleSessionName(r) {
+  return sessionReport?.sessions?.find(s => s.session_id === r.session)?.name || r.session.slice(0, 8);
+}
+
+function renderRuleScopeSelect(r) {
+  const names = new Map([r.project, ...(state.projects || []).map(p => p.name)].filter(Boolean)
+    .map(name => [normalizeProjectKey(name), name]));
+  if (r.project) names.set(normalizeProjectKey(r.project), r.project);
+  const options = [
+    ['', 'Everywhere'],
+    ...[...names.values()].sort((a, b) => a.localeCompare(b)).map(name => ['project:' + name, 'Project ' + name]),
+    ...(r.session ? [['session:' + r.session, 'Session ' + ruleSessionName(r)]] : []),
+  ];
+  const current = r.session ? 'session:' + r.session : r.project ? 'project:' + r.project : '';
+  return `<label class="scope-bar">Applies to <select class="action-sel" id="edit-scope-${esc(r.id)}">` + options.map(([value, label]) =>
+    `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`).join('') + `</select></label>`;
+}
+
 function renderRuleCard(r, editable = false) {
   if (editable && editingRuleId === r.id) {
     const curVal = (r.kind === 'command_prefix' || r.kind === 'path_prefix' || r.kind === 'domain')
@@ -1358,6 +1513,7 @@ function renderRuleCard(r, editable = false) {
           <button class="approve" onclick="saveEditRule('${esc(r.id)}','${esc(r.kind)}')">${r.bundled ? 'Save copy' : 'Save'}</button>
           <button class="ghost" onclick="cancelEditRule()">Cancel</button>
         </div>
+        ${renderRuleScopeSelect(r)}
         <div class="rule-reason-row">
           <input class="reason" id="edit-reason-${esc(r.id)}" value="${esc(r.reason || '')}" placeholder="Deny reason, told to the agent..." ${r.action === 'allow' ? 'hidden' : ''} onkeydown="if(event.key==='Enter')saveEditRule('${esc(r.id)}','${esc(r.kind)}')" />
         </div>
@@ -1380,7 +1536,7 @@ function renderRuleCard(r, editable = false) {
   return `
     <div class="card rule-card rule-row${hl}" id="rule-${esc(r.id)}"${titleAttr}>
       <div class="card-head">
-        <div class="btn-group">${r.bundled ? bundledBadge() + hitsBadge + editBtn : `${ruleAddedBadge(r)}${hitsBadge}${editBtn}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>`}</div>
+        <div class="btn-group">${ruleScopeBadge(r)}${r.bundled ? bundledBadge() + hitsBadge + editBtn : `${ruleAddedBadge(r)}${hitsBadge}${editBtn}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>`}</div>
         <div>${actionBadge(r.action)} ${modeBadge}<code class="rule-code">${esc(desc)}</code></div>
       </div>
       ${r.action !== 'allow' && r.reason ? `<div class="rule-reason-text">${esc(r.reason)}</div>` : ''}
@@ -1533,16 +1689,44 @@ function renderAcceptedScripts(scripts) {
   }).join('') + `</section>`;
 }
 
+// Rules tab filter: '' (all rules), 'all' (rules for everywhere), 'session', or 'project:<key>'.
+let ruleScopeFilter = '';
+
+function ruleScopeKey(r) {
+  return r.session ? 'session' : r.project ? 'project:' + normalizeProjectKey(r.project) : 'all';
+}
+
+function setRuleScopeFilter(value) {
+  ruleScopeFilter = value;
+  render();
+}
+
+function renderRuleScopeFilter() {
+  const projects = new Map(state.rules.filter(r => r.project && !r.session).map(r => [ruleScopeKey(r), r.project]));
+  const sessions = state.rules.some(r => r.session);
+  const options = [['', 'All rules'], ['all', 'Everywhere'],
+    ...[...projects].sort((a, b) => a[1].localeCompare(b[1])), ...(sessions ? [['session', 'Sessions']] : [])];
+  if (!options.some(([value]) => value === ruleScopeFilter)) ruleScopeFilter = '';
+  if (options.length === 2) {
+    ruleScopeFilter = '';
+    return '';
+  }
+  return `<select class="action-sel rule-scope-filter" aria-label="Show rules that apply to" onchange="setRuleScopeFilter(this.value)">` + options.map(([value, label]) =>
+    `<option value="${esc(value)}" ${value === ruleScopeFilter ? 'selected' : ''}>${esc(label)}</option>`).join('') + `</select>`;
+}
+
 function renderRules() {
-  const scripts = [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const scopeFilter = renderRuleScopeFilter();
+  const rules = state.rules.filter(r => !ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter);
+  const scripts = ruleScopeFilter && ruleScopeFilter !== 'all' ? [] : [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
   if (!state.rules.length && !scripts.length) {
     return '<div class="empty">No saved rules yet. Approve a prefix, domain, or tool on any request to create one.</div>';
   }
   const ttlRules = sortRules(
-    state.rules.filter(r => r.expires_at || r.kind === 'exact'),
+    rules.filter(r => r.expires_at || r.kind === 'exact'),
     ttlRuleDesc,
   );
-  const permRules = state.rules.filter(r => !(r.expires_at || r.kind === 'exact'));
+  const permRules = rules.filter(r => !(r.expires_at || r.kind === 'exact'));
 
   const isPathRule = r => r.kind === 'path_prefix';
   const isDomainRule = r => r.kind === 'domain';
@@ -1568,6 +1752,7 @@ function renderRules() {
       <span class="rule-chip${highlightedRuleId === r.id ? ' rule-highlight' : ''}" id="rule-${esc(r.id)}" style="flex-grow:${(r.tool || '').length + 18}"${titleAttr}>
         ${actionBadge(r.action)}
         <code class="rule-code">${esc(r.tool)}</code>
+        ${ruleScopeBadge(r)}
         ${r.bundled ? bundledBadge() + hitsLink(r) : `${hitsLink(r)}
         <button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>`}
       </span>`;
@@ -1592,7 +1777,7 @@ function renderRules() {
       return `
         <div class="card rule-card rule-row${highlightedRuleId === r.id ? ' rule-highlight' : ''}" id="rule-${esc(r.id)}"${cardTitle}>
           <div class="card-head">
-            <div class="btn-group">${ruleAddedBadge(r)}${hitsLink(r)}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button></div>
+            <div class="btn-group">${ruleScopeBadge(r)}${ruleAddedBadge(r)}${hitsLink(r)}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button></div>
             <div class="ttl-row"><span class="pill">${esc(ttl)}</span> <code class="rule-code" title="${esc(codeTitle)}">${esc(desc)}</code></div>
           </div>
         </div>`;
@@ -1606,7 +1791,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), renderRulesExport());
+  ].filter(([, , n]) => n), renderRulesExport() + scopeFilter);
   return nav + html;
 }
 
@@ -4166,17 +4351,20 @@ function renderApprovalQueue(pendingCount) {
   const markup = cards.length ? cards[idx].html : '';
   syncAutoCurrent(cards[idx]);
   // Drafts of cards that are only hidden (not decided) must survive.
-  const liveInputIds = new Set(cards.flatMap(c => [c.inputId, c.ruleReasonId]));
+  const liveInputIds = new Set(cards.flatMap(c => [c.inputId, c.ruleReasonId, c.ruleTextId]));
   const liveBars = new Set(cards.map(c => c.barKey));
-  for (const key of denyModes) {
-    if (!liveBars.has(key)) denyModes.delete(key);
+  for (const kept of [denyModes, freeFormModes, ruleScopes]) {
+    for (const key of kept.keys()) {
+      if (!liveBars.has(key)) kept.delete(key);
+    }
   }
   if (markup !== queueMarkup) {
     const focused = document.activeElement;
-    const selection = queueContent.contains(focused) && focused.matches('input.reason')
+    const drafts = 'input.reason, textarea.rule-text';
+    const selection = queueContent.contains(focused) && focused.matches(drafts)
       ? {id: focused.id, start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection}
       : null;
-    for (const input of queueContent.querySelectorAll('input.reason')) {
+    for (const input of queueContent.querySelectorAll(drafts)) {
       reasonDrafts.set(input.id, input.value);
     }
     const sameCard = queueContent.dataset.key === (queueKey || '');
@@ -4186,7 +4374,7 @@ function renderApprovalQueue(pendingCount) {
     updateAutoCounts();
     queueContent.dataset.key = queueKey || '';
     const remaining = liveInputIds;
-    for (const input of queueContent.querySelectorAll('input.reason')) {
+    for (const input of queueContent.querySelectorAll(drafts)) {
       let value = reasonDrafts.get(input.id) ?? '';
       // Pre-fill the reviewer's deny reason once per review result unless the
       // user already typed something; afterwards it is an ordinary draft.
@@ -4216,6 +4404,7 @@ function renderApprovalQueue(pendingCount) {
       if (sameCard && details && focused === details) nextDetails.focus({preventScroll: true});
     }
     queueMarkup = markup;
+    checkRuleText();
   }
 }
 

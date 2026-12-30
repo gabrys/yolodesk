@@ -89,6 +89,7 @@ class UsageApi(ApiHandler):
     @route("PUT", "/api/ui/projects/(.*)")
     def _update_project(self, project_id: str) -> None:
         payload = self._read_json()
+        old_name = next((p["name"] for p in self.hub.projects.list_projects() if p["id"] == project_id), "")
         updated = self.hub.projects.update_project(
             project_id=project_id,
             name=payload.get("name"),
@@ -98,6 +99,8 @@ class UsageApi(ApiHandler):
         )
         if updated is None:
             raise ApiError(HTTPStatus.NOT_FOUND, "project_not_found")
+        if old_name and old_name != updated.name:
+            self.hub.rules.rename_project(old_name, updated.name)
         self.hub._notify_ui()
         self._send_json(HTTPStatus.OK, updated.to_dict())
 

@@ -734,6 +734,17 @@ def command_tokens_and_prefixes(command: str) -> tuple[list[str], list[str]]:
     return tokens, prefixes
 
 
+def exact_command_pattern(command: str) -> str:
+    """The rule text that matches just this command (a `*` in it stays a wildcard)."""
+    try:
+        parts = parse_shell_command(command, allow_assignment=True)
+    except ValueError:
+        return ""
+    if len(parts) != 1:
+        return ""
+    return shlex.join(parts[0].words).replace(shlex.quote(YSCRIPT_TOKEN), YSCRIPT_TOKEN)
+
+
 def suggest_command_prefixes(command: str) -> list[str]:
     """Return sensible command prefixes (1-token, 2-token, etc.) for Bash."""
     if not command or not command.strip():

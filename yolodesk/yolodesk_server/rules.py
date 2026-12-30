@@ -109,20 +109,40 @@ class Rule:
     # deny rules: told to the agent instead of "Matched rule (...)";
     # ask rules: the reason when the call is denied without another one.
     reason: str = ""
+    # Where the rule applies: one project (by name), one session (by ID), or
+    # everywhere when both are empty.
+    project: str = ""
+    session: str = ""
 
     def __post_init__(self) -> None:
         if self.tool != "*":
             self.tool = canonical_tool(self.tool)
         self.recent_hits = _prune_recent_hits(self.recent_hits)
+        self.project = self.project.strip()
+        self.session = self.session.strip().lower()
+
+    @property
+    def scope(self) -> tuple[str, str]:
+        return (self.project.casefold(), self.session)
+
+    def in_scope(self, project: str, session: str) -> bool:
+        return (
+            (not self.project or self.project.casefold() == project.strip().casefold())
+            and (not self.session or self.session == session.strip().lower())
+        )
 
     def is_expired(self, now: datetime | None = None) -> bool:
-        if not self.expires_at:
-            return False
+        now = now or datetime.now(timezone.utc)
         try:
-            exp = datetime.fromisoformat(self.expires_at.replace("Z", "+00:00"))
+            if self.expires_at:
+                return now >= datetime.fromisoformat(self.expires_at.replace("Z", "+00:00"))
+            # Sessions can end without notice, so their unused rules go away on their own.
+            if self.session and not _prune_recent_hits(self.recent_hits, now.timestamp()):
+                created = datetime.fromisoformat(self.created_at.replace("Z", "+00:00"))
+                return now.timestamp() - created.timestamp() >= RECENT_HITS_SECONDS
         except ValueError:
-            return False
-        return (now or datetime.now(timezone.utc)) >= exp
+            pass
+        return False
 
     def matches(self, tool: str, arguments: dict[str, Any]) -> bool:
         tool = canonical_tool(tool)
@@ -184,6 +204,8 @@ class Rule:
             "hits_3d": len(recent),
             "recent_hits": recent,
             "reason": self.reason,
+            "project": self.project,
+            "session": self.session,
         }
 
     @classmethod
@@ -201,6 +223,8 @@ class Rule:
             hits=int(data.get("hits") or 0),
             recent_hits=_prune_recent_hits(data.get("recent_hits")),
             reason=str(data.get("reason") or ""),
+            project=str(data.get("project") or ""),
+            session=str(data.get("session") or ""),
         )
 
 
@@ -328,8 +352,12 @@ class RuleStore:
         with self._lock:
             return next((r.reason.strip() for r in (*self._rules, *self._bundled) if r.id == rule_id), "")
 
-    def match(self, tool: str, arguments: dict[str, Any], record_hit: bool = True) -> Rule | None:
-        """The most specific matching rule wins; on equal specificity deny
+    def match(
+        self, tool: str, arguments: dict[str, Any], record_hit: bool = True,
+        project: str = "", session: str = "",
+    ) -> Rule | None:
+        """The most specific matching rule wins; on equal specificity a session
+        rule beats a project rule, which beats one for everywhere, then deny
         beats allow, allow beats ask, then the newest rule wins. So [deny `git *`]
         + [allow `git status *`] allows `git status` but no other git command,
         and [allow `find *`] + [ask `find * -delete *`] queues only deletions."""
@@ -339,10 +367,11 @@ class RuleStore:
         with self._lock:
             self._prune_expired_locked()
             best: Rule | None = None
-            best_key: tuple[tuple[int, int], int] | None = None
+            best_key: tuple[tuple[int, int], int, int] | None = None
             for rule in (*self._rules, *self._bundled):
-                if rule.matches(tool, arguments):
-                    key = (rule_specificity(rule), _ACTION_PRIORITY.get(rule.action, 0))
+                if rule.in_scope(project, session) and rule.matches(tool, arguments):
+                    scope_rank = 2 if rule.session else 1 if rule.project else 0
+                    key = (rule_specificity(rule), scope_rank, _ACTION_PRIORITY.get(rule.action, 0))
                     if best_key is None or key > best_key:
                         best, best_key = rule, key
             if best is not None and record_hit:
@@ -359,6 +388,8 @@ class RuleStore:
         if not (rule.kind == existing.kind == "path_prefix"):
             return False
         if rule.action != "allow" or existing.action != "allow":
+            return False
+        if rule.scope not in (("", ""), existing.scope):
             return False
         if _rule_path_level(rule) != "rw":
             return False
@@ -383,6 +414,7 @@ class RuleStore:
             def same_target(r: Rule) -> bool:
                 return (
                     r.kind == rule.kind
+                    and r.scope == rule.scope
                     and (
                         r.tool == rule.tool
                         or (r.kind == "domain" and r.tool in WEB_TOOLS and rule.tool in WEB_TOOLS)
@@ -430,6 +462,23 @@ class RuleStore:
                 return True
             return False
 
+    def rename_project(self, old: str, new: str) -> None:
+        """Keep the rules of a renamed project with it."""
+        with self._lock:
+            renamed = [r for r in self._rules if r.project and r.project.casefold() == old.strip().casefold()]
+            for rule in renamed:
+                rule.project = new.strip()
+            if renamed:
+                self._save()
+
+    def delete_session_rules(self, sessions: set[str]) -> None:
+        sessions = {session.lower() for session in sessions}
+        with self._lock:
+            kept = [r for r in self._rules if not r.session or r.session not in sessions]
+            if len(kept) != len(self._rules):
+                self._rules = kept
+                self._save()
+
     def update_rule(
         self,
         rule_id: str,
@@ -438,6 +487,8 @@ class RuleStore:
         arguments: dict[str, Any] | None = None,
         mode: str | None = None,
         reason: str | None = None,
+        project: str | None = None,
+        session: str | None = None,
     ) -> Rule | None:
         with self._lock:
             for rule in self._rules:
@@ -452,6 +503,10 @@ class RuleStore:
                         rule.mode = mode
                     if arguments is not None and rule.kind == "exact":
                         rule.arguments = arguments
+                    if isinstance(project, str):
+                        rule.project = project.strip()
+                    if isinstance(session, str):
+                        rule.session = session.strip().lower()
                     self._save()
                     return rule
             return None

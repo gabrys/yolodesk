@@ -418,9 +418,11 @@ class SessionsApi(ApiHandler):
                                result={"removed": True, "failed": [t for t in requested if t not in removed]},
                                removed_at=time.time(),
                                removed_keys=[(t["runtime"], t["session_id"]) for t in removed])
+                    self.hub.rules.delete_session_rules({t["session_id"] for t in removed})
                     status, result = HTTPStatus.OK, {}
                 elif job["action"] == "delete_recent" and payload.get("removed") is True:
                     job.update(state="finished", result={"removed": True}, removed_at=time.time())
+                    self.hub.rules.delete_session_rules({job["action_key"][3]})
                     status, result = HTTPStatus.OK, {}
                 elif (job["action"] in ("start", "resume") and isinstance(pane, str)
                       and re.fullmatch(TMUX_PANE_PATTERN, pane)

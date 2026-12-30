@@ -19,7 +19,14 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 
 - **Prefix rules.** Approve once and save a rule (e.g. `git status *`) so similar
   calls go through automatically. Rules are stored in `~/.config/yolodesk/rules.json`
-  (`/data/rules.json` in Docker).
+  (`/data/rules.json` in Docker). Pick a prefix, or switch to Free-form and type
+  the rule yourself.
+- **Rules for a project or session.** "Applies to" on a request limits the rule, and
+  the 12h accept, to the request's project (the default), its session, or nothing.
+  Between equally specific rules, a session rule beats a project rule, which beats
+  one that applies everywhere. Session rules go away when the session is deleted, or
+  after 3 days without a match. The project name comes from the session's metadata
+  file, which agents can edit, so this keeps rules tidy rather than isolating projects.
 - **Allow, deny and ask.** The most specific matching rule wins; between equally
   specific rules, deny beats allow and allow beats ask. An `ask` rule queues the
   call as if no rule matched, so it can carve exceptions out of a broad allow:

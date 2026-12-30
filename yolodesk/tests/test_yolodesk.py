@@ -2805,6 +2805,71 @@ class YolodeskTest(unittest.TestCase):
         # Neither does an unknown agent preset name.
         self.assertEqual(self.hub._request_session({"runtime": "codex"}), ("", ""))
 
+    def _scoped_request(self, command: str, session: str, project: str = "") -> dict:
+        """A request from `session`, which reports `project`."""
+        with mock.patch.object(self.hub, "_request_session", return_value=(project, "")):
+            return self.hub.create_request(
+                {"tool": "Bash", "arguments": {"command": command}, "context": {"session_id": session}},
+                f"scoped-{time.monotonic_ns()}")[0]
+
+    def test_rules_limited_to_project_or_session(self) -> None:
+        first = self._scoped_request("zed a", "S1", "Alpha")
+        same_project = self._scoped_request("zed b", "s2", "alpha")
+        other_project = self._scoped_request("zed c", "s3", "beta")
+        self.hub.decide_request(first["id"], "approved", allow_always="prefix", prefix="zed *", scope="project")
+        # Only pending requests of the same project are decided along with it.
+        self.assertEqual(self.hub.get_request(same_project["id"])["status"], "approved")
+        self.assertEqual(self.hub.get_request(other_project["id"])["status"], "pending")
+        self.assertEqual(self._scoped_request("zed d", "s4", "ALPHA")["status"], "approved")
+        self.assertEqual(self._scoped_request("zed d", "s4")["status"], "pending")
+
+        exact = self._scoped_request("yak a", "S1", "alpha")
+        self.hub.decide_request(exact["id"], "approved", allow_always="exact", scope="session")
+        self.assertEqual(self._scoped_request("yak a", "s1", "alpha")["status"], "approved")
+        self.assertEqual(self._scoped_request("yak a", "s2", "alpha")["status"], "pending")
+
+        # Renaming a project keeps its rules; deleting a session drops its rules.
+        reloaded = RuleStore(self.rules_path)
+        reloaded.rename_project("alpha", "Gamma")
+        reloaded.delete_session_rules({"S1"})
+        self.assertEqual([(r["project"], r["session"]) for r in reloaded.list_rules()], [("Gamma", "")])
+
+    def test_rule_scope_must_be_known_and_typed_rule_must_match(self) -> None:
+        request = self._scoped_request("zed a", "")
+        for body in ({"scope": "project"}, {"scope": "session"}, {"scope": "bad"}, {"prefix": "other *"}):
+            with self.subTest(body=body), self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req("POST", f"/api/ui/requests/{request['id']}/decision",
+                          {"decision": "approved", "allow_always": "prefix", "prefix": "zed *", **body})
+            self.assertEqual(ctx.exception.code, 400)
+        self.assertEqual(self.hub.get_request(request["id"])["status"], "pending")
+        self.assertEqual(self.hub.rules.list_rules(), [])
+        self.assertEqual(request["rule_text"], "zed a")
+        for text, expected in (("zed a", True), ("z* *", True), ("zed", False), (" ", False), ("zed 'a", False)):
+            with self.subTest(text=text):
+                _, result = self._req("POST", f"/api/ui/requests/{request['id']}/rule-check", {"prefix": text})
+                self.assertEqual(result, {"matches": expected})
+
+    def test_narrower_scope_wins_between_equal_rules(self) -> None:
+        store = RuleStore(self.rules_path)
+        rule = {"kind": "command_prefix", "tool": "Bash", "prefix": "zed *"}
+        store.add_rule(Rule(id="all", action="deny", **rule))
+        store.add_rule(Rule(id="project", action="allow", project="alpha", **rule))
+        store.add_rule(Rule(id="session", action="ask", session="s1", **rule))
+        self.assertEqual(len(store.list_rules()), 3)
+        for project, session, expected in (("", "", "all"), ("alpha", "s2", "project"), ("alpha", "s1", "session")):
+            with self.subTest(expected=expected):
+                found = store.match("Bash", {"command": "zed a"}, record_hit=False, project=project, session=session)
+                self.assertEqual(found.id, expected)
+        store.update_rule("project", project="", session="")
+        self.assertEqual(store.match("Bash", {"command": "zed a"}, project="alpha").id, "all")
+
+    def test_unused_session_rules_expire(self) -> None:
+        old = "2020-01-01T00:00:00Z"
+        rule = {"kind": "tool", "tool": "Bash", "created_at": old}
+        self.assertTrue(Rule(id="a", session="s1", **rule).is_expired())
+        self.assertFalse(Rule(id="b", session="s1", recent_hits=[int(time.time())], **rule).is_expired())
+        self.assertFalse(Rule(id="c", project="alpha", **rule).is_expired())
+
     def test_launcher_agent_presets_come_from_agent_presets_table(self) -> None:
         with urllib.request.urlopen(f"{self.base_url}/sessions", timeout=5.0) as resp:
             page_html = resp.read().decode("utf-8")

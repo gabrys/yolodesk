@@ -115,7 +115,16 @@ class ApprovalsApi(ApiHandler):
             prefix=str(payload.get("prefix") or ""),
             sub_index=payload.get("sub_index"),
             lazy=bool(payload.get("lazy")),
+            scope=str(payload.get("scope") or "all"),
         ))
+
+    @route("POST", "/api/ui/requests/(.*)/rule-check")
+    def _check_rule_text(self, req_id: str) -> None:
+        payload = self._read_json()
+        matches = self.hub.rule_matches_request(req_id, str(payload.get("prefix") or ""), payload.get("sub_index"))
+        if matches is None:
+            raise ApiError(HTTPStatus.NOT_FOUND, "request_not_found")
+        self._send_json(HTTPStatus.OK, {"matches": matches})
 
     def _send_request(self, record: dict[str, Any] | None) -> None:
         if record is None:
@@ -137,6 +146,8 @@ class ApprovalsApi(ApiHandler):
             arguments=payload.get("arguments"),
             mode=payload.get("mode"),
             reason=payload.get("reason"),
+            project=payload.get("project"),
+            session=payload.get("session"),
         )
         if updated is None:
             raise ApiError(HTTPStatus.NOT_FOUND, "rule_not_found")
