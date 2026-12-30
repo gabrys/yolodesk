@@ -337,8 +337,8 @@ function usageBar(used, expected) {
   return `<div class="u-track">${html}</div>`;
 }
 
-// The AI usage tab shows bars (usage vs pace) for short windows and charts
-// (usage over the window) for 7d+ windows; the header popover shows bars only.
+// The AI usage tab and the header popover show bars (usage vs pace) for short
+// windows and charts (usage over the window) for 7d+ windows.
 const USAGE_LONG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 function isLongUsageWindow(item) {
@@ -402,9 +402,8 @@ function fmtUsageBudget(item) {
   return `$${Number(item.spent_usd).toFixed(2)} of $${Number(item.budget_usd).toFixed(2)}`;
 }
 
-// One grid row of a usage window; `first` marks the first row of a model group,
-// `charts` draws 7d+ windows as charts instead of bars.
-function usageCells(item, first, charts = false) {
+// One grid row of a usage window; `first` marks the first row of a model group.
+function usageCells(item, first) {
   const cell = (cls, html, attrs = '') => `<div class="u-cell ${cls}${first ? ' u-first' : ''}"${attrs}>${html}</div>`;
   const used = item.used_percent;
   const label = cell('u-c-window', esc(item.label));
@@ -416,14 +415,14 @@ function usageCells(item, first, charts = false) {
   else reset = `<span class="u-dim">${used === 0 ? 'not started' : 'unknown'}</span>`;
   if (item.budget_usd != null) reset += `<span class="u-when">${esc(fmtUsageBudget(item))}</span>`;
   return label +
-    (charts && isLongUsageWindow(item) ? cell('u-c-bar u-chart-cell', usageChart(item))
+    (isLongUsageWindow(item) ? cell('u-c-bar u-chart-cell', usageChart(item))
       : cell('u-c-bar', usageBar(used, exp))) +
     cell(`u-c-used u-used ${usageColorClass(used, exp)}`, used + '%') +
     cell('u-c-pace u-dim', exp == null ? '–' : exp + '%') +
     cell('u-c-resets', reset, item.reset ? ` title="${esc(fmtReset(item.reset))}"` : '');
 }
 
-function usageProvider(key, p, charts = false) {
+function usageProvider(key, p) {
   const groups = p.groups || [];
   // Used-up windows: flag them next to the provider name.
   const exhausted = [];
@@ -451,7 +450,7 @@ function usageProvider(key, p, charts = false) {
         `<div class="u-cell u-group-row">${esc(modelName(g))}</div>` +
         g.windows.map((w, i) =>
           (i === 0 ? `<div class="u-cell u-c-model u-first" style="grid-row: span ${g.windows.length}">${esc(modelName(g))}</div>` : '') +
-          usageCells(w, i === 0, charts)).join('')).join('');
+          usageCells(w, i === 0)).join('')).join('');
   }
   return `<section class="u-provider u-${esc(key)}${p.error ? ' u-off' : ''}">` +
     `<h2 class="panel-title"><span><span class="u-dot"></span>${esc(p.name)}</span><span>${alerts}</span></h2>` +
@@ -466,7 +465,7 @@ function renderUsage() {
   let body;
   // Providers without data, mostly not logged in, go last.
   const providers = Object.entries((u.data && u.data.providers) || {}).sort(([, a], [, b]) => Boolean(a.error) - Boolean(b.error));
-  if (u.data) body = '<div class="u-grid">' + providers.map(([k, p]) => usageProvider(k, p, true)).join('') + '</div>';
+  if (u.data) body = '<div class="u-grid">' + providers.map(([k, p]) => usageProvider(k, p)).join('') + '</div>';
   else if (u.error && !u.loading) body = `<div class="empty text-danger">Unavailable: ${esc(u.error)}</div>`;
   else body = '';
   return `<h2 class="panel-title u-heading"><span>AI usage</span><span class="u-status">${esc(status.join(' · '))}</span></h2>${body}`;
