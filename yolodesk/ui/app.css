@@ -856,7 +856,8 @@
     max-height: none; overflow: visible;
   }
   /* With a review verdict, the script gives way first, scrolling on its own, so a long script
-     cannot push the verdict out of a short panel; the verdict shows whole up to half the panel. */
+     cannot push the verdict out of a short panel; the verdict shows whole up to
+     almost half the panel, which leaves the script about 3/4 of a line more than an even half. */
   .queue-request-details:has(> .test-result) { display: flex; flex-direction: column; overflow: hidden; }
   .queue-request-details:has(> .test-result) > * { flex-shrink: 0; }
   .queue-request-details:has(> .test-result) > :is(pre.py-script, pre.call-cmd, .full-cmd-box[open]) {
@@ -865,7 +866,7 @@
   .queue-request-details:has(> .test-result) > :is(pre.py-script, pre.call-cmd) { min-height: 32px; }
   .queue-request-details:has(> .test-result) > .full-cmd-box[open] { min-height: 64px; }
   .queue-request-details:has(> .test-result) > .test-result {
-    flex-shrink: 0; min-height: 56px; max-height: calc(var(--queue-max-height) / 2);
+    flex-shrink: 0; min-height: 56px; max-height: calc(var(--queue-max-height) / 2 - 16px);
     overflow-y: auto; overscroll-behavior: contain;
   }
   .queue-request-details > .test-result > div { flex-shrink: 0; }
