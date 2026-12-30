@@ -98,6 +98,38 @@ PYTHON_C_EXTRAS_REASON = (
     "environment variables before it and no arguments after the script; put "
     "those values inside the script."
 )
+# Scripts submitted with `ypaste put` (yolodesk-agent/ypaste.py). Their ID is the
+# SHA-256 of the code, so what was accepted is exactly what runs.
+YPASTE_TOOL = "ypaste"
+YPASTE_TOKEN = "<ypaste>"  # stands for `<(ypaste get ID)` in command rules
+SCRIPT_ID_PATTERN = r"[0-9a-f]{64}"
+SCRIPT_MAX_BYTES = 100_000  # the reviewer gets its prompt as one argument (Linux: 128 KiB)
+SCRIPT_TTL_SECONDS = 12 * 3600
+SCRIPT_MAX_PENDING = 20
+YPASTE_FORM_REASON = (
+    "Run a submitted script as python3 -I <(ypaste get ID) [ARG]..., with no "
+    "environment variables, xargs or other Python options before the script."
+)
+YPASTE_UNKNOWN_REASON = (
+    "This script is not accepted, or its acceptance has expired. Submit it with "
+    "ypaste put FILE.py and use the command it prints."
+)
+TEMP_PYTHON_REASON = (
+    "Python scripts in temporary directories run only after a review of their "
+    "code. Submit the script with ypaste put FILE.py (as a separate command) "
+    "and use the command it prints."
+)
+TEMP_SHELL_REASON = (
+    "Shell scripts in temporary directories cannot be reviewed. Rewrite the "
+    "script in Python, submit it with ypaste put FILE.py and use the command it "
+    "prints, or run its commands separately."
+)
+PIPED_CODE_REASON = (
+    "Code piped into an interpreter cannot be reviewed. Write it to a .py file "
+    "in /tmp, submit it with ypaste put FILE.py and use the command it prints."
+)
+TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")
+_YPASTE_SUBSTITUTION = re.compile(rf"<\(ypaste get ({SCRIPT_ID_PATTERN})\)(?=[ \t\n;|&]|\Z)")
 SUBAGENT_REASON = (
     "Built-in rule: agents may not start subagents. Do the work yourself in "
     "this session."
@@ -165,6 +197,38 @@ class ShellCommand:
 
 class UnsupportedShell(ValueError):
     pass
+
+
+class YpasteWord(str):
+    """The word `<(ypaste get ID)`. A type of its own, so that a quoted argument
+    with the same text never counts as one."""
+
+    script_id: str
+
+    def __new__(cls, script_id: str) -> "YpasteWord":
+        word = super().__new__(cls, YPASTE_TOKEN)
+        word.script_id = script_id
+        return word
+
+
+def _has_ypaste(words: list[str]) -> bool:
+    return any(isinstance(word, YpasteWord) for word in words)
+
+
+def _is_python(word: str) -> bool:
+    return re.match(r"^python3?(?:\.\d+)*$", Path(word).name) is not None
+
+
+def _check_ypaste_form(words: list[str]) -> None:
+    """Reject commands that could steer an accepted script out of sight."""
+    if not words or not _has_ypaste(words):
+        return
+    program = Path(words[0]).name
+    if program in {"xargs", "env", "timeout"} or (_is_python(words[0]) and not (
+        len(words) >= 3 and words[1] == "-I" and isinstance(words[2], YpasteWord)
+        and not _has_ypaste(words[3:])
+    )):
+        raise UnsupportedShell(YPASTE_FORM_REASON)
 
 
 def _parse_env_wrapper(words: list[str], start_idx: int) -> tuple[int, int]:
@@ -274,7 +338,7 @@ def _parse_xargs_wrapper(words: list[str], start_idx: int) -> int | None:
 def _python_c_parts(words: list[str]) -> tuple[str, list[str]] | None:
     """(script, arguments after it) when words are `python[3] [-I] -c SCRIPT ...`
     or `python[3] -Ic SCRIPT ...`; None for anything else."""
-    if not words or not re.match(r"^python3?(?:\.\d+)*$", Path(words[0]).name):
+    if not words or not _is_python(words[0]):
         return None
     rest = words[1:]
     if rest[:1] == ["-I"]:
@@ -284,6 +348,13 @@ def _python_c_parts(words: list[str]) -> tuple[str, list[str]] | None:
     if len(rest) < 2 or rest[0] != "-c":
         return None
     return rest[1], rest[2:]
+
+
+def _steered_python_c(words: list[str], env_modified: bool) -> bool:
+    """Whether words are reviewable inline Python steered by the environment or
+    arguments, which the review and the Python card do not show."""
+    parts = _python_c_parts(words)
+    return parts is not None and is_reviewable_python_script(parts[0]) and (env_modified or bool(parts[1]))
 
 
 def _is_nested_shell(words: list[str]) -> bool:
@@ -297,6 +368,7 @@ def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list
     This deliberately rejects full Bash syntax. Normalized words omit only the
     supported descriptor duplications and output redirections to /dev/null.
     `bash -c SCRIPT` yields the `bash -c` wrapper, then the commands in SCRIPT.
+    `<(ypaste get ID)` is the only process substitution; it yields a YpasteWord.
     `NAME=VALUE cmd` and `env NAME=VALUE cmd` yield each assignment as a part of
     its own. A lone assignment is rejected unless `allow_assignment` is set,
     which is for parsing such a part again.
@@ -310,6 +382,13 @@ def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list
             i += 1
             continue
         start = i
+        script = _YPASTE_SUBSTITUTION.match(command, i)
+        # Joined to the text before it, it would be only a piece of a word.
+        if script is not None and (i == 0 or command[i - 1] in " \t\n;|&"):
+            i = script.end()
+            tokens.append(("word", script[0], start, i))
+            decoded_words[start] = YpasteWord(script[1])
+            continue
         if ch in ";\n|&<>":
             op = next((op for op in (
                 ";;&", "<<<", "<<-", "&>>", "&&", "||", "|&", "<<", ">>",
@@ -448,6 +527,10 @@ def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list
             or Path(words[shell_idx]).name in _ENV_BINARIES | {"timeout", "xargs"}
         ):
             raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)
+        if _has_ypaste(words):
+            if env_modified or from_xargs or _has_ypaste(words[:shell_idx + 1]):
+                raise UnsupportedShell(YPASTE_FORM_REASON)
+            _check_ypaste_form(words[shell_idx:])
         if not from_xargs and _is_nested_shell(words[shell_idx:]):
             if len(words) > shell_idx + 3:
                 # Positional parameters would be invisible in the inner commands.
@@ -458,9 +541,10 @@ def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list
             wrapper_text = command[word_spans[shell_idx][0]:word_spans[shell_idx + 1][1]]
             result.append(ShellCommand(wrapper_text, words[shell_idx:shell_idx + 2], 0, ""))
             for part in inner:
-                python = _python_c_parts(part.words[part.assignments:])
-                if env_modified and python is not None and is_reviewable_python_script(python[0]):
+                if _steered_python_c(part.words[part.assignments:], env_modified):
                     raise UnsupportedShell(PYTHON_C_EXTRAS_REASON)
+                if env_modified and _has_ypaste(part.words):
+                    raise UnsupportedShell(YPASTE_FORM_REASON)
                 result.append(part)
             words = []
             word_spans = []
@@ -477,8 +561,7 @@ def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list
         if from_timeout and words[idx:idx + 1] == ["--"]:
             py_starts.append(idx + 1)
         for k in py_starts:
-            parts = _python_c_parts(words[k:])
-            if parts is not None and is_reviewable_python_script(parts[0]) and (env_modified or parts[1]):
+            if _steered_python_c(words[k:], env_modified):
                 raise UnsupportedShell(PYTHON_C_EXTRAS_REASON)
 
         if pending_wrappers:
@@ -537,6 +620,107 @@ def parse_shell_command(command: str, *, allow_assignment: bool = False) -> list
     if not result:
         raise UnsupportedShell(UNSUPPORTED_SHELL_REASON)
     return result
+
+
+def part_directories(parts: list[ShellCommand], cwd: Any) -> list[str | None]:
+    """The directory each part runs in, or None where `cd` leaves it uncertain."""
+    here = os.path.normpath(cwd) if isinstance(cwd, str) and cwd.startswith("/") else None
+    # A `cd` after `||` may not run, and one inside `bash -c` ends with it.
+    traceable = not any(
+        part.operator_after == "||" or (len(part.words) == 2 and Path(part.words[0]).name in _NESTED_SHELLS
+                                       and part.words[1] in {"-c", "-lc"})
+        for part in parts
+    )
+    out: list[str | None] = []
+    moved = False
+    before = ""
+    for part in parts:
+        out.append(here)
+        words, after = part.words, part.operator_after
+        if words[0] in {"cd", "pushd", "popd"}:
+            moved = True
+            target = words[1] if words[0] == "cd" and len(words) == 2 else ""
+            if not (traceable and after == "&&" and before != "|") or not target or target.startswith("-"):
+                here = None
+            elif target.startswith("/"):
+                here = os.path.normpath(target)
+            else:
+                here = os.path.normpath(os.path.join(here, target)) if here else None
+        elif moved and after not in {"&&", "|", ""}:
+            here = None  # after `;` it matters whether the `cd` ran
+        before = after or before
+    return out
+
+
+def _is_temp_path(word: str, here: str | None) -> bool:
+    if not word.startswith("/"):
+        if here is None:
+            return False
+        word = os.path.join(here, word)
+    path = os.path.normpath(word)
+    return path.startswith(tuple(root + "/" for root in TEMP_ROOTS))
+
+
+_CODE_INTERPRETERS = {"node", "nodejs", "deno", "bun", "tsx", "ts-node", "perl", "ruby", "php", "lua"}
+_PYTHON_ARG_OPTS = {"-W", "-X", "--check-hash-based-pycs"}
+_SHELL_ARG_OPTS = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
+
+
+def _interpreter_operand(words: list[str], arg_opts: set[str], inline: str) -> str | None:
+    """The script an interpreter gets: a path, "-" for standard input, or None
+    when an option matching `inline` supplies the code or only shows help."""
+    k = 1
+    while k < len(words):
+        word = words[k]
+        if word == "--":
+            return words[k + 1] if k + 1 < len(words) else "-"
+        if word == "-" or word[:1] not in {"-", "+"}:
+            return word
+        if word in {"--version", "--help", "-V", "-h"} or re.match(inline, word):
+            return None
+        k += 2 if word in arg_opts else 1
+    return "-"
+
+
+def temp_script_error(parts: list[ShellCommand], directories: list[str | None]) -> str:
+    """Why a command that runs an unreviewed script from a temporary directory
+    is refused, or "". This only points agents to `ypaste`: a call it misses
+    still goes through the ordinary rules."""
+    before = ""
+    for part, here in zip(parts, directories):
+        words = part.words[1:] if part.words[:1] == ["--"] else part.words
+        piped, before = before == "|", part.operator_after or before
+        if part.assignments or not words:
+            continue
+        name = Path(words[0]).name
+        if _is_python(words[0]):
+            operand, reason = _interpreter_operand(words, _PYTHON_ARG_OPTS, r"-[a-zA-Z]*[cm]"), TEMP_PYTHON_REASON
+        elif name in _NESTED_SHELLS:
+            operand, reason = _interpreter_operand(words, _SHELL_ARG_OPTS, r"-[a-zA-Z]*c"), TEMP_SHELL_REASON
+        elif words[0] in {"source", "."}:
+            operand, reason = words[1] if len(words) > 1 else None, TEMP_SHELL_REASON
+        elif "/" in words[0] and words[0].endswith((".py", ".sh", ".bash", ".zsh")):
+            operand, reason = words[0], TEMP_PYTHON_REASON if words[0].endswith(".py") else TEMP_SHELL_REASON
+        else:
+            continue
+        if operand is None or isinstance(operand, YpasteWord):
+            continue
+        if operand == "-":
+            if piped:
+                return PIPED_CODE_REASON
+        elif _is_temp_path(operand, here):
+            return reason
+    return ""
+
+
+def runs_unpinned_code(part: ShellCommand, here: str | None) -> bool:
+    """Whether a part runs code an exact 12h approval would not pin: a temporary
+    file that can change later, or an accepted script in an unusual way."""
+    words = part.words[1:] if part.words[:1] == ["--"] else part.words
+    return _has_ypaste(words) or (
+        bool(words) and Path(words[0]).name in _CODE_INTERPRETERS
+        and any(_is_temp_path(word, here) for word in words[1:] if not word.startswith("-"))
+    )
 
 
 def utc_now_iso() -> str:
@@ -654,6 +838,13 @@ def extract_reviewable_python_script(command: str) -> str | None:
     return script if is_reviewable_python_script(script) else None
 
 
+def command_has_ypaste(command: str) -> bool:
+    try:
+        return any(_has_ypaste(part.words) for part in parse_shell_command(command, allow_assignment=True))
+    except UnsupportedShell:
+        return False
+
+
 def _split_word_segments(word: str) -> list[str]:
     """Split /paths and http(s)://URLs into slash-prefixed segments."""
     if word.startswith(("http://", "https://")):
@@ -710,7 +901,8 @@ def command_tokens_and_prefixes(command: str) -> tuple[list[str], list[str]]:
         for seg in segs:
             acc += seg
             tokens.append(seg)
-            prefixes.append(_with_trailing_wildcard(shlex.join([*prior_words, acc])))
+            prefix = shlex.join([*prior_words, acc]).replace(shlex.quote(YPASTE_TOKEN), YPASTE_TOKEN)
+            prefixes.append(_with_trailing_wildcard(prefix))
         prior_words.append(word)
     return tokens, prefixes
 
@@ -744,6 +936,8 @@ def _is_path_or_url_prefix(token: str) -> bool:
 
 
 def _match_token_wildcard(pattern_tok: str, actual_tok: str) -> bool:
+    if isinstance(actual_tok, YpasteWord) or pattern_tok == YPASTE_TOKEN:
+        return isinstance(actual_tok, YpasteWord) and pattern_tok == YPASTE_TOKEN
     if "*" not in pattern_tok:
         return pattern_tok == actual_tok
     # A trailing /* includes the base itself and slash descendants.
@@ -776,7 +970,8 @@ def _command_matches_prefix(command: str, prefix: str) -> bool:
 def _match_token_sequence(pattern: list[str], tokens: list[str]) -> bool:
     """Match command tokens against pattern tokens. A standalone "*" token
     matches 0 or more tokens at any position (start, middle or end); other
-    tokens match one token each, with in-token `*` wildcards."""
+    tokens match one token each, with in-token `*` wildcards. Only the token
+    `<ypaste>` matches `<(ypaste get ID)`; no `*` does."""
     n, m = len(pattern), len(tokens)
     # reachable[j]: pattern[:i] can match tokens[:j]
     reachable = [True] + [False] * m
@@ -786,6 +981,8 @@ def _match_token_sequence(pattern: list[str], tokens: list[str]) -> bool:
         if pat == "*":
             seen = False
             for j in range(m + 1):
+                if j and isinstance(tokens[j - 1], YpasteWord):
+                    seen = False
                 seen = seen or reachable[j]
                 nxt[j] = seen
         else:
@@ -1226,7 +1423,9 @@ class Rule:
     expires_at: str | None = None
     hits: int = 0
     recent_hits: list[int] = field(default_factory=list)
-    reason: str = ""  # deny rules: told to the agent instead of "Matched rule (...)"
+    # deny rules: told to the agent instead of "Matched rule (...)";
+    # ask rules: the reason when the call is denied without another one.
+    reason: str = ""
 
     def __post_init__(self) -> None:
         if self.tool != "*":
@@ -1247,6 +1446,10 @@ class Rule:
         command = arguments.get("command") or arguments.get("CommandLine")
         if (self.action == "allow" and isinstance(command, str)
                 and extract_reviewable_python_script(command) is not None):
+            return False
+        # Only a command rule that names <ypaste> may allow running a submitted script.
+        if (self.action == "allow" and self.kind != "command_prefix" and canonical_tool(tool) == "run"
+                and isinstance(command, str) and command_has_ypaste(command)):
             return False
         if self.is_expired():
             return False
@@ -1437,6 +1640,10 @@ class RuleStore:
                 *(r.to_dict() for r in self._rules),
                 *({**r.to_dict(), "bundled": True} for r in self._bundled),
             ]
+
+    def reason_of(self, rule_id: str | None) -> str:
+        with self._lock:
+            return next((r.reason.strip() for r in (*self._rules, *self._bundled) if r.id == rule_id), "")
 
     def match(self, tool: str, arguments: dict[str, Any], record_hit: bool = True) -> Rule | None:
         """The most specific matching rule wins; on equal specificity deny
@@ -2197,6 +2404,9 @@ class ApprovalHub:
         self._requests: dict[str, dict[str, Any]] = {}
         self._idempotency: dict[str, tuple[str, str]] = {}  # key -> (payload_hash, req_id)
         self._consume_keys: dict[str, str] = {}  # req_id -> Idempotency-Key that consumed it
+        # Decisions on `ypaste put` scripts, kept for 12h or until a restart.
+        self._scripts: dict[str, dict[str, Any]] = {}  # accepted, by ID
+        self._rejected_scripts: dict[tuple[str, str], tuple[float, str]] = {}  # (ID, cwd) -> (until, reason)
         self._history: deque[str] = deque(maxlen=history_limit)
         self._subscribers: set[queue.Queue[str]] = set()
         self._queue_path = self.rules.path.with_name("queue.json")
@@ -2260,7 +2470,8 @@ class ApprovalHub:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             for target in [item, *(item.get("subcommands") or [])]:
-                if target.get("python_script") is not None and not is_reviewable_python_script(target["python_script"]):
+                if (target.get("python_script") is not None and not target.get("script_id")
+                        and not is_reviewable_python_script(target["python_script"])):
                     target["python_script"] = None
                     target.pop("review", None)
                     target.pop("_review_job", None)
@@ -2343,6 +2554,12 @@ class ApprovalHub:
                 except UnsupportedShell as exc:
                     shell_error = str(exc)
             sub_cmds = [part.text for part in shell_parts]
+            directories = part_directories(shell_parts, context.get("cwd"))
+            wait_id = (
+                shell_parts[0].words[2]
+                if len(shell_parts) == 1 and len(shell_parts[0].words) == 3
+                and shell_parts[0].words[:2] == ["ypaste", "wait"] else None
+            )
             # A web search with no resolved domain, or a webrun page given by
             # result reference instead of URL, reaches a domain the rules cannot
             # check; it is denied ahead of every rule. Subagents are never
@@ -2350,14 +2567,25 @@ class ApprovalHub:
             pre_deny = (
                 (SUBAGENT_REASON if tool == "subagent" else "")
                 or shell_error
+                or temp_script_error(shell_parts, directories)
+                or self._ypaste_error(shell_parts)
                 or web_domain_error(tool, arguments)
             )
+            # Per part: the accepted script it runs in a way that needs its own review.
+            script_calls = [] if pre_deny else [
+                self._script_call(part, here) for part, here in zip(shell_parts, directories)
+            ]
+            waiting_script: str | None = None
 
             subcommands: list[dict[str, Any]] = []
             ask_rule_id: str | None = None  # the "ask" rule that queued this call
             if pre_deny:
                 status = "denied"
                 decision = {"status": status, "decided_at": now, "reason": pre_deny}
+            elif wait_id is not None:
+                status, reason = self._script_wait_status(wait_id)
+                decision = None if status == "pending" else {"status": status, "decided_at": now, "reason": reason}
+                waiting_script = wait_id if status == "pending" else None
             elif len(sub_cmds) > 1:
                 all_approved = True
                 any_denied: Rule | None = None
@@ -2367,6 +2595,10 @@ class ApprovalHub:
                     sc_ask_id = None
                     if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
                         sc_rule, sc_ask_id = None, sc_rule.id
+                    script_call = script_calls[idx]
+                    if (sc_rule is not None and sc_rule.action == "allow"
+                            and script_call and script_call["script_moved"]):
+                        sc_rule = None
                     sc_tokens, sc_prefixes = command_tokens_and_prefixes(sc)
                     if sc_rule is not None and sc_rule.action == "allow":
                         allow_labels.add(rule_label(sc_rule))
@@ -2391,6 +2623,8 @@ class ApprovalHub:
                             "rule_id": sc_rule.id if sc_rule else None,
                             "ask_rule_id": sc_ask_id,
                             "labels": [rule_label(sc_rule)] if sc_rule else [],
+                            "one_time": runs_unpinned_code(shell_parts[idx], directories[idx]),
+                            **(script_call or {}),
                         }
                     )
                 if any_denied is not None:
@@ -2416,6 +2650,9 @@ class ApprovalHub:
                     decision = None
             else:
                 matched = self.rules.match(tool, arguments)
+                if (matched is not None and matched.action == "allow"
+                        and script_calls and script_calls[0] and script_calls[0]["script_moved"]):
+                    matched = None
                 status = "pending"
                 decision = None
                 if matched is not None and matched.action not in {"allow", "deny"}:
@@ -2479,6 +2716,12 @@ class ApprovalHub:
                 "review": None,
                 "in_queue": status == "pending",
             }
+            if waiting_script is not None:
+                record["waiting_script"] = waiting_script
+            if len(shell_parts) == 1:
+                record["one_time"] = runs_unpinned_code(shell_parts[0], directories[0])
+                if script_calls and script_calls[0]:
+                    record.update(script_calls[0])
             if project:
                 record["project"] = project
             if agent_preset:
@@ -2488,13 +2731,7 @@ class ApprovalHub:
                 if target.get("python_script") is not None and target["status"] == "pending"
             ]
             if status == "pending" and python_targets:
-                record["ui_visible_after"] = received_at + REVIEW_HIDE_SECONDS
-                reveal = threading.Timer(
-                    max(0.0, record["ui_visible_after"] - time.time()),
-                    lambda: self._reveal_request(req_id),
-                )
-                reveal.daemon = True
-                reveal.start()
+                self._hide_during_review(record, received_at)
             self._requests[req_id] = record
             self._idempotency[idempotency_key] = (canonical, req_id)
             if status == "pending":
@@ -2512,6 +2749,195 @@ class ApprovalHub:
             self._notify_ui()
             return self._public_view(record), HTTPStatus.CREATED
 
+    def _hide_during_review(self, record: dict[str, Any], received_at: float) -> None:
+        record["ui_visible_after"] = received_at + REVIEW_HIDE_SECONDS
+        reveal = threading.Timer(
+            max(0.0, record["ui_visible_after"] - time.time()),
+            lambda: self._reveal_request(record["id"]),
+        )
+        reveal.daemon = True
+        reveal.start()
+
+    def _accepted_script(self, script_id: str) -> dict[str, Any] | None:
+        script = self._scripts.get(script_id)
+        if script is not None and time.time() >= script["until"]:
+            del self._scripts[script_id]
+            return None
+        return script
+
+    def _ypaste_error(self, parts: list[ShellCommand]) -> str:
+        """Why a command may not run the submitted scripts it names, or ""."""
+        ids = [word.script_id for part in parts for word in part.words if isinstance(word, YpasteWord)]
+        return YPASTE_UNKNOWN_REASON if any(self._accepted_script(i) is None for i in ids) else ""
+
+    def _script_call(self, part: ShellCommand, here: str | None) -> dict[str, Any] | None:
+        """Review fields for `python3 -I <(ypaste get ID) ARG...`. The accepted
+        script was reviewed without arguments, for the directories in "cwds"."""
+        words = part.words
+        if len(words) < 3 or words[:2] != ["python3", "-I"] or not isinstance(words[2], YpasteWord):
+            return None
+        script = self._scripts[words[2].script_id]
+        return {
+            "python_script": script["code"],
+            "script_id": script["id"],
+            "script_args": [str(word) for word in words[3:]],
+            "script_cwd": here or "",
+            "script_moved": here not in script["cwds"],
+        }
+
+    def _pending_script(self, script_id: str, cwd: str | None = None) -> dict[str, Any] | None:
+        for record in self._requests.values():
+            if record["tool"] == YPASTE_TOOL and record.get("script_id") == script_id:
+                self._check_expiry(record)
+                if record["status"] == "pending" and cwd in (None, record["context"]["cwd"]):
+                    return record
+        return None
+
+    def _rejected_script(self, script_id: str, cwd: str | None = None) -> str | None:
+        now = time.time()
+        self._rejected_scripts = {k: v for k, v in self._rejected_scripts.items() if v[0] > now}
+        return next((reason for (rejected_id, rejected_cwd), (_, reason) in self._rejected_scripts.items()
+                     if rejected_id == script_id and cwd in (None, rejected_cwd)), None)
+
+    def _script_wait_status(self, script_id: str) -> tuple[str, str]:
+        """Status and reason of a `ypaste wait ID` call, which itself does nothing:
+        its approval is held until the script is decided."""
+        if self._pending_script(script_id) is not None:
+            return "pending", ""
+        if self._accepted_script(script_id) is not None:
+            return "approved", "The script is accepted"
+        return "denied", self._rejected_script(script_id) or YPASTE_UNKNOWN_REASON
+
+    def _script_status(self, script_id: str, cwd: str) -> dict[str, Any]:
+        script = self._accepted_script(script_id)
+        if script is not None and cwd in script["cwds"]:
+            return {"id": script_id, "status": "accepted"}
+        if self._pending_script(script_id, cwd) is not None:
+            return {"id": script_id, "status": "pending"}
+        reason = self._rejected_script(script_id, cwd)
+        if reason is not None:
+            return {"id": script_id, "status": "rejected", "reason": reason}
+        return {"id": script_id, "status": "unknown"}
+
+    def script_status(self, script_id: Any, cwd: Any, wait: Any = 0) -> dict[str, Any]:
+        """Decision on a submitted script, waiting up to `wait` seconds for it."""
+        if not isinstance(script_id, str) or not isinstance(cwd, str) or type(wait) not in (int, float):
+            raise ValueError("Invalid script status request")
+        cwd = os.path.normpath(cwd)
+        until = time.monotonic() + max(0.0, min(wait, REVIEW_POLL_SECONDS))
+        with self._cond:
+            while True:
+                status = self._script_status(script_id, cwd)
+                left = until - time.monotonic()
+                if status["status"] != "pending" or left <= 0:
+                    return status
+                self._cond.wait(left)
+
+    def fetch_script(self, script_id: Any) -> str | None:
+        """Code of an accepted script."""
+        with self._cond:
+            script = self._accepted_script(script_id) if isinstance(script_id, str) else None
+            if script is None:
+                return None
+            script["runs"] += 1
+            self._notify_ui()
+            return script["code"]
+
+    def revoke_script(self, script_id: str) -> bool:
+        with self._cond:
+            if self._scripts.pop(script_id, None) is None:
+                return False
+            self._notify_ui()
+            return True
+
+    def submit_script(self, code: Any, cwd: Any, path: Any, hostname: str | None = None) -> dict[str, Any]:
+        """Queue a `ypaste put` script for review and a decision. Never consults
+        the rules: a rule cannot see the code."""
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("The script is empty")
+        encoded = code.encode("utf-8")
+        if len(encoded) > SCRIPT_MAX_BYTES or "\0" in code:
+            raise ValueError(f"The script must be text of at most {SCRIPT_MAX_BYTES} bytes")
+        if not isinstance(cwd, str) or not cwd.startswith("/") or len(cwd) > 4096:
+            raise ValueError("Invalid working directory")
+        if not isinstance(path, str) or not path or len(path) > 4096:
+            raise ValueError("Invalid path")
+        cwd = os.path.normpath(cwd)
+        script_id = sha256(encoded).hexdigest()
+        with self._cond:
+            status = self._script_status(script_id, cwd)
+            if status["status"] != "unknown":
+                return status
+            if sum(r["tool"] == YPASTE_TOOL and r["status"] == "pending"
+                   for r in self._requests.values()) >= SCRIPT_MAX_PENDING:
+                raise ValueError("Too many scripts are waiting for a decision")
+            context = {"cwd": cwd}
+            if hostname and hostname.startswith("vm:"):
+                context["source_host"] = hostname
+            command = f"ypaste put {shlex.quote(path)}"
+            record: dict[str, Any] = {
+                "id": str(uuid.uuid4()),
+                "tool": YPASTE_TOOL,
+                "raw_tool": YPASTE_TOOL,
+                "server": "",
+                "arguments": {"command": command},
+                "agent_reasoning": "",
+                "timeout": f"{SCRIPT_TTL_SECONDS}s",
+                "deadline_ts": time.monotonic() + SCRIPT_TTL_SECONDS,
+                "context": context,
+                "status": "pending",
+                "created_at": utc_now_iso(),
+                "decision": None,
+                "ask_rule_id": None,
+                "consumption": None,
+                "suggested_prefixes": [],
+                "command_tokens": [],
+                "command_prefixes": [],
+                "subcommands": [],
+                "python_script": code,
+                "script_id": script_id,
+                "path_mode": None,
+                "domains": [],
+                "domains_unresolved": False,
+                "review": None,
+                "in_queue": True,
+            }
+            self._hide_during_review(record, time.time())
+            self._requests[record["id"]] = record
+            self.review_request(record["id"])
+            self._save_queue()
+            self._notify_ui()
+            return {"id": script_id, "status": "pending"}
+
+    def _script_decided(self, record: dict[str, Any]) -> None:
+        """Remember the decision on a submitted script and end the calls waiting for it."""
+        if record["tool"] != YPASTE_TOOL or record["status"] == "pending":
+            return
+        script_id, cwd = record["script_id"], record["context"]["cwd"]
+        reason = record["decision"]["reason"]
+        until = time.time() + SCRIPT_TTL_SECONDS
+        if record["status"] == "approved":
+            script = self._accepted_script(script_id) or {
+                "id": script_id, "code": record["python_script"], "cwds": [], "runs": 0,
+                "name": shlex.split(record["arguments"]["command"])[-1], "created_at": utc_now_iso(),
+            }
+            script.update(until=until, expires_at=utc_after_iso(SCRIPT_TTL_SECONDS),
+                          cwds=sorted({*script["cwds"], cwd}))
+            self._scripts[script_id] = script
+            self._rejected_scripts.pop((script_id, cwd), None)
+        elif record["status"] == "denied":
+            self._rejected_scripts[script_id, cwd] = (until, reason)
+        for other in self._requests.values():
+            if other.get("waiting_script") == script_id and other["status"] == "pending":
+                approved = record["status"] == "approved"
+                other["status"] = "approved" if approved else "denied"
+                other["in_queue"] = False
+                other["decision"] = {
+                    "status": other["status"], "decided_at": utc_now_iso(),
+                    "reason": "The script is accepted" if approved else reason,
+                }
+                self._add_history(other["id"])
+
     def _reveal_request(self, req_id: str) -> None:
         with self._cond:
             record = self._requests.get(req_id)
@@ -2526,6 +2952,7 @@ class ApprovalHub:
                 "decided_at": utc_now_iso(),
                 "reason": "Approval request timed out",
             }
+            self._script_decided(record)
             self._add_history(record["id"])
             self._save_queue()
             self._cond.notify_all()
@@ -2612,13 +3039,16 @@ class ApprovalHub:
         for other in self._requests.values():
             if other["status"] != "pending":
                 continue
+            if other["tool"] == YPASTE_TOOL or other.get("waiting_script"):
+                continue  # only a decision on the script itself ends these
             if status == "denied" and other is record:
                 continue  # decide_request denies it itself
             other_subs = other.get("subcommands") or []
             if other_subs:
                 hit = False
                 for sc in other_subs:
-                    if sc["status"] == "pending" and governs(other["tool"], {"command": sc["command"]}):
+                    if (sc["status"] == "pending" and not (status == "approved" and sc.get("script_moved"))
+                            and governs(other["tool"], {"command": sc["command"]})):
                         sc["status"] = status
                         sc["rule_id"] = rule.id
                         sc["labels"] = [rule_label(rule)]
@@ -2631,7 +3061,8 @@ class ApprovalHub:
                     labels = [rule_label(rule)]
                 else:
                     continue
-            elif other is not record and governs(other["tool"], other["arguments"]):
+            elif (other is not record and not (status == "approved" and other.get("script_moved"))
+                    and governs(other["tool"], other["arguments"])):
                 labels = [rule_label(rule)]
                 self.rules.record_hit(rule.id)
             else:
@@ -2681,11 +3112,17 @@ class ApprovalHub:
                 else record.get("python_script") is not None
                     or any(sc.get("python_script") is not None for sc in subcommands)
             )
-            # Long Python scripts never create approval rules. Denials create a
-            # rule only when one was asked for (tool/domain/prefix); the deny
-            # reason becomes the rule's reason for later matches.
+            # Long Python scripts never create approval rules, and calls whose
+            # code may change later only the prefix or tool rule asked for.
+            # Denials create a rule only when one was asked for
+            # (tool/domain/prefix); the deny reason becomes the rule's reason
+            # for later matches.
             new_rule: Rule | None = None
-            if decision_status == "approved" and not one_time:
+            if allow_always not in {"tool", "domain", "prefix"}:
+                one_time = one_time or bool((target_sub or record).get("one_time"))
+            if record["tool"] == YPASTE_TOOL:
+                pass  # the decision covers this script only
+            elif decision_status == "approved" and not one_time:
                 new_rule = self._rule_for_decision(record, target_sub, "allow", allow_always, prefix)
             elif decision_status == "denied" and allow_always in {"tool", "domain", "prefix"}:
                 new_rule = self._rule_for_decision(record, target_sub, "deny", allow_always, prefix, reason.strip())
@@ -2694,6 +3131,8 @@ class ApprovalHub:
                 self._apply_new_rule(Rule.from_dict(created_rule), record, target_sub)
 
             target = target_sub if target_sub is not None else record
+            if decision_status == "denied" and not reason.strip():
+                reason = self.rules.reason_of(target.get("ask_rule_id"))
             review = target.get("review")
             own_labels = merge_labels(
                 ["ai-review"] if isinstance(review, dict) and review.get("status") == "done" and review.get("decision") else [],
@@ -2747,6 +3186,7 @@ class ApprovalHub:
             }
             if created_rule is not None:
                 record["decision"]["rule_id"] = created_rule["id"]
+            self._script_decided(record)
             self._add_history(req_id)
             self._save_queue()
             self._cond.notify_all()
@@ -2766,7 +3206,7 @@ class ApprovalHub:
                 target = subs[sub_index]
             script = target.get("python_script")
             if not isinstance(script, str) or not script:
-                raise ValueError("Not a python -c script")
+                raise ValueError("Not a reviewable Python script")
             if self.remote_review and (record["status"] != "pending" or target["status"] != "pending"):
                 return self._public_view(record)
             existing = target.get("review")
@@ -2799,9 +3239,11 @@ class ApprovalHub:
                 self._notify_ui()
                 return self._public_view(record)
             review_cmd = [*self.review_cmd, "--agent", agent]
-            cwd = str((record.get("context") or {}).get("cwd") or "")
+            cwd = self._script_cwd(record, target)
             if cwd:
                 review_cmd += ["--cwd", cwd]
+            if target.get("script_args"):
+                review_cmd += ["--script-args", json.dumps(target["script_args"])]
             self._notify_ui()
 
         def _finish() -> None:
@@ -2814,6 +3256,13 @@ class ApprovalHub:
 
         threading.Thread(target=_finish, daemon=True).start()
         return self._public_view(record)
+
+    @staticmethod
+    def _script_cwd(record: dict[str, Any], target: dict[str, Any]) -> str:
+        """Where a reviewed script runs; "" if unknown (e.g. after an uncertain `cd`)."""
+        if "script_cwd" in target:
+            return target["script_cwd"]
+        return str((record.get("context") or {}).get("cwd") or "")
 
     @staticmethod
     def _finish_review(record: dict[str, Any], target: dict[str, Any], result: dict[str, Any]) -> None:
@@ -2901,11 +3350,13 @@ class ApprovalHub:
                     except OSError:
                         target["_review_job"] = job
                         raise
+                    script_args = target.get("script_args")
                     return {
-                        "id": job["id"], "type": "review_python",
+                        "id": job["id"], "type": "review_python_args" if script_args else "review_python",
                         "lease": leased["lease"], "lease_until": leased["lease_until"],
                         "agent": target["review"]["agent"], "code": target["python_script"],
-                        "cwd": str((record.get("context") or {}).get("cwd") or ""),
+                        "cwd": self._script_cwd(record, target),
+                        **({"args": script_args} if script_args else {}),
                     }
                 if wake_in <= 0:
                     return None
@@ -3078,6 +3529,7 @@ class ApprovalHub:
                 self._public_view(r)
                 for r in self._requests.values()
                 if r.get("in_queue", r["status"] == "pending")
+                and not r.get("waiting_script")  # decided together with its script
                 and (
                     r["status"] != "pending"
                     or time.time() >= r.get("ui_visible_after", 0.0)
@@ -3093,6 +3545,11 @@ class ApprovalHub:
                 "pending": pending,
                 "history": history[:500],
                 "rules": self.rules.list_rules(),
+                "scripts": [
+                    {k: v for k, v in script.items() if k != "until"}
+                    for script_id in list(self._scripts)
+                    if (script := self._accepted_script(script_id)) is not None
+                ],
                 "projects": self.projects.list_projects(),
                 "agent_presets": agent_presets_view(self.agent_presets()),
             }
@@ -5130,7 +5587,7 @@ const GENERATED_REASONS = ['All subcommands matched allow rules', 'All subcomman
 function isGeneratedReason(reason) {
   reason = reason || '';
   return GENERATED_REASONS.includes(reason) || reason.startsWith('Matched rule (')
-    || reason.startsWith('Auto-accepted for 12h after') || reason.startsWith('Auto-accepted after review');
+    || reason.startsWith('Auto-accepted for 12h after') || reason.startsWith('Auto-accepted once after') || reason.startsWith('Auto-accepted after review');
 }
 
 function renderDecisionLabels(req) {
@@ -5514,7 +5971,7 @@ async function saveEditRule(id, kind) {
   const val = document.getElementById('edit-val-' + id).value.trim();
   const body = { action };
   const reasonEl = document.getElementById('edit-reason-' + id);
-  if (reasonEl && action === 'deny') body.reason = reasonEl.value.trim();
+  if (reasonEl && action !== 'allow') body.reason = reasonEl.value.trim();
   const modeEl = document.getElementById('edit-mode-' + id);
   if (modeEl) body.mode = modeEl.value;
   if (kind === 'command_prefix' || kind === 'path_prefix' || kind === 'domain') {
@@ -5790,8 +6247,9 @@ function renderReviewBox(review, autoHtml = '') {
 // AUTO_IDLE_MS, a countdown of AUTO_DECIDE_MS starts. When it fires and the
 // next request takes its place, that one gets its own countdown, so a long
 // queue is decided one request at a time. Python scripts are auto-decided
-// only after a review (its verdict is applied); other requests are accepted
-// for 12h (exact call). Typing a reason cancels the shown request's
+// only after a review (its verdict is applied); requests queued by an ask rule
+// are denied with that rule's reason; other requests are accepted for 12h
+// (exact call). Typing a reason cancels the shown request's
 // auto-decision for good.
 // The Android app (User-Agent token "yolodesk-app/<version>") defaults
 // auto-decide to off: its WebView may run in the background, unseen.
@@ -5886,6 +6344,11 @@ document.addEventListener('keydown', e => {
 function autoAction(req, target, subIndex) {
   if (!autoDecideEnabled || req.status !== 'pending') return null;
   const base = req.id + '#' + (subIndex === null ? '' : subIndex);
+  // An ask rule wants a person's consent: without one, the call is denied.
+  if (target.ask_rule_id) {
+    return { key: base + '@ask', reqId: req.id, subIndex, review: null,
+             decision: 'denied', allowAlways: null, verb: 'Auto-deny' };
+  }
   if (target.python_script != null) {
     const r = target.review;
     if (!(r && r.status === 'done' && r.decision)) return null;
@@ -5894,7 +6357,7 @@ function autoAction(req, target, subIndex) {
              decision: approved ? 'approved' : 'denied', allowAlways: null,
              verb: approved ? 'Auto-accept' : 'Auto-deny' };
   }
-  return { key: base, reqId: req.id, subIndex, review: null,
+  return { key: base, reqId: req.id, subIndex, review: null, once: Boolean(target.one_time),
            decision: 'approved', allowAlways: 'exact', verb: 'Auto-accept' };
 }
 
@@ -5971,7 +6434,9 @@ async function autoDecideTick() {
   const typed = input ? input.value : (reasonDrafts.get(inputId) || '');
   const by = reviewBy(a.review);
   let reason;
-  if (!a.review) reason = `Auto-accepted for 12h after ${AUTO_DECIDE_MS / 1000}s`;
+  // An empty reason lets the server use the ask rule's.
+  if (!a.review && a.decision === 'denied') reason = typed;
+  else if (!a.review) reason = `Auto-accepted ${a.once ? 'once' : 'for 12h'} after ${AUTO_DECIDE_MS / 1000}s`;
   else if (a.decision === 'approved') reason = `Auto-accepted after review${by}`;
   else reason = typed || a.review.deny_reason || a.review.summary || `Auto-denied after review${by}`;
   try {
@@ -5985,20 +6450,42 @@ async function autoDecideTick() {
 }
 setInterval(autoDecideTick, 500);
 
-// Long Python scripts are accepted once; ordinary commands keep 12h acceptance.
+// Scripts from `ypaste put` and ordinary commands are accepted for 12h; other
+// long Python scripts, and calls whose code may change later, once.
 function renderApproveActions(reqId, target, subIndex = null) {
   const id = esc(reqId);
   const subArg = subIndex === null ? 'null' : subIndex;
-  const python = target.python_script != null;
-  const allowAlways = python ? 'null' : "'exact'";
-  const title = python ? 'Accept this script once' : 'Accept exact call for 12h';
-  return `<button class="approve" onclick="decide('${id}','approved',${allowAlways},'',${subArg},null,this)" title="${title}">Accept${python ? '' : ' (12h)'}</button>`;
+  const submitted = target.tool === 'ypaste';
+  const once = !submitted && (target.python_script != null || target.one_time);
+  const allowAlways = target.python_script != null ? 'null' : "'exact'";
+  const title = submitted ? 'Let agents run this script without arguments for 12h, or until Yolodesk restarts'
+    : once ? 'Accept this call once' : 'Accept exact call for 12h';
+  return `<button class="approve" onclick="decide('${id}','approved',${allowAlways},'',${subArg},null,this)" title="${title}">Accept${once ? '' : ' (12h)'}</button>`;
 }
 
-// When the reviewer suggests denial, pre-fill only the actionable deny reason.
+// What a review of a submitted script is about: the script itself, or a call
+// of the accepted script with arguments or in another directory.
+function renderScriptNote(target) {
+  if (!target.script_id) return '';
+  if (target.tool === 'ypaste') return `<div class="ask-rule">Submitted script <code>${esc(target.script_id.slice(0, 12))}</code></div>`;
+  const args = target.script_args || [];
+  const what = [
+    args.length ? `with arguments <code>${args.map(a => esc(JSON.stringify(a))).join(' ')}</code>` : '',
+    target.script_moved ? `in another directory: <code>${esc(target.script_cwd || 'unknown')}</code>` : '',
+  ].filter(Boolean).join(', ');
+  return `<div class="ask-rule">Accepted script <code>${esc(target.script_id.slice(0, 12))}</code>${what ? ' ' + what : ''}</div>`;
+}
+
+function askRule(target) {
+  return (target.ask_rule_id && state.rules.find(r => r.id === target.ask_rule_id)) || null;
+}
+
+// When the reviewer suggests denial, pre-fill only the actionable deny reason;
+// otherwise the reason of the ask rule that queued the call.
 function suggestedReason(target) {
   const r = target && target.review;
-  return r && r.status === 'done' && r.decision === 'denied' ? (r.deny_reason ?? r.summary ?? '') : '';
+  if (r && r.status === 'done' && r.decision === 'denied') return r.deny_reason ?? r.summary ?? '';
+  return (target && askRule(target)?.reason) || '';
 }
 
 async function startReview(id, subIndex = null) {
@@ -6011,7 +6498,7 @@ async function startReview(id, subIndex = null) {
 
 // Why a call was queued although a broader rule may allow it.
 function renderAskRule(target) {
-  const rule = target.ask_rule_id && state.rules.find(r => r.id === target.ask_rule_id);
+  const rule = askRule(target);
   if (!rule) return '';
   return `<div class="ask-rule">${actionBadge('ask')} Asking because of rule <a href="#rule-${esc(rule.id)}" class="rule-jump-link" onclick="jumpToRule('${esc(rule.id)}');return false;" title="Jump to rule">${esc(ruleDisplayLabel(rule))}</a></div>`;
 }
@@ -6040,6 +6527,7 @@ function renderQueue() {
             </div>
             <div class="queue-request-details" tabindex="0" role="region" aria-label="Request details">
               ${renderAskRule(sc)}
+              ${renderScriptNote(sc)}
               ${renderCallBody(req, sc, 'q-' + req.id + '-' + sc.index)}
               <details class="full-cmd-box" ${openScripts.has('full-' + req.id) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('full-${esc(req.id)}'); else openScripts.delete('full-${esc(req.id)}')"><summary>Full command</summary><pre>${esc(formatArgs(req))}</pre></details>
               ${renderReviewBox(sc.review)}
@@ -6074,6 +6562,7 @@ function renderQueue() {
         </div>
         <div class="queue-request-details" tabindex="0" role="region" aria-label="Request details">
           ${renderAskRule(req)}
+          ${renderScriptNote(req)}
           ${renderCallBody(req, req, 'q-' + req.id)}
           ${renderReviewBox(req.review)}
           ${tokenBar}
@@ -6181,7 +6670,7 @@ function renderRuleCard(r, editable = false) {
     return `
       <div class="card">
         <div class="actions" style="margin-top:0">
-          <select class="action-sel" id="edit-action-${esc(r.id)}" onchange="document.getElementById('edit-reason-${esc(r.id)}').hidden = this.value !== 'deny'">
+          <select class="action-sel" id="edit-action-${esc(r.id)}" onchange="document.getElementById('edit-reason-${esc(r.id)}').hidden = this.value === 'allow'">
             <option value="allow" ${r.action === 'allow' ? 'selected' : ''}>allow</option>
             <option value="ask" ${r.action === 'ask' ? 'selected' : ''}>ask</option>
             <option value="deny" ${r.action === 'deny' ? 'selected' : ''}>deny</option>
@@ -6192,7 +6681,7 @@ function renderRuleCard(r, editable = false) {
           <button class="ghost" onclick="cancelEditRule()">Cancel</button>
         </div>
         <div class="rule-reason-row">
-          <input class="reason" id="edit-reason-${esc(r.id)}" value="${esc(r.reason || '')}" placeholder="Deny reason, told to the agent..." ${r.action === 'deny' ? '' : 'hidden'} onkeydown="if(event.key==='Enter')saveEditRule('${esc(r.id)}','${esc(r.kind)}')" />
+          <input class="reason" id="edit-reason-${esc(r.id)}" value="${esc(r.reason || '')}" placeholder="Deny reason, told to the agent..." ${r.action === 'allow' ? 'hidden' : ''} onkeydown="if(event.key==='Enter')saveEditRule('${esc(r.id)}','${esc(r.kind)}')" />
         </div>
       </div>`;
   }
@@ -6216,7 +6705,7 @@ function renderRuleCard(r, editable = false) {
         <div class="btn-group">${r.bundled ? bundledBadge() + hitsBadge + editBtn : `${ruleAddedBadge(r)}${hitsBadge}${editBtn}<button class="del-btn icon-btn" onclick="deleteRule('${esc(r.id)}')" title="Delete" aria-label="Delete">${ICON_TRASH}</button>`}</div>
         <div>${actionBadge(r.action)} ${modeBadge}<code class="rule-code">${esc(desc)}</code></div>
       </div>
-      ${r.action === 'deny' && r.reason ? `<div class="rule-reason-text">${esc(r.reason)}</div>` : ''}
+      ${r.action !== 'allow' && r.reason ? `<div class="rule-reason-text">${esc(r.reason)}</div>` : ''}
     </div>`;
 }
 
@@ -6339,8 +6828,36 @@ function renderRulesNav(sections, extra = '', ariaLabel = 'Rule sections') {
     ).join('') + extra + `</nav>`;
 }
 
+async function revokeScript(id) {
+  await fetch('/api/ui/scripts/' + encodeURIComponent(id), { method: 'DELETE' });
+  await fetchState();
+}
+
+// All rules, bundled and 12h ones included, for analysis elsewhere. Accepted
+// scripts are not rules and stay out.
+function renderRulesExport() {
+  if (!state.rules.length) return '';
+  copyTexts.set('rules-export', JSON.stringify(state.rules, null, 2));
+  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="copyText('rules-export', this)" title="Copy all rules as JSON, without accepted scripts">Copy JSON</button>`;
+}
+
+function renderAcceptedScripts(scripts) {
+  return `<section id="rules-scripts"><h2 class="panel-title"><span>Accepted scripts (12h or until restart)</span></h2>` + scripts.map(s => {
+    const key = 'script-' + s.id;
+    return `
+      <div class="card rule-card rule-row">
+        <div class="card-head">
+          <div class="btn-group">${ruleAddedBadge(s)}<span class="pill hits-pill" title="Times fetched to run">${Number(s.runs || 0)}</span><button class="del-btn icon-btn" onclick="revokeScript('${esc(s.id)}')" title="Revoke" aria-label="Revoke">${ICON_TRASH}</button></div>
+          <div class="ttl-row"><span class="pill">${esc(formatTtlLeft(s.expires_at))}</span> <code class="rule-code" title="${esc(`${s.id}\\n\\nRuns without arguments in:\\n${s.cwds.join('\\n')}`)}">${esc(s.name)} · ${esc(s.id.slice(0, 12))}</code></div>
+        </div>
+        <details class="full-cmd-box" ${openScripts.has(key) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('${esc(key)}'); else openScripts.delete('${esc(key)}')"><summary>Script</summary>${renderPythonScript(s.code)}</details>
+      </div>`;
+  }).join('') + `</section>`;
+}
+
 function renderRules() {
-  if (!state.rules.length) {
+  const scripts = [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  if (!state.rules.length && !scripts.length) {
     return '<div class="empty">No saved rules yet. Approve a prefix, domain, or tool on any request to create one.</div>';
   }
   const ttlRules = sortRules(
@@ -6403,13 +6920,15 @@ function renderRules() {
         </div>`;
     }).join('') + `</section>`;
   }
+  if (scripts.length) html += renderAcceptedScripts(scripts);
   const nav = renderRulesNav([
     ['rules-tools', 'Tools', toolPills.length],
     ['rules-paths', 'Paths', pathRules.length],
     ['rules-domains', 'Domains', domainRules.length],
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
-  ].filter(([, , n]) => n));
+    ['rules-scripts', 'Scripts', scripts.length],
+  ].filter(([, , n]) => n), renderRulesExport());
   return nav + html;
 }
 
@@ -11866,10 +12385,10 @@ def make_handler(
                 raise ValueError("JSON body must be an object")
             return data
 
-        def _read_agent_json(self) -> dict[str, Any]:
+        def _read_agent_json(self, max_kib: int = 256) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 256 * 1024:
-                raise ValueError("Expected an agent payload of at most 256 KiB")
+            if not 0 < length <= max_kib * 1024:
+                raise ValueError(f"Expected an agent payload of at most {max_kib} KiB")
             self.connection.settimeout(10)
             return self._read_json()
 
@@ -13007,6 +13526,30 @@ def make_handler(
                 self._send_json(status, response)
                 return
 
+            if path.startswith("/api/agent/v1/scripts/"):
+                try:
+                    payload = self._read_agent_json(1024)  # JSON may escape every character
+                    if path.endswith("/scripts/put"):
+                        self._send_json(HTTPStatus.OK, hub.submit_script(
+                            payload.get("code"), payload.get("cwd"), payload.get("path"),
+                            normalize_agent_hostname(payload.get("hostname"), default=None),
+                        ))
+                        return
+                    if path.endswith("/scripts/status"):
+                        self._send_json(HTTPStatus.OK, hub.script_status(
+                            payload.get("id"), payload.get("cwd"), payload.get("wait"),
+                        ))
+                        return
+                    code = hub.fetch_script(payload.get("id")) if path.endswith("/scripts/get") else None
+                except (ValueError, RecursionError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if code is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "the script is not accepted, or has expired"})
+                else:
+                    self._send_json(HTTPStatus.OK, {"code": code})
+                return
+
             if path == "/api/agent/v1/jobs/claim":
                 try:
                     payload = self._read_json()
@@ -13314,6 +13857,14 @@ def make_handler(
                     self._send_json(HTTPStatus.OK, {"deleted": rule_id})
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "rule_not_found"})
+                return
+
+            if path.startswith("/api/ui/scripts/"):
+                script_id = path[len("/api/ui/scripts/") :]
+                if hub.revoke_script(script_id):
+                    self._send_json(HTTPStatus.OK, {"deleted": script_id})
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "script_not_found"})
                 return
 
             if path.startswith("/api/ui/openrouter/presets/"):

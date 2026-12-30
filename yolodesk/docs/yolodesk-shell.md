@@ -25,12 +25,56 @@ Supported syntax:
   (such as `bash -ec` or `bash -l -c`) are not unpacked and stay one command.
 - `2>&1`, `1>&2`, and output redirections to `/dev/null`. These remain visible
   in the original command but are ignored when matching command prefixes.
+- `<(ypaste get ID)`, which runs a [submitted script](#submitted-scripts). It is
+  the only supported process substitution.
 - Inline `python3 -c '…'` scripts. Scripts with more than 3 lines or more than 200 characters are reviewed
   automatically and have a single Accept button for one-time approval. They appear
   in the UI when review finishes or 45 seconds after receipt, whichever comes first. Accepting
   them never creates a rule or approves another request for the same script.
   They are rejected when variables are set before `python3` or arguments follow
-  the script. Shorter scripts are ordinary commands and use the usual approval rules.
+  the script. `-I` is optional; without it, Python also imports modules from the
+  current directory, which the review does not see. Shorter scripts are ordinary commands and use the usual approval rules.
+
+## Submitted scripts
+
+A Python script in `/tmp`, `/var/tmp` or `/dev/shm` does not run directly,
+because it could change between the approval and the run. The agent submits it
+instead:
+
+```sh
+ypaste put /tmp/script.py                  # ACCEPTED, REJECTED: reason, or PENDING
+ypaste wait ID                             # after PENDING: keep waiting for the decision
+python3 -I <(ypaste get ID)                # run an accepted script
+python3 -I <(ypaste get ID) --flag value   # needs another review
+```
+
+- The ID is the SHA-256 of the code. `ypaste get` returns only accepted scripts
+  and checks the hash, so later changes to the file have no effect.
+- `ypaste put` queues the script for an AI review and your decision, like long
+  inline Python. Rules never decide it.
+- Acceptance lasts 12 hours or until Yolodesk restarts. The **Rules** tab lists
+  accepted scripts, where you can also revoke them.
+- Acceptance covers runs without arguments in the directory the script was
+  submitted from. Arguments or another directory mean a new one-time review.
+- The script runs from a pipe: `__file__` does not point to the original file,
+  and because of `-I` modules next to it cannot be imported. It needs bash or
+  zsh; `sh` has no process substitution.
+- The review covers only the submitted code, not the project files it imports or
+  runs. Deny rules for commands do not apply inside the script.
+
+In command rules, the token `<ypaste>` stands for `<(ypaste get ID)`. No `*`
+matches it, whatever the rule's action, so only rules that name it apply. The
+bundled rule `python3 -I <ypaste>` allows runs without arguments;
+`python3 -I <ypaste> --verbose` would also allow that one argument, for every
+accepted script. A rule never replaces the acceptance of the script itself.
+
+Direct calls (`python3 /tmp/x.py`), shell scripts in these directories and code
+piped into Python or a shell are rejected with a hint, ahead of all rules. This
+detection is a convenience: a call it misses goes through the ordinary rules.
+Files in temporary directories run by other interpreters, such as `node`, are
+accepted once at a time instead of for 12 hours.
+
+## Built-in rules and rejected syntax
 
 Two built-in rules reject `curl` and `wget` calls that put an option before the
 URL. They cannot be overridden by saved rules, and also apply to calls with

@@ -15,6 +15,7 @@ import selectors
 import shutil
 import signal
 import socket
+import socketserver
 import sqlite3
 import stat
 import subprocess
@@ -31,6 +32,7 @@ import uuid
 import ai_usage
 import local_sessions
 import review_python
+import ypaste
 
 
 INTERVAL = 15
@@ -99,10 +101,13 @@ def request_json(opener, url, credentials, payload, *, method="PUT", timeout=10)
 def review_job(job):
     lease = {"lease": job["lease"]}
     try:
-        if job["type"] != "review_python":
+        # A separate type for scripts with arguments: an agent that does not know
+        # them fails the job instead of reviewing the script without them.
+        if job["type"] not in {"review_python", "review_python_args"}:
             raise ValueError("Unsupported job type")
+        script_args = job["args"] if job["type"] == "review_python_args" else []
         result = review_python.review(
-            job["code"], agent=job["agent"], cwd=job["cwd"], raise_on_failure=True,
+            job["code"], agent=job["agent"], cwd=job["cwd"], script_args=script_args, raise_on_failure=True,
         )
         return {**lease, "result": result}
     except Exception as exc:
@@ -154,6 +159,68 @@ def work_reviews(base_url, credentials):
         if job is not None:
             result = review_job(job)
             submit_result(opener, f"{jobs_url}/{job['id']}/result", credentials, result)
+
+
+def relay_ypaste(base_url, credentials, request):
+    """Pass one request of the local `ypaste` command on to Yolodesk."""
+    op = request.get("op") if isinstance(request, dict) else None
+    fields = {"put": ("code", "cwd", "path"), "status": ("id", "cwd", "wait"), "get": ("id",)}.get(op)
+    if fields is None:
+        return {"error": "Unknown request"}
+    try:
+        return request_json(
+            build_opener(NoRedirect()), f"{base_url}/api/agent/v1/scripts/{op}", credentials,
+            {key: request.get(key) for key in fields}, method="POST", timeout=35,
+        )
+    except HTTPError as exc:
+        with exc:
+            try:
+                message = json.load(exc).get("error")
+            except (OSError, ValueError, AttributeError):
+                message = None
+        return {"error": message if isinstance(message, str) else f"Yolodesk answered HTTP {exc.code}"}
+    except (OSError, ValueError) as exc:
+        return {"error": f"Yolodesk is unreachable: {exc}"}
+
+
+def ypaste_server(base_url, credentials, path=None):
+    """Unix socket, open to this user only, through which `ypaste` reaches Yolodesk."""
+    path = path or ypaste.socket_path()
+
+    class Handler(socketserver.StreamRequestHandler):
+        timeout = 60
+
+        def handle(self):
+            try:
+                line = self.rfile.readline(1024 * 1024)
+                response = relay_ypaste(base_url, credentials, json.loads(line))
+                self.wfile.write(json.dumps(response).encode() + b"\n")
+            except (OSError, ValueError) as exc:
+                logging.warning("ypaste request failed: %s", exc)
+
+    class Server(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Bound in a private directory first, so it is never reachable with wider permissions.
+    private = Path(tempfile.mkdtemp(prefix=".yp", dir=path.parent))
+    try:
+        server = Server(str(private / "s"), Handler)
+        os.chmod(private / "s", 0o600)
+        os.replace(private / "s", path)
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
+    return server
+
+
+def work_ypaste(base_url, credentials):
+    while True:
+        try:
+            with ypaste_server(base_url, credentials) as server:
+                server.serve_forever()
+        except OSError as exc:
+            logging.warning("ypaste socket failed: %s", exc)
+            time.sleep(30)
 
 
 def active_tmux_target(pane):
@@ -1342,6 +1409,9 @@ def main():
 
     threading.Thread(
         target=work_reviews, args=(base_url, credentials), name="review-jobs", daemon=True,
+    ).start()
+    threading.Thread(
+        target=work_ypaste, args=(base_url, credentials), name="ypaste", daemon=True,
     ).start()
     threading.Thread(
         target=work_tmux_shares, args=(base_url, credentials), name="tmux-shares", daemon=True,

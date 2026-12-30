@@ -194,6 +194,13 @@ class Yolodesk:
         with urllib.request.urlopen(self.url + path, timeout=30) as response:
             return json.load(response)
 
+    def post(self, path: str, body: dict) -> dict:
+        request = urllib.request.Request(
+            self.url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+
     def vm_status(self) -> dict:
         return self.get("/api/ui/vm")
 
@@ -455,11 +462,13 @@ class QemuOnboardingTests(unittest.TestCase):
                 server.guest("ls ~/survives-restart >/dev/null; cat /proc/sys/kernel/random/boot_id"), boot_id,
             )
             self._check_vm_matches_choices(server)
+            self._check_submitted_script(server)
             browser.open(f"{server.url}/setup")
             self._wait_for_title(browser, "Connect GitHub")
 
             self._connect_github(server, browser)
             self._create_first_project(server, browser)
+            self._check_rules_export(server, browser)
 
     def test_first_use_options_apply_to_prefetched_image(self):
         """The base image is there before the page is opened: "Start VM"."""
@@ -608,6 +617,40 @@ class QemuOnboardingTests(unittest.TestCase):
             lambda: "vm:default" in server.get("/api/ui/hosts")["active"],
             timeout=60, what="the Yolodesk Agent in the VM to report",
         )
+
+    def _check_submitted_script(self, server: Yolodesk) -> None:
+        """`ypaste` in the VM reaches the server through the agent, and runs what was accepted."""
+        server.guest(
+            "echo 'import sys; print(\"accepted\", sys.argv[1:])' > /tmp/demo.py; "
+            "nohup ypaste put /tmp/demo.py > /tmp/put.log 2>&1 < /dev/null &"
+        )
+
+        def submitted() -> list[dict]:
+            return [item for item in server.get("/api/ui/state")["pending"] if item["tool"] == "ypaste"]
+
+        # No reviewer CLI is signed in, so the script shows up without a verdict.
+        request, = wait_for(submitted, timeout=80, what="the submitted script")
+        run = f"python3 -I <(ypaste get {request['script_id']}) 'a b'"
+        self.assertIn("not accepted", server.guest(f"{run} 2>&1 || true"))
+        server.post(f"/api/ui/requests/{request['id']}/decision", {"decision": "approved"})
+        wait_for(
+            lambda: "ACCEPTED" in server.guest("cat /tmp/put.log"), timeout=30, what="ypaste to report the decision",
+        )
+        self.assertEqual(server.guest(f"echo 'print(1)' > /tmp/demo.py; {run}"), "accepted ['a b']")
+
+    def _check_rules_export(self, server: Yolodesk, browser: Browser) -> None:
+        browser.open(f"{server.url}/rules")
+        wait_for(
+            lambda: browser.evaluate(
+                "[...document.querySelectorAll('.rules-nav button')].some(item => item.textContent === 'Copy JSON')"
+            ),
+            timeout=30, what="the export button",
+        )
+        browser.evaluate("writeClipboard = async text => { window.copiedText = text; }; null")
+        browser.click(".rules-nav button", "Copy JSON")
+        state = server.get("/api/ui/state")
+        self.assertEqual(json.loads(browser.evaluate("window.copiedText")), state["rules"])
+        self.assertEqual(len(state["scripts"]), 1)  # accepted earlier, and not part of the export
 
     def _connect_github(self, server: Yolodesk, browser: Browser) -> None:
         server.guest(

@@ -5,7 +5,10 @@ Yolodesk Agent runs next to your coding agents and connects them to the
 
 - reports agent sessions and starts, controls and closes them in tmux,
 - measures AI usage with the provider CLIs,
-- runs AI reviews of inline Python scripts.
+- runs AI reviews of Python scripts,
+- connects the `ypaste` command, with which agents
+  [submit scripts](../yolodesk/docs/yolodesk-shell.md#submitted-scripts), to
+  Yolodesk.
 
 The managed VM has it preinstalled. Install it yourself only to use agents on
 another machine.
@@ -31,10 +34,14 @@ directory:
 
 ```sh
 install -d -m 700 ~/.config/yolodesk-agent
-install -d ~/.local/share/yolodesk-agent ~/.config/systemd/user
-install -m 644 ai_usage.py copilot_aap_hook.py pi_yolodesk_extension.js yolodesk_agent.py local_sessions.py review_python.py ~/.local/share/yolodesk-agent/
+install -d ~/.local/bin ~/.local/share/yolodesk-agent ~/.config/systemd/user
+install -m 644 ai_usage.py copilot_aap_hook.py pi_yolodesk_extension.js yolodesk_agent.py local_sessions.py review_python.py ypaste.py ~/.local/share/yolodesk-agent/
 install -m 644 yolodesk-agent.service ~/.config/systemd/user/
+install -m 755 ypaste.py ~/.local/bin/ypaste
 ```
+
+`ypaste` must be on the coding agents' `PATH`. It talks to the agent through
+`~/.local/state/yolodesk-agent/ypaste.sock` and holds no credentials itself.
 
 Create `~/.config/yolodesk-agent/agent.env` with mode `0600`:
 
@@ -61,7 +68,7 @@ The service looks for CLIs in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and
 `/bin`. If yours are elsewhere, override `PATH` with
 `systemctl --user edit yolodesk-agent`.
 
-To upgrade, update the server, repeat the two `install -m 644` commands, then
+To upgrade, update the server, repeat the three `install -m` commands, then
 run `systemctl --user daemon-reload` and
 `systemctl --user restart yolodesk-agent`.
 

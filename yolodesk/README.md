@@ -24,6 +24,8 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   specific rules, deny beats allow and allow beats ask. An `ask` rule queues the
   call as if no rule matched, so it can carve exceptions out of a broad allow:
   allow `find *` plus ask `find * -delete *`. Set the action when editing a rule.
+  An `ask` rule can have a deny reason, which the agent gets unless you type
+  another one. If nobody responds, the countdown denies such calls.
 - **Bundled rules.** Default rules for common read-only commands ship in
   `bundled_rules.json`. Yolodesk never writes to that file; only updates change it.
   The Rules tab marks them as "bundled". Copy and edit one to add your own rule;
@@ -35,9 +37,11 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 - **Path and domain rules.** File tools (read/edit/write/apply_patch) match on
   paths. Web tools (WebFetch, Codex `webrun`) match on hosts taken from URLs and
   `site:` queries.
-- **AI review of inline Python.** Yolodesk queues longer `python3 -c '…'`
-  scripts for the [Yolodesk Agent](../yolodesk-agent/README.md), which runs
-  the selected reviewer CLI and reports its verdict.
+- **AI review of Python.** Yolodesk queues longer `python3 -c '…'` scripts
+  for the [Yolodesk Agent](../yolodesk-agent/README.md), which runs the selected
+  reviewer CLI and reports its verdict. Agents submit script files from `/tmp`
+  with `ypaste put` and run the accepted code by its hash; see
+  [Submitted scripts](docs/yolodesk-shell.md#submitted-scripts).
 - **History, AI usage, and Sessions** in the Web UI. Sessions shows up to 20
   local Codex, Claude Code, and Antigravity sessions reported by Yolodesk Agent.
 
