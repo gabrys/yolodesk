@@ -63,7 +63,7 @@ function setTab(tab, push = true) {
   }
   clearSessionSelection();
   stopSessionsGrid();
-  if (tab !== 'projects') clearProjectDirectorySuggestions();
+  if (tab !== 'projects') clearProjectRepoSuggestions();
   if (tab !== 'sessions') closeSessionOverflow();
   if (tab !== 'vm') closeVmTerminal();
   // Grid or list is a remembered view, not a place: it has no URL or history entry of its own.
@@ -1990,17 +1990,6 @@ function renderSessionsNav(hidden) {
   }
 }
 
-function commonDirectoryPrefix(items) {
-  if (!items.length) return '';
-  let prefix = items[0];
-  for (let i = 1; i < items.length; i++) {
-    while (prefix && !items[i].startsWith(prefix)) {
-      prefix = prefix.slice(0, -1);
-    }
-  }
-  return prefix;
-}
-
 // The project is the one picked in the sticky filter bar; the form has no picker of its own.
 // Hidden unless the filter names a saved project (projects are created on the Projects tab):
 // the filter also lists names from running sessions that cannot be launched in.
@@ -2204,7 +2193,7 @@ function submitNewSession(event) {
   // The session's metadata file keeps the agent preset, so its pill and requests name it.
   const metadata = {
     project: project.name,
-    directories: sortProjectDirectories(project.directories),
+    directories: sortRepos(project.repos).map(repoDirectory),
     agent_preset: presetName,
   };
   let prompt = String(data.get('prompt') || '');
@@ -4420,9 +4409,9 @@ function renderApprovalQueue(pendingCount) {
 
 let projectFormOpen = false;
 let editingProjectId = null;
-let projectFormDirectories = [];
-// Directories of the open form that are repositories to clone on Save: path -> { repo, create }.
-let projectFormRepos = new Map();
+let projectFormRepos = [];
+// Those of them to create on GitHub on Save.
+let projectFormNewRepos = new Set();
 let projectFormSaving = false;
 let knownHosts = [];
 // Hosts whose agent reported within the last couple of minutes (green dot).
@@ -4432,85 +4421,70 @@ let defaultKnownHost = '';
 let vmKnownHost = '';
 let projectHostMenuOpen = false;
 let projectHostActiveIndex = -1;
-let projectDirSuggestions = [];
-let projectDirSuggestionIndex = -1;
-let projectDirSuggestTimer = null;
-let projectDirSuggestController = null;
-let projectDirSuggestRequestId = 0;
+let projectRepoSuggestions = [];
+let projectRepoSuggestionIndex = -1;
 
-function normalizeProjectDirectory(raw) {
-  let path = String(raw || '').trim();
-  if (!path) return '';
-  while (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1);
-  return path;
-}
-
-function sortProjectDirectories(dirs) {
-  return (Array.isArray(dirs) ? dirs : []).slice()
-    .sort((a, b) => String(a || '').localeCompare(String(b || ''), undefined, { sensitivity: 'base' })
-      || String(a || '').localeCompare(String(b || '')));
+function sortRepos(repos) {
+  return (Array.isArray(repos) ? repos : []).slice()
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 }
 
 function projectFormOnVm() {
   return Boolean(vmKnownHost) && document.getElementById('project-host-select')?.value === vmKnownHost;
 }
 
-function isDirectoryPath(value) {
-  return /^[~/]/.test(value);
+// GitHub names are case-insensitive.
+function hasRepo(repos, repo) {
+  return repos.some(r => r.toLowerCase() === repo.toLowerCase());
+}
+
+function findVmRepo(repo) {
+  return (vmRepos?.repos || []).find(r => r.repo.toLowerCase() === repo.toLowerCase());
 }
 
 function repoDirectory(repo) {
-  return '~/git/' + repo.split('/')[1];
+  return '~/git/' + repo;
 }
 
-const REPO_NAME_RE = /^[A-Za-z0-9._-]+[/][A-Za-z0-9._-]+$/;
+const REPO_NAME_RE = /^(?!\.{1,2}[/])[A-Za-z0-9._-]+[/](?!\.{1,2}$)[A-Za-z0-9._-]+$/;
 const REPO_STATE_LABELS = { cloned: 'cloned', cloning: 'cloning…', failed: 'clone failed', pending: 'not cloned' };
 
 // Repositories matching the typed text: the VM's own first, then the rest of the GitHub account.
-function projectRepoSuggestions(rawValue) {
-  if (!projectFormOnVm()) return [];
+function matchProjectRepos(rawValue) {
+  const onVm = projectFormOnVm();
   const typed = String(rawValue || '').trim();
   const q = typed.toLowerCase();
   const added = vmRepos?.repos || [];
   const known = new Set(added.map(r => r.repo.toLowerCase()));
-  const items = added.map(r => ({ repo: r.repo, hint: REPO_STATE_LABELS[r.state] || '' }));
+  const items = added.map(r => ({
+    repo: r.repo, hint: onVm ? REPO_STATE_LABELS[r.state] || '' : repoDirectory(r.repo),
+  }));
   if (vmStatus?.state === 'ready') {
     for (const repo of vmGithubRepos) {
       if (known.has(repo.toLowerCase())) continue;
       known.add(repo.toLowerCase());
-      items.push({ repo, hint: 'clone to ' + repoDirectory(repo) });
+      items.push({ repo, hint: (onVm ? 'clone to ' : '') + repoDirectory(repo) });
     }
   }
   const found = items
-    .filter(item => item.repo.toLowerCase().includes(q) && !projectFormDirectories.includes(repoDirectory(item.repo)))
+    .filter(item => item.repo.toLowerCase().includes(q) && !hasRepo(projectFormRepos, item.repo))
     .slice(0, 30);
   const login = vmAuth?.gh?.login;
   const name = typed.includes('/') || !login ? typed : login + '/' + typed;
   // Offered only once the account's repositories are known, so an existing one is not offered as new.
-  if (typed && vmGithubReposLoaded && vmStatus?.state === 'ready'
+  if (onVm && typed && vmGithubReposLoaded && vmStatus?.state === 'ready'
       && REPO_NAME_RE.test(name) && !known.has(name.toLowerCase())) {
     found.push({ repo: name, create: true, hint: 'create private repository' });
   }
   return found;
 }
 
-// What an empty field suggests: repositories if there are any, the home directory otherwise.
-function emptyProjectDirectoryQuery() {
-  return projectRepoSuggestions('').length ? '' : '~/';
-}
-
 // The host, the VM's repositories or the GitHub list changed under the open form.
-function updateProjectDirectoryField() {
-  const input = document.getElementById('project-dir-input');
+function updateProjectRepoField() {
+  const input = document.getElementById('project-repo-input');
   if (!input) return;
-  const onVm = projectFormOnVm();
-  input.placeholder = onVm ? '~/path or GitHub repository' : '~/ or /path/to/dir';
-  input.setAttribute('aria-label', onVm ? 'Working directory or GitHub repository' : 'Working directory');
-  renderProjectFormDirectories();
-  if (document.activeElement === input && onVm && !isDirectoryPath(input.value)
-      && projectDirSuggestionIndex < 0) {
-    fetchProjectDirectorySuggestions(input.value || emptyProjectDirectoryQuery(), true);
-  }
+  renderProjectFormRepos();
+  if (document.activeElement === input && projectRepoSuggestionIndex < 0) showProjectRepoSuggestions();
 }
 
 function setProjectFormError(message) {
@@ -4518,38 +4492,24 @@ function setProjectFormError(message) {
   if (errEl) errEl.textContent = message;
 }
 
-// Adds a repository's ~/git directory to the form. Cloning or creating it waits for Save.
+// Adds a repository to the form. Cloning or creating it waits for Save.
 function addProjectRepo(repo, create = false) {
-  const dir = repoDirectory(repo);
-  const added = (vmRepos?.repos || []).find(r => r.repo.toLowerCase() === repo.toLowerCase());
-  const other = projectFormRepos.get(dir)?.repo
-    || (vmRepos?.repos || []).find(r => '~/git/' + r.dir === dir)?.repo;
-  if (other && other.toLowerCase() !== repo.toLowerCase()) {
-    setProjectFormError(`Cannot add ${repo}: ${dir} is already used by ${other}.`);
-    return false;
-  }
-  if (added?.state !== 'cloned') {
-    if (vmStatus?.state !== 'ready') {
-      setProjectFormError('Start the VM to clone a repository.');
-      return false;
-    }
-    projectFormRepos.set(dir, { repo: added?.repo || repo, create: create && !added });
-  }
-  if (!projectFormDirectories.includes(dir)) {
-    projectFormDirectories = sortProjectDirectories([...projectFormDirectories, dir]);
+  if (!hasRepo(projectFormRepos, repo)) {
+    projectFormRepos = sortRepos([...projectFormRepos, repo]);
+    if (create) projectFormNewRepos.add(repo);
   }
   const nameInput = document.getElementById('project-name-input');
   if (!editingProjectId && nameInput && !nameInput.value.trim()) nameInput.value = repo.split('/')[1];
   setProjectFormError('');
-  renderProjectFormDirectories();
-  return true;
+  renderProjectFormRepos();
 }
 
-// Creates and clones what the form is waiting for; returns an error message, or ''.
+// Creates and clones the form's repositories the VM does not have; returns an error message, or ''.
 async function saveProjectFormRepos() {
-  if (!projectFormRepos.size) return '';
   if (!projectFormOnVm()) {
-    return 'Repositories can only be cloned in the VM. Pick its host or remove them.';
+    // Other hosts are expected to have their clones already.
+    return projectFormNewRepos.size
+      ? 'Repositories can only be created in the VM. Pick its host or remove the new ones.' : '';
   }
   const post = async (action, body) => {
     const res = await fetch('/api/ui/vm/repos/' + action, {
@@ -4560,70 +4520,53 @@ async function saveProjectFormRepos() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not add the repository.');
     applyVmRepos(data);
+    return data;
   };
   try {
-    for (const [dir, item] of [...projectFormRepos]) {
-      if (!item.create) continue;
-      await post('create', { repo: item.repo });
+    for (const repo of [...projectFormNewRepos]) {
+      const { created } = await post('create', { repo });
       vmGithubReposLoaded = false;
       // Created and cloning: saving again after a later error must not create it twice.
-      projectFormRepos.delete(dir);
+      projectFormNewRepos.delete(repo);
+      projectFormRepos = projectFormRepos.map(r => r === repo ? created : r);
     }
-    if (projectFormRepos.size) {
-      await post('add', { repos: [...projectFormRepos.values()].map(item => item.repo) });
-      projectFormRepos.clear();
-    }
+    const missing = projectFormRepos.filter(repo => !findVmRepo(repo));
+    if (missing.length) await post('add', { repos: missing });
+    // The directory is named as on the VM's list, whatever case was typed here.
+    projectFormRepos = projectFormRepos.map(repo => findVmRepo(repo)?.repo || repo);
   } catch (error) {
     return error?.message || String(error);
   }
   return '';
 }
 
-function clearProjectDirectorySuggestions() {
-  clearTimeout(projectDirSuggestTimer);
-  projectDirSuggestTimer = null;
-  projectDirSuggestController?.abort();
-  projectDirSuggestController = null;
-  projectDirSuggestRequestId++;
-  projectDirSuggestions = [];
-  projectDirSuggestionIndex = -1;
-  const list = document.getElementById('project-dir-suggestions');
-  const input = document.getElementById('project-dir-input');
-  if (list) {
-    list.hidden = true;
-    list.replaceChildren();
-  }
-  if (input) {
-    input.setAttribute('aria-expanded', 'false');
-    input.removeAttribute('aria-activedescendant');
-  }
+function clearProjectRepoSuggestions() {
+  projectRepoSuggestions = [];
+  projectRepoSuggestionIndex = -1;
+  renderProjectRepoSuggestions();
 }
 
-function renderProjectDirectorySuggestions() {
-  const list = document.getElementById('project-dir-suggestions');
-  const input = document.getElementById('project-dir-input');
+function renderProjectRepoSuggestions() {
+  const list = document.getElementById('project-repo-suggestions');
+  const input = document.getElementById('project-repo-input');
   if (!list || !input) return;
-  if (!projectDirSuggestions.length) {
+  if (!projectRepoSuggestions.length) {
     list.hidden = true;
     list.replaceChildren();
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
     return;
   }
-  // A suggestion is a directory path or, for a repository, an object.
-  list.innerHTML = projectDirSuggestions.map((item, index) => {
-    const active = index === projectDirSuggestionIndex;
-    const label = typeof item === 'string'
-      ? esc(item)
-      : `${esc(item.repo)}<span class="repo-state">${esc(item.hint)}</span>`;
-    return `<li id="project-dir-opt-${index}" role="option" class="${active ? 'active' : ''}"
+  list.innerHTML = projectRepoSuggestions.map((item, index) => {
+    const active = index === projectRepoSuggestionIndex;
+    return `<li id="project-repo-opt-${index}" role="option" class="${active ? 'active' : ''}"
       aria-selected="${active}" onmousedown="event.preventDefault()"
-      onclick="applyProjectDirectorySuggestion(${index})">${label}</li>`;
+      onclick="applyProjectRepoSuggestion(${index})">${esc(item.repo)}<span class="repo-state">${esc(item.hint)}</span></li>`;
   }).join('');
   list.hidden = false;
   input.setAttribute('aria-expanded', 'true');
-  if (projectDirSuggestionIndex >= 0) {
-    const activeId = `project-dir-opt-${projectDirSuggestionIndex}`;
+  if (projectRepoSuggestionIndex >= 0) {
+    const activeId = `project-repo-opt-${projectRepoSuggestionIndex}`;
     input.setAttribute('aria-activedescendant', activeId);
     document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' });
   } else {
@@ -4631,197 +4574,108 @@ function renderProjectDirectorySuggestions() {
   }
 }
 
-function fetchProjectDirectorySuggestions(rawValue, immediate = false) {
-  clearTimeout(projectDirSuggestTimer);
-  projectDirSuggestTimer = null;
-  projectDirSuggestController?.abort();
-  projectDirSuggestController = null;
-  if (!projectFormOpen) return;
-  if (projectFormOnVm() && !isDirectoryPath(rawValue)) {
-    projectDirSuggestRequestId++;
-    projectDirSuggestions = projectRepoSuggestions(rawValue);
-    projectDirSuggestionIndex = -1;
-    renderProjectDirectorySuggestions();
-    return;
-  }
-  const run = async () => {
-    const input = document.getElementById('project-dir-input');
-    if (!projectFormOpen || !input) return;
-    const reqId = ++projectDirSuggestRequestId;
-    const controller = projectDirSuggestController = new AbortController();
-    try {
-      const query = new URLSearchParams({ path: rawValue });
-      const selectedHost = document.getElementById('project-host-select')?.value;
-      if (selectedHost) query.set('hostname', selectedHost);
-      const response = await fetch('/api/ui/sessions/directories?' + query, {
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      if (reqId !== projectDirSuggestRequestId || !projectFormOpen) return;
-      if (!response.ok) {
-        projectDirSuggestions = [];
-        projectDirSuggestionIndex = -1;
-        renderProjectDirectorySuggestions();
-        return;
-      }
-      const data = await response.json();
-      if (reqId !== projectDirSuggestRequestId || !projectFormOpen || document.activeElement !== input) return;
-      projectDirSuggestions = Array.isArray(data.directories) ? data.directories : [];
-      projectDirSuggestionIndex = -1;
-      renderProjectDirectorySuggestions();
-    } catch (error) {
-      if (error?.name !== 'AbortError' && reqId === projectDirSuggestRequestId) {
-        projectDirSuggestions = [];
-        projectDirSuggestionIndex = -1;
-        renderProjectDirectorySuggestions();
-      }
-    }
-  };
-  if (immediate) {
-    run();
-  } else {
-    projectDirSuggestTimer = setTimeout(run, 120);
-  }
+function showProjectRepoSuggestions() {
+  const input = document.getElementById('project-repo-input');
+  if (!projectFormOpen || !input) return;
+  projectRepoSuggestions = matchProjectRepos(input.value);
+  projectRepoSuggestionIndex = -1;
+  renderProjectRepoSuggestions();
 }
 
-function applyProjectDirectorySuggestion(index) {
-  const path = projectDirSuggestions[index];
-  const input = document.getElementById('project-dir-input');
-  if (!path || !input) return;
-  if (typeof path !== 'string') {
-    if (addProjectRepo(path.repo, path.create)) input.value = '';
-    clearProjectDirectorySuggestions();
-    input.focus();
-    return;
-  }
-  const next = path.endsWith('/') ? path : path + '/';
-  input.value = next;
+function applyProjectRepoSuggestion(index) {
+  const item = projectRepoSuggestions[index];
+  const input = document.getElementById('project-repo-input');
+  if (!item || !input) return;
+  addProjectRepo(item.repo, item.create);
+  input.value = '';
+  clearProjectRepoSuggestions();
   input.focus();
-  input.setSelectionRange(next.length, next.length);
-  fetchProjectDirectorySuggestions(next, true);
 }
 
-function handleProjectDirectoryInput() {
-  const input = document.getElementById('project-dir-input');
-  if (!input || !projectFormOpen) return;
-  fetchProjectDirectorySuggestions(input.value, false);
+function handleProjectRepoFocus() {
+  ensureGithubReposLoaded();
+  showProjectRepoSuggestions();
 }
 
-function handleProjectDirectoryFocus() {
-  const input = document.getElementById('project-dir-input');
-  if (!input || !projectFormOpen) return;
-  if (projectFormOnVm()) ensureGithubReposLoaded();
-  fetchProjectDirectorySuggestions(input.value || emptyProjectDirectoryQuery(), true);
-}
-
-function handleProjectDirectoryBlur() {
-  clearProjectDirectorySuggestions();
-}
-
-function handleProjectDirectoryKey(event) {
+function handleProjectRepoKey(event) {
   if (event.isComposing || event.keyCode === 229) return;
   const input = event.currentTarget;
+  const count = projectRepoSuggestions.length;
   if (event.key === 'ArrowDown') {
-    if (!projectDirSuggestions.length) {
-      fetchProjectDirectorySuggestions(input.value || emptyProjectDirectoryQuery(), true);
+    if (!count) {
+      showProjectRepoSuggestions();
       return;
     }
     event.preventDefault();
-    projectDirSuggestionIndex = (projectDirSuggestionIndex + 1) % projectDirSuggestions.length;
-    renderProjectDirectorySuggestions();
+    projectRepoSuggestionIndex = (projectRepoSuggestionIndex + 1) % count;
+    renderProjectRepoSuggestions();
   } else if (event.key === 'ArrowUp') {
-    if (!projectDirSuggestions.length) return;
+    if (!count) return;
     event.preventDefault();
-    projectDirSuggestionIndex = projectDirSuggestionIndex <= 0
-      ? projectDirSuggestions.length - 1 : projectDirSuggestionIndex - 1;
-    renderProjectDirectorySuggestions();
-  } else if (event.key === 'Tab' && projectDirSuggestions.length) {
-    const repos = typeof projectDirSuggestions[0] !== 'string';
+    projectRepoSuggestionIndex = projectRepoSuggestionIndex <= 0 ? count - 1 : projectRepoSuggestionIndex - 1;
+    renderProjectRepoSuggestions();
+  } else if (event.key === 'Tab' && count) {
     // Tab completes typed text; it neither picks from the untyped list nor creates a repository.
-    if (repos && projectDirSuggestionIndex < 0 && (!input.value.trim() || projectDirSuggestions[0].create)) return;
+    if (projectRepoSuggestionIndex < 0 && (!input.value.trim() || projectRepoSuggestions[0].create)) return;
     event.preventDefault();
-    if (projectDirSuggestionIndex >= 0) {
-      applyProjectDirectorySuggestion(projectDirSuggestionIndex);
-    } else if (repos || projectDirSuggestions.length === 1) {
-      applyProjectDirectorySuggestion(0);
-    } else {
-      const prefix = commonDirectoryPrefix(projectDirSuggestions);
-      if (prefix.length > input.value.length) {
-        input.value = prefix;
-        input.setSelectionRange(prefix.length, prefix.length);
-        fetchProjectDirectorySuggestions(prefix, true);
-      } else {
-        applyProjectDirectorySuggestion(0);
-      }
-    }
+    applyProjectRepoSuggestion(Math.max(0, projectRepoSuggestionIndex));
   } else if (event.key === 'Enter') {
     event.preventDefault();
-    if (projectDirSuggestions.length && projectDirSuggestionIndex >= 0) {
-      applyProjectDirectorySuggestion(projectDirSuggestionIndex);
+    if (count && projectRepoSuggestionIndex >= 0) {
+      applyProjectRepoSuggestion(projectRepoSuggestionIndex);
     } else if (input.value.trim()) {
-      addProjectDirectoryFromInput();
+      addProjectRepoFromInput();
     }
-  } else if (event.key === 'Escape') {
-    if (projectDirSuggestions.length) {
-      event.preventDefault();
-      clearProjectDirectorySuggestions();
-    }
+  } else if (event.key === 'Escape' && count) {
+    event.preventDefault();
+    clearProjectRepoSuggestions();
   }
 }
 
-function renderProjectFormDirectories() {
-  const list = document.getElementById('project-dir-list');
+function renderProjectFormRepos() {
+  const list = document.getElementById('project-repo-list');
   if (!list) return;
   const onVm = projectFormOnVm();
-  list.innerHTML = projectFormDirectories.map((dir, index) => {
-    const waiting = projectFormRepos.get(dir);
-    const added = onVm ? (vmRepos?.repos || []).find(r => '~/git/' + r.dir === dir) : null;
-    const repo = waiting?.repo || added?.repo;
-    const status = waiting
-      ? (waiting.create ? 'create on save' : 'clone on save')
-      : (vmRepos?.vm_ready && REPO_STATE_LABELS[added?.state]) || '';
-    const failed = !waiting && added?.state === 'failed';
-    const title = [dir, repo, failed && added.error].filter(Boolean).join(' · ');
+  list.innerHTML = projectFormRepos.map((repo, index) => {
+    const added = onVm ? findVmRepo(repo) : null;
+    const status = projectFormNewRepos.has(repo) ? 'create on save'
+      : added ? (vmRepos.vm_ready && REPO_STATE_LABELS[added.state]) || ''
+      : onVm && vmRepos ? 'clone on save' : '';
+    const failed = added?.state === 'failed';
     return `
-    <span class="project-dir-chip" title="${esc(title)}">
-      <span>${esc(dir)}</span>
-      ${repo ? `<span class="repo-state${failed ? ' failed' : ''}">${esc(repo)}${status ? ' · ' + esc(status) : ''}</span>` : ''}
-      <button type="button" onclick="removeProjectDirectory(${index})" title="Remove from project" aria-label="Remove ${esc(dir)}">×</button>
+    <span class="project-dir-chip" title="${esc([repoDirectory(repo), failed && added.error].filter(Boolean).join(' · '))}">
+      <span>${esc(repo)}</span>
+      ${status ? `<span class="repo-state${failed ? ' failed' : ''}">${esc(status)}</span>` : ''}
+      <button type="button" onclick="removeProjectRepo(${index})" title="Remove from project" aria-label="Remove ${esc(repo)}">×</button>
     </span>`;
   }).join('');
 }
 
-// Returns false, with a message in the form, when the text is neither a path nor a repository.
-function addProjectDirectoryFromInput() {
-  const input = document.getElementById('project-dir-input');
-  if (!input) return true;
-  const dir = normalizeProjectDirectory(input.value);
-  if (!dir) return true;
-  if (projectFormOnVm() && !isDirectoryPath(dir)) {
-    const known = projectRepoSuggestions(dir).filter(item => !item.create);
-    const typed = dir.toLowerCase();
-    const named = known.filter(item => item.repo.split('/')[1].toLowerCase() === typed);
-    const repo = known.find(item => item.repo.toLowerCase() === typed)?.repo
-      || (named.length === 1 ? named[0].repo : REPO_NAME_RE.test(dir) ? dir : '');
-    if (!repo) {
-      setProjectFormError('Enter a path starting with ~/ or /, or a repository as owner/name.');
-      return false;
-    }
-    if (!addProjectRepo(repo)) return false;
-  } else if (!projectFormDirectories.includes(dir)) {
-    projectFormDirectories = sortProjectDirectories([...projectFormDirectories, dir]);
-    renderProjectFormDirectories();
+// Returns false, with a message in the form, when the text does not name a repository.
+function addProjectRepoFromInput() {
+  const input = document.getElementById('project-repo-input');
+  const typed = input?.value.trim();
+  if (!typed) return true;
+  const key = typed.toLowerCase();
+  const known = matchProjectRepos(typed).filter(item => !item.create);
+  const named = known.filter(item => item.repo.split('/')[1].toLowerCase() === key);
+  const repo = known.find(item => item.repo.toLowerCase() === key)?.repo
+    || (named.length === 1 ? named[0].repo : REPO_NAME_RE.test(typed) ? typed : '');
+  if (!repo) {
+    setProjectFormError('Enter a repository as owner/name.');
+    return false;
   }
+  addProjectRepo(repo);
   input.value = '';
-  clearProjectDirectorySuggestions();
+  clearProjectRepoSuggestions();
   input.focus();
   return true;
 }
 
-function removeProjectDirectory(index) {
-  const [dir] = projectFormDirectories.splice(index, 1);
-  projectFormRepos.delete(dir);
-  renderProjectFormDirectories();
+function removeProjectRepo(index) {
+  const [repo] = projectFormRepos.splice(index, 1);
+  projectFormNewRepos.delete(repo);
+  renderProjectFormRepos();
 }
 
 const PROJECT_COLOR_NAMES = ['Green', 'Teal', 'Blue', 'Indigo', 'Purple', 'Pink', 'Red', 'Orange', 'Amber', 'Lime'];
@@ -4948,8 +4802,8 @@ function selectProjectHost(hostname) {
   closeProjectHostMenu();
   syncProjectHostPicker(hostname);
   if (changed) {
-    clearProjectDirectorySuggestions();
-    updateProjectDirectoryField();
+    clearProjectRepoSuggestions();
+    updateProjectRepoField();
   }
   document.getElementById('project-host-btn')?.focus();
 }
@@ -5029,7 +4883,7 @@ async function fetchKnownHosts() {
         hidden.value = current;
       }
       syncProjectHostPicker(current);
-      updateProjectDirectoryField();
+      updateProjectRepoField();
     }
   } catch (e) { /* ignore */ }
 }
@@ -5070,20 +4924,20 @@ function renderProjectFormMarkup(project = null) {
         </div>
         ${renderProjectColorPicker(project)}
         <div class="project-field">
-          <label for="project-dir-input">Working directories</label>
-          <div id="project-dir-list" class="project-dir-list"></div>
+          <label for="project-repo-input">Git repositories</label>
+          <div id="project-repo-list" class="project-dir-list"></div>
           <div class="project-dir-add-row">
             <div class="session-directory-custom">
-              <input id="project-dir-input" type="text" name="directory"
-                aria-label="Working directory" aria-autocomplete="list"
-                aria-controls="project-dir-suggestions" aria-expanded="false"
-                placeholder="~/ or /path/to/dir" maxlength="4096"
+              <input id="project-repo-input" type="text" name="repo"
+                aria-label="Git repository" aria-autocomplete="list"
+                aria-controls="project-repo-suggestions" aria-expanded="false"
+                placeholder="owner/repository" maxlength="200"
                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-                oninput="handleProjectDirectoryInput()" onkeydown="handleProjectDirectoryKey(event)"
-                onfocus="handleProjectDirectoryFocus()" onblur="handleProjectDirectoryBlur()">
-              <ul id="project-dir-suggestions" class="session-dir-suggestions" role="listbox" hidden></ul>
+                oninput="showProjectRepoSuggestions()" onkeydown="handleProjectRepoKey(event)"
+                onfocus="handleProjectRepoFocus()" onblur="clearProjectRepoSuggestions()">
+              <ul id="project-repo-suggestions" class="session-dir-suggestions" role="listbox" hidden></ul>
             </div>
-            <button type="button" class="ghost" onclick="addProjectDirectoryFromInput()">Add</button>
+            <button type="button" class="ghost" onclick="addProjectRepoFromInput()">Add</button>
           </div>
         </div>
         <p id="project-form-error" class="project-form-error" role="status"></p>
@@ -5105,29 +4959,29 @@ function renderProjectForm() {
     return;
   }
   host.innerHTML = renderProjectFormMarkup(null);
-  renderProjectFormDirectories();
+  renderProjectFormRepos();
 }
 
 function openProjectForm(projectId = null) {
-  clearProjectDirectorySuggestions();
+  clearProjectRepoSuggestions();
   projectHostMenuOpen = false;
   projectHostActiveIndex = -1;
   if (projectId) {
     const project = (state.projects || []).find(p => p.id === projectId);
     if (!project) return;
     editingProjectId = project.id;
-    projectFormDirectories = sortProjectDirectories(project.directories);
+    projectFormRepos = sortRepos(project.repos);
   } else {
     editingProjectId = null;
-    projectFormDirectories = [];
+    projectFormRepos = [];
     projectFormDefaultColor = randomUnusedProjectColor();
   }
-  projectFormRepos.clear();
+  projectFormNewRepos.clear();
   projectFormOpen = true;
   projectFormSaving = false;
   renderProjectForm();
   renderProjectsList(true);
-  updateProjectDirectoryField();
+  updateProjectRepoField();
   fetchKnownHosts();
   fetchVmRepos();
   ensureGithubReposLoaded();
@@ -5135,13 +4989,13 @@ function openProjectForm(projectId = null) {
 }
 
 function closeProjectForm() {
-  clearProjectDirectorySuggestions();
+  clearProjectRepoSuggestions();
   projectHostMenuOpen = false;
   projectHostActiveIndex = -1;
   projectFormOpen = false;
   editingProjectId = null;
-  projectFormDirectories = [];
-  projectFormRepos.clear();
+  projectFormRepos = [];
+  projectFormNewRepos.clear();
   projectFormSaving = false;
   renderProjectForm();
   renderProjectsList(true);
@@ -5156,11 +5010,11 @@ async function submitProjectForm(event) {
   event.preventDefault();
   if (projectFormSaving) return;
   const nameInput = document.getElementById('project-name-input');
-  const dirInput = document.getElementById('project-dir-input');
+  const repoInput = document.getElementById('project-repo-input');
   const errEl = document.getElementById('project-form-error');
   // Typed but not added yet. A repository also names a project that has no name.
-  if (!addProjectDirectoryFromInput()) {
-    dirInput?.focus();
+  if (!addProjectRepoFromInput()) {
+    repoInput?.focus();
     return;
   }
   const name = String(nameInput?.value || '').trim();
@@ -5181,7 +5035,6 @@ async function submitProjectForm(event) {
     document.getElementById('project-host-btn')?.focus();
     return;
   }
-  const directories = projectFormDirectories.slice();
 
   projectFormSaving = true;
   const saveBtn = document.getElementById('project-save-btn');
@@ -5199,7 +5052,7 @@ async function submitProjectForm(event) {
     const res = await fetch(url, {
       method: isEdit ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, directories, color, hostname }),
+      body: JSON.stringify({ name, repos: projectFormRepos, color, hostname }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -5247,14 +5100,14 @@ function projectCardActivate(event, card) {
   setTab('sessions');
 }
 
-// A directory on a project tile; a repository that is not cloned also shows why, with a retry.
-function renderProjectCardDirectory(dir, hostname) {
-  const item = vmKnownHost && hostname === vmKnownHost
-    ? (vmRepos?.repos || []).find(r => '~/git/' + r.dir === dir) : null;
+// A repository on a project tile; one that is not cloned also shows why, with a retry.
+function renderProjectCardRepo(repo, hostname) {
+  const item = vmKnownHost && hostname === vmKnownHost ? findVmRepo(repo) : null;
   const state = item ? renderVmRepoState(item) : '';
-  if (!state) return `<span class="pill" title="${esc(dir)}">${esc(dir)}</span>`;
-  return `<span class="pill project-dir-chip" title="${esc([dir, item.repo, item.error].filter(Boolean).join(' · '))}">
-    <span>${esc(dir)}</span>${state}</span>`;
+  const dir = repoDirectory(repo);
+  if (!state) return `<span class="pill" title="${esc(dir)}">${esc(repo)}</span>`;
+  return `<span class="pill project-dir-chip" title="${esc([dir, item.error].filter(Boolean).join(' · '))}">
+    <span>${esc(repo)}</span>${state}</span>`;
 }
 
 function renderProjectsList(force = false) {
@@ -5266,7 +5119,7 @@ function renderProjectsList(force = false) {
     if (!projects.some(p => p.id === editingProjectId)) {
       projectFormOpen = false;
       editingProjectId = null;
-      projectFormDirectories = [];
+      projectFormRepos = [];
       projectFormSaving = false;
     } else if (!force && document.getElementById('project-form')?.dataset.projectId === editingProjectId) {
       return;
@@ -5280,10 +5133,10 @@ function renderProjectsList(force = false) {
     if (projectFormOpen && editingProjectId === p.id) {
       return renderProjectFormMarkup(p);
     }
-    const dirs = sortProjectDirectories(p.directories);
+    const dirs = sortRepos(p.repos);
     const dirsHtml = dirs.length
-      ? `<div class="project-card-dirs">${dirs.map(d => renderProjectCardDirectory(d, p.hostname)).join('')}</div>`
-      : '<div class="project-card-dirs-empty">No working directories</div>';
+      ? `<div class="project-card-dirs">${dirs.map(d => renderProjectCardRepo(d, p.hostname)).join('')}</div>`
+      : '<div class="project-card-dirs-empty">No repositories</div>';
     const hostPill = p.hostname
       ? `<span class="pill" title="Host">${esc(p.hostname)}</span>`
       : '';
@@ -5301,7 +5154,7 @@ function renderProjectsList(force = false) {
       </div>`;
   }).join('');
   if (projectFormOpen && editingProjectId) {
-    renderProjectFormDirectories();
+    renderProjectFormRepos();
   }
 }
 
@@ -5689,7 +5542,7 @@ function updateVmOnboarding() {
       <p class="meta">The VM is running and GitHub is connected.</p>
       <div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>`
       : `<h2>Create your first project</h2>
-      <p class="meta">Sessions are started in a project. Pick the GitHub repositories to clone into the VM for it, or directories already there.</p>`}
+      <p class="meta">Sessions are started in a project. Pick the GitHub repositories to clone into the VM for it.</p>`}
       ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`);
     return;
   }
@@ -6282,7 +6135,7 @@ function applyVmRepos(data) {
     vmReposPollTimer = setTimeout(fetchVmRepos, 3000);
   }
   updateVmReposCard();
-  updateProjectDirectoryField();
+  updateProjectRepoField();
   if (activeTab === 'projects') renderProjectsList();
 }
 
@@ -6319,7 +6172,7 @@ async function ensureGithubReposLoaded() {
         ? data.repos.map(r => r.repo).filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
         : [];
       vmGithubReposLoaded = true;
-      updateProjectDirectoryField();
+      updateProjectRepoField();
     }
   } catch (e) { /* ignore */ } finally {
     vmGithubReposLoading = false;
@@ -6376,10 +6229,10 @@ function updateVmReposCard() {
   const items = (vmRepos?.repos || []).slice()
     .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
   listEl.innerHTML = items.map(item => `
-    <span class="pill project-dir-chip" title="${esc(['~/git/' + item.dir, item.error].filter(Boolean).join(' · '))}">
+    <span class="pill project-dir-chip" title="${esc(['~/git/' + item.repo, item.error].filter(Boolean).join(' · '))}">
       <span>${esc(item.repo)}</span>
       ${renderVmRepoState(item)}
-      <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove from the list; ~/git/${esc(item.dir)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
+      <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove from the list; ~/git/${esc(item.repo)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
     </span>`).join('');
   document.getElementById('vm-repos-empty').hidden = !vmRepos || items.length > 0;
 }
@@ -6868,7 +6721,7 @@ function renderVmView(app) {
         <div id="vm-repos-card" class="card">
           <div class="vm-head"><strong>Cloned repositories (~/git/)</strong></div>
           <div id="vm-repos-list" class="project-card-dirs"></div>
-          <p id="vm-repos-empty" class="meta" hidden>No repositories yet. Add them in a project's working directories.</p>
+          <p id="vm-repos-empty" class="meta" hidden>No repositories yet. Add them in a project.</p>
           <p id="vm-repos-msg" class="vm-msg" role="status"></p>
         </div>
         <div class="card">

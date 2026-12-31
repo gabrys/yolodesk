@@ -574,10 +574,11 @@ class QemuOnboardingTests(unittest.TestCase):
             timeout=60, what="the project form with the VM and its GitHub repositories",
         )
         # The short name is enough, as the repository is on the account's list.
-        browser.evaluate(f"document.getElementById('project-dir-input').value = {json.dumps(GITHUB_REPO)}")
+        browser.evaluate(f"document.getElementById('project-repo-input').value = {json.dumps(GITHUB_REPO)}")
         browser.click("#project-form button", "Add")
         self.assertIn(
-            f"{repo} · clone on save", browser.evaluate("document.getElementById('project-dir-list').textContent"),
+            f"{repo} clone on save",
+            " ".join(browser.evaluate("document.getElementById('project-repo-list').textContent").split()),
         )
         browser.click("#project-form button", "Create project")
         wait_for(
@@ -596,13 +597,13 @@ class QemuOnboardingTests(unittest.TestCase):
         project, = server.get("/api/ui/projects")["projects"]
         self.assertEqual(project["name"], GITHUB_REPO)
         self.assertEqual(project["hostname"], "vm:default")
-        self.assertEqual(project["directories"], [f"~/git/{GITHUB_REPO}"])
+        self.assertEqual(project["repos"], [repo])
         wait_for(
             lambda: [item["state"] for item in server.get("/api/ui/vm/repos")["repos"]] == ["cloned"],
             timeout=60, what="the repository to be cloned",
         )
         self.assertEqual(
-            server.guest(f"git -C ~/git/{GITHUB_REPO} remote get-url origin"), f"https://github.com/{repo}.git",
+            server.guest(f"git -C ~/git/{repo} remote get-url origin"), f"https://github.com/{repo}.git",
         )
 
         # A finished setup does not come back.
@@ -700,7 +701,7 @@ class QemuOnboardingTests(unittest.TestCase):
         identifier = row["session_id"]
         workspace = f"/home/flynn/yolo/{identifier}"
         metadata = {
-            "agent_preset": "nope", "directories": [f"~/git/{GITHUB_REPO}"], "model": "nope",
+            "agent_preset": "nope", "directories": [f"~/git/{GITHUB_LOGIN}/{GITHUB_REPO}"], "model": "nope",
             "project": GITHUB_REPO, "workspace": workspace,
         }
         self.assertEqual((row["cwd"], row["metadata"]), ("~", metadata))

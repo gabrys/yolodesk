@@ -22,7 +22,6 @@ from yolodesk_server.common import (
     SESSION_RUNTIMES,
     TMUX_PANE_PATTERN,
     normalize_agent_hostname,
-    normalize_custom_directory,
     session_metadata_title,
     validate_session_metadata,
 )
@@ -39,8 +38,6 @@ class SessionJobs:
         self.input_jobs: dict[tuple[str, str], dict[str, Any]] = {}
         self.launch_condition = threading.Condition()
         self.launch_jobs: dict[str, dict[str, Any]] = {}
-        self.dir_condition = threading.Condition()
-        self.dir_jobs: dict[tuple[str, str], dict[str, Any]] = {}
 
     def expire_launches(self) -> None:
         now = time.monotonic()
@@ -57,12 +54,6 @@ class SessionJobs:
             for key, job in list(jobs.items()):
                 if now >= job["deadline"]:
                     del jobs[key]
-
-    def prune_dir_jobs(self) -> None:
-        now = time.monotonic()
-        for key, job in list(self.dir_jobs.items()):
-            if now >= job["deadline"]:
-                del self.dir_jobs[key]
 
     def expire_share(self) -> None:
         if self.share_job and time.monotonic() >= self.share_job["deadline"]:
@@ -440,94 +431,6 @@ class SessionsApi(ApiHandler):
                 else:
                     status, result = HTTPStatus.BAD_REQUEST, {"error": "Invalid launch result."}
         self._send_json(status, result)
-
-    @route("GET", "/api/ui/sessions/directories")
-    def _get_session_directories(self) -> None:
-        raw_path = self.query.get("path", "")
-        target_host = normalize_agent_hostname(self.query.get("hostname"), default=None) or self.usage.default_hostname()
-        if (not isinstance(raw_path, str) or len(raw_path) > 4096
-                or any(char in raw_path for char in ("\0", "\r", "\n"))):
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid directory path."})
-            return
-        host_reported = self.usage.host_reported_at().get(target_host, 0)
-        if not host_reported or time.time() - host_reported >= 120:
-            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Waiting for a fresh session report."})
-            return
-        text = re.sub(r"/+", "/", raw_path.lstrip())
-        if ".." in text.split("/"):
-            self._send_json(HTTPStatus.OK, {"directories": []})
-            return
-        if text == "":
-            self._send_json(HTTPStatus.OK, {"directories": ["~", "/tmp"]})
-            return
-        if text == "~":
-            self._send_json(HTTPStatus.OK, {"directories": ["~"]})
-            return
-        if text in ("/", "/t", "/tm", "/tmp"):
-            self._send_json(HTTPStatus.OK, {"directories": ["/tmp"]})
-            return
-        if not text.startswith(("~/", "/tmp/")):
-            self._send_json(HTTPStatus.OK, {"directories": []})
-            return
-        parent = text[:-1] if text.endswith("/") else text.rpartition("/")[0]
-        if not parent or "." in parent.split("/"):
-            self._send_json(HTTPStatus.OK, {"directories": []})
-            return
-        dir_key = (target_host, text)
-        with self.jobs.dir_condition:
-            self.jobs.prune_dir_jobs()
-            job = self.jobs.dir_jobs.get(dir_key)
-            if job is None:
-                if len(self.jobs.dir_jobs) >= 16:
-                    oldest = min(self.jobs.dir_jobs, key=lambda key: self.jobs.dir_jobs[key]["deadline"])
-                    del self.jobs.dir_jobs[oldest]
-                job = {"id": uuid.uuid4().hex, "hostname": target_host, "path": text, "deadline": time.monotonic() + 5}
-                self.jobs.dir_jobs[dir_key] = job
-                self.jobs.dir_condition.notify_all()
-            self.jobs.dir_condition.wait_for(lambda: "result" in job, timeout=4)
-            result = job.get("result")
-        self._send_json(
-            HTTPStatus.OK if result and "directories" in result else HTTPStatus.SERVICE_UNAVAILABLE,
-            result or {"error": "Waiting for directory suggestions from the agent."},
-        )
-
-    @route("POST", "/api/agent/v1/sessions/directories")
-    def _post_session_directories(self) -> None:
-        payload = self._read_agent_json()
-        agent_host = normalize_agent_hostname(payload.get("hostname"))
-        with self.jobs.dir_condition:
-            if "id" not in payload:
-                def next_job():
-                    self.jobs.prune_dir_jobs()
-                    return next((job for job in self.jobs.dir_jobs.values()
-                                 if not job.get("claimed") and job["hostname"] == agent_host), None)
-
-                job = self.jobs.dir_condition.wait_for(next_job, timeout=20)
-                claim = None
-                if job:
-                    job["claimed"] = True
-                    claim = {"id": job["id"], "path": job["path"]}
-                status, response = HTTPStatus.OK, {"job": claim}
-            else:
-                self.jobs.prune_dir_jobs()
-                job = next((job for job in self.jobs.dir_jobs.values()
-                            if job["id"] == payload["id"] and job["hostname"] == agent_host), None)
-                directories = payload.get("directories")
-                if not job or not job.get("claimed") or "result" in job:
-                    status, response = HTTPStatus.NOT_FOUND, {"error": "Directory lookup expired."}
-                elif payload.get("failed") is True:
-                    job["result"] = {"error": "The agent could not list directories."}
-                    status, response = HTTPStatus.OK, {}
-                elif (isinstance(directories, list) and len(directories) <= 100
-                      and all(normalize_custom_directory(item) is not None for item in directories)):
-                    job["result"] = {"directories": directories}
-                    status, response = HTTPStatus.OK, {}
-                else:
-                    status, response = HTTPStatus.BAD_REQUEST, {"error": "Invalid directory list."}
-                if status == HTTPStatus.OK:
-                    job["deadline"] = time.monotonic() + 2
-                    self.jobs.dir_condition.notify_all()
-        self._send_json(status, response)
 
     @route("GET", "/api/ui/sessions/preview")
     def _get_tmux_preview(self) -> None:

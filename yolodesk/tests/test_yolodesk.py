@@ -670,26 +670,6 @@ class YolodeskTest(unittest.TestCase):
             "job": {**other_dir_start, "directory": "~"},
         })
 
-        ui_dirs = "/api/ui/sessions/directories"
-        agent_dirs = "/api/agent/v1/sessions/directories"
-        self.assertEqual(self._req("GET", f"{ui_dirs}?path="), (200, {"directories": ["~", "/tmp"]}))
-        self.assertEqual(self._req("GET", f"{ui_dirs}?path=%2Ft"), (200, {"directories": ["/tmp"]}))
-        self.assertEqual(self._req("GET", f"{ui_dirs}?path=%2Fetc"), (200, {"directories": []}))
-        self.assertEqual(self._req("GET", f"{ui_dirs}?path=~%2F..%2Fetc"), (200, {"directories": []}))
-
-        with ThreadPoolExecutor() as pool:
-            lookup = pool.submit(self._req, "GET", f"{ui_dirs}?path=~%2Fg")
-            _, reply = self._req("POST", agent_dirs, {})
-            job = reply["job"]
-            self.assertEqual(job["path"], "~/g")
-            with self.assertRaises(urllib.error.HTTPError) as bad_list:
-                self._req("POST", agent_dirs, {"id": job["id"], "directories": ["/etc"]})
-            self.assertEqual(bad_list.exception.code, 400)
-            self.assertEqual(self._req("POST", agent_dirs, {
-                "id": job["id"], "directories": ["~/git", "~/games"],
-            })[0], 200)
-            self.assertEqual(lookup.result(timeout=5), (200, {"directories": ["~/git", "~/games"]}))
-
     def test_tmux_preview_returns_the_agent_snapshot_for_the_selected_pane(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
@@ -2949,11 +2929,15 @@ class YolodeskTest(unittest.TestCase):
 
         # Validation errors.
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("POST", "/api/ui/projects", {"name": "   ", "directories": []})
+            self._req("POST", "/api/ui/projects", {"name": "   ", "repos": []})
         self.assertEqual(ctx.exception.code, 400)
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("POST", "/api/ui/projects", {"name": "Demo", "directories": "/tmp", "color": 1})
+            self._req("POST", "/api/ui/projects", {"name": "Demo", "repos": "me/demo", "color": 1})
         self.assertEqual(ctx.exception.code, 400)
+        for bad in ("~/git/demo", "/tmp", "demo", "../demo", "me/..", 1):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req("POST", "/api/ui/projects", {"name": "Demo", "repos": [bad], "color": 1})
+            self.assertEqual(ctx.exception.code, 400)
         # New projects need a color.
         for missing in ({"name": "Demo"}, {"name": "Demo", "color": None}, {"name": "Demo", "color": ""}):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -2963,12 +2947,12 @@ class YolodeskTest(unittest.TestCase):
         # Create project with normalization, deduplication, and alphabetical sorting.
         status, created = self._req("POST", "/api/ui/projects", {
             "name": "  Lastlook  ",
-            "directories": ["~/git/lastlook/", "/tmp/work", "~/git/lastlook", "   ", "/"],
+            "repos": ["You/work", " me/lastlook ", "Me/Lastlook"],
             "color": 3,
         })
         self.assertEqual(status, 201)
         self.assertEqual(created["name"], "Lastlook")
-        self.assertEqual(created["directories"], ["/", "/tmp/work", "~/git/lastlook"])
+        self.assertEqual(created["repos"], ["me/lastlook", "You/work"])
         self.assertEqual(created["color"], 3)
         project_id = created["id"]
 
@@ -2981,14 +2965,14 @@ class YolodeskTest(unittest.TestCase):
         # Edit project.
         status, updated = self._req("PUT", f"/api/ui/projects/{project_id}", {
             "name": "Yolodesk",
-            "directories": ["~/git/yolodesk/yolodesk-apk/", "~/git/yolodesk/yolodesk/", "~/git/yolodesk/yolodesk-agent"],
+            "repos": ["yolo/desk-apk", "yolo/desk", "yolo/desk-agent"],
         })
         self.assertEqual(status, 200)
         self.assertEqual(updated["id"], project_id)
         self.assertEqual(updated["name"], "Yolodesk")
         self.assertEqual(
-            updated["directories"],
-            ["~/git/yolodesk/yolodesk", "~/git/yolodesk/yolodesk-agent", "~/git/yolodesk/yolodesk-apk"],
+            updated["repos"],
+            ["yolo/desk", "yolo/desk-agent", "yolo/desk-apk"],
         )
         self.assertEqual(updated["color"], 3)
 
@@ -3037,11 +3021,11 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 404)
         self.assertEqual(self._req("GET", "/api/ui/projects")[1]["projects"], [])
 
-        # UI includes project management, directory autocomplete, and required project pills in New session.
+        # UI includes project management, repository suggestions, and required project pills in New session.
         with urllib.request.urlopen(f"{self.base_url}/projects", timeout=5.0) as resp:
             page_html = resp.read().decode("utf-8")
             self.assertIn("openProjectForm(", page_html)
-            self.assertIn("sortProjectDirectories(", page_html)
+            self.assertIn("sortRepos(", page_html)
             self.assertIn(".project-card-dirs { grid-template-columns: repeat(2, minmax(0, 1fr)); }", page_html)
             self.assertIn("renderProjectFormMarkup(", page_html)
             self.assertNotIn('onclick="backToSetupRepos()"', page_html)
@@ -3052,7 +3036,7 @@ class YolodeskTest(unittest.TestCase):
             self.assertIn("project-card-editing", page_html)
             self.assertIn("ghost project-delete-btn", page_html)
             self.assertIn("window.confirm('Delete project?\\n\\n'", page_html)
-            self.assertIn("fetchProjectDirectorySuggestions(", page_html)
+            self.assertIn("showProjectRepoSuggestions(", page_html)
             self.assertIn("deleteProject(", page_html)
             # New session has no project picker: the project comes from the sticky filter bar.
             self.assertNotIn('id="new-session-projects"', page_html)
@@ -3079,7 +3063,7 @@ class YolodeskTest(unittest.TestCase):
             self.assertIn("requestProjectName(", page_html)
             self.assertIn("projectColorClass(", page_html)
             self.assertIn("renderProjectColorPicker(project)", page_html)
-            self.assertIn("body: JSON.stringify({ name, directories, color, hostname }),", page_html)
+            self.assertIn("body: JSON.stringify({ name, repos: projectFormRepos, color, hostname }),", page_html)
             self.assertIn("Pick a project color.", page_html)
             self.assertIn("projectFormDefaultColor = randomUnusedProjectColor();", page_html)
             self.assertIn("new Set(leastUsedProjectColors())", page_html)

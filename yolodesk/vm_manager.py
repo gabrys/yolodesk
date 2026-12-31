@@ -34,6 +34,7 @@ from vm_builder import (
     download_prebuilt_base_image,
     run_steps_ordered,
 )
+from yolodesk_server.common import normalize_repo_name, normalize_repo_names
 
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
 # Agents chosen in the settings, each with a boot step of its name. OpenRouter runs in Pi, which
@@ -1437,28 +1438,6 @@ class ManagedVM:
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.log(f"WARNING: could not back up agent credentials: {exc}")
 
-    @staticmethod
-    def _validate_repo(repo: Any) -> str:
-        if not isinstance(repo, str):
-            raise ValueError("Repository must be a string in 'owner/repo' format.")
-        clean = repo.strip()
-        if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", clean):
-            raise ValueError(f"Invalid repository name: {clean!r} (expected 'owner/repo').")
-        if clean.split("/")[1] in (".", ".."):
-            raise ValueError(f"Invalid repository name: {clean!r} (expected 'owner/repo').")
-        return clean
-
-    @staticmethod
-    def _check_repo_dirs(current: list[str], wanted: list[str]) -> None:
-        """Refuse a new repo whose ~/git/<name> is taken by another one; collisions already saved stay removable."""
-        for repo in wanted:
-            if repo in current:
-                continue
-            name = repo.split("/", 1)[1]
-            for other in wanted:
-                if other != repo and other.split("/", 1)[1] == name:
-                    raise ValueError(f"Cannot add {repo}: ~/git/{name} is already used by {other}.")
-
     def get_repos(self) -> list[str]:
         if not self.repos_path.exists():
             return []
@@ -1471,7 +1450,7 @@ class ManagedVM:
         out: list[str] = []
         for item in data:
             try:
-                clean = self._validate_repo(item)
+                clean = normalize_repo_name(item)
                 if clean not in out:
                     out.append(clean)
             except ValueError:
@@ -1479,15 +1458,8 @@ class ManagedVM:
         return out
 
     def save_repos(self, repos: Any) -> list[str]:
-        if not isinstance(repos, list):
-            raise ValueError("repos must be a list")
-        cleaned: list[str] = []
-        for item in repos:
-            clean = self._validate_repo(item)
-            if clean not in cleaned:
-                cleaned.append(clean)
+        cleaned = normalize_repo_names(repos)
         with self._lock:
-            self._check_repo_dirs(self.get_repos(), cleaned)
             _atomic_write(self.repos_path, json.dumps(cleaned, indent=2) + "\n")
         self.log(f"Saved {len(cleaned)} configured repo(s).")
         return cleaned
@@ -1497,13 +1469,7 @@ class ManagedVM:
         if not isinstance(repos, list):
             raise ValueError("repos must be a list")
         with self._lock:
-            merged = self.get_repos()
-            for item in repos:
-                clean = self._validate_repo(item)
-                # GitHub names are case-insensitive.
-                if clean.lower() not in (r.lower() for r in merged):
-                    merged.append(clean)
-            return self.save_repos(merged)
+            return self.save_repos([*self.get_repos(), *repos])
 
     def repos_status(self) -> dict[str, Any]:
         configured = self.get_repos()
@@ -1512,52 +1478,49 @@ class ManagedVM:
             syncing = self._repo_syncs > 0
             cloning = self._repo_cloning
             errors = dict(self._repo_errors)
-        # Existing ~/git/<name> directories -> URL of their origin remote ("" when there is none).
+        # Existing ~/git/<owner>/<repo> directories -> URL of their origin remote ("" when there is none).
         present: dict[str, str] = {}
         if vm_ready and configured:
             script = (
                 "import json, subprocess, sys\n"
                 "from pathlib import Path\n"
                 "out = {}\n"
-                "for name in json.load(sys.stdin):\n"
-                "    p = Path.home() / 'git' / name\n"
+                "for repo in json.load(sys.stdin):\n"
+                "    p = Path.home() / 'git' / repo\n"
                 "    if p.is_dir():\n"
                 "        url = ''\n"
                 "        if (p / '.git').exists():\n"
                 "            url = subprocess.run(['git', '-C', str(p), 'config', '--get', 'remote.origin.url'],\n"
                 "                                 capture_output=True, text=True).stdout.strip()\n"
-                "        out[name] = url\n"
+                "        out[repo] = url\n"
                 "print(json.dumps(out))\n"
             )
             try:
                 proc = self._remote(
-                    "python3 -c " + shlex.quote(script),
-                    input_data=json.dumps([r.split("/", 1)[1] for r in configured]).encode(),
-                    timeout=10,
+                    "python3 -c " + shlex.quote(script), input_data=json.dumps(configured).encode(), timeout=10,
                 )
                 present = json.loads(proc.stdout.decode("utf-8", errors="replace"))
             except Exception:
                 present = {}
         items = []
         for repo in configured:
-            name = repo.split("/", 1)[1]
             state, error = "pending", ""
             if repo == cloning:
                 state = "cloning"
-            elif name in present:
-                match = re.search(r"([^/:]+/[^/:]+?)(?:\.git)?/?$", present[name])
+            elif repo in present:
+                match = re.search(r"([^/:]+/[^/:]+?)(?:\.git)?/?$", present[repo])
                 origin = match.group(1) if match else ""
                 if origin.lower() == repo.lower():
                     state = "cloned"
                 else:
                     state = "failed"
-                    error = (f"~/git/{name} is a clone of {origin}" if origin
-                             else f"~/git/{name} already exists and is not a clone of {repo}")
+                    error = (f"~/git/{repo} is a clone of {origin}" if origin
+                             else f"~/git/{repo} already exists and is not a clone of {repo}")
             elif repo in errors:
                 state, error = "failed", errors[repo]
             elif vm_ready and syncing:
                 state = "cloning"
-            items.append({"repo": repo, "dir": name, "cloned": state == "cloned", "state": state, "error": error})
+            items.append({"repo": repo, "cloned": state == "cloned", "state": state, "error": error})
         return {"vm_ready": vm_ready, "repos": items}
 
     def list_github_repos(self) -> list[dict[str, Any]]:
@@ -1587,9 +1550,7 @@ class ManagedVM:
         """
         if self._state != "ready" or self._ssh_port is None:
             raise ValueError("VM must be ready to create a GitHub repository.")
-        clean = self._validate_repo(name)
-        current = self.get_repos()
-        self._check_repo_dirs(current, [*current, clean])
+        clean = normalize_repo_name(name)
         gh = "env PATH=/opt/yolodesk/bin:/usr/local/bin:/usr/bin:/bin gh"
         try:
             self._remote(f"{gh} repo create {shlex.quote(clean)} --private --add-readme", timeout=60)
@@ -1599,12 +1560,9 @@ class ManagedVM:
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
             raise ValueError(detail.splitlines()[-1] if detail else f"gh exited with {exc.returncode}") from exc
-        repo = self._validate_repo(proc.stdout.decode("utf-8", errors="replace").strip())
+        repo = normalize_repo_name(proc.stdout.decode("utf-8", errors="replace").strip())
         self.log(f"[repos] created private GitHub repo {repo}")
-        with self._lock:
-            current = self.get_repos()
-            if repo not in current:
-                self.save_repos(current + [repo])
+        self.add_repos([repo])
         return repo
 
     def start_repo_sync(self) -> None:
@@ -1623,7 +1581,7 @@ class ManagedVM:
         threading.Thread(target=_run, name=f"vm-repos-{self.name}", daemon=True).start()
 
     def sync_repos(self) -> None:
-        """Clone any configured repos missing from ~/git via `gh repo clone` (skips existing dirs)."""
+        """Clone any configured repos missing from ~/git/<owner>/<repo> via `gh repo clone` (skips existing dirs)."""
         # One at a time: a second sync must not see a half-made clone.
         with self._repo_sync_lock:
             self._sync_repos()
@@ -1639,18 +1597,18 @@ class ManagedVM:
             with self._lock:
                 self._repo_cloning = repo
                 self._repo_errors.pop(repo, None)
-            name = repo.split("/", 1)[1]
+            owner = repo.split("/", 1)[0]
             cmd = (
-                "set -euo pipefail; mkdir -p \"$HOME/git\"; "
-                f"if [ -d \"$HOME/git/\"{shlex.quote(name)} ]; then echo SKIP; else "
+                f"set -euo pipefail; mkdir -p \"$HOME/git/\"{shlex.quote(owner)}; "
+                f"if [ -d \"$HOME/git/\"{shlex.quote(repo)} ]; then echo SKIP; else "
                 f"env PATH=/opt/yolodesk/bin:/usr/local/bin:/usr/bin:/bin "
-                f"gh repo clone {shlex.quote(repo)} \"$HOME/git/\"{shlex.quote(name)}; echo CLONED; fi"
+                f"gh repo clone {shlex.quote(repo)} \"$HOME/git/\"{shlex.quote(repo)}; echo CLONED; fi"
             )
             try:
                 proc = self._remote(cmd, timeout=180)
                 out = proc.stdout.decode("utf-8", errors="replace").strip().splitlines()
                 if out and out[-1] == "CLONED":
-                    self.log(f"[repos] cloned {repo} -> ~/git/{name}")
+                    self.log(f"[repos] cloned {repo} -> ~/git/{repo}")
             except Exception as exc:
                 if isinstance(exc, subprocess.TimeoutExpired):
                     error = "Cloning timed out"

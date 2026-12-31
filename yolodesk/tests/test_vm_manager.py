@@ -76,7 +76,7 @@ class CreateRepoTests(unittest.TestCase):
 
     def test_rejects_invalid_names_without_calling_gh(self):
         with patch.object(self.vm, "_remote", side_effect=self.fake_remote()):
-            for bad in ("", "demo", "me/", "a b", "a/b/c", "x;rm -rf ~", "me/..", "me/.", 42):
+            for bad in ("", "demo", "me/", "a b", "a/b/c", "x;rm -rf ~", "me/..", "me/.", "../me", "./me", 42):
                 with self.assertRaises(ValueError):
                     self.vm.create_repo(bad)
         self.assertEqual(self.commands, [])
@@ -92,21 +92,27 @@ class CreateRepoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.vm.create_repo("me/demo")
 
-    def test_repos_sharing_a_directory_are_rejected(self):
-        self.vm.save_repos(["me/demo"])
-        with patch.object(self.vm, "_remote", side_effect=self.fake_remote()):
-            for add in (lambda: self.vm.save_repos(["me/demo", "you/demo"]),
-                        lambda: self.vm.add_repos(["you/demo"]),
-                        lambda: self.vm.create_repo("you/demo")):
-                with self.assertRaisesRegex(ValueError, "~/git/demo is already used by me/demo"):
-                    add()
-        self.assertEqual(self.commands, [])
-        self.assertEqual(self.vm.get_repos(), ["me/demo"])
+    def run_locally(self, home):
+        """Run the VM's scripts here, in `home`, with a `gh` that makes empty clones."""
+        def run(command, input_data=None, **kwargs):
+            self.commands.append(command)
+            command = command.replace("env PATH=/opt/yolodesk/bin:/usr/local/bin:/usr/bin:/bin gh repo clone", "fake_clone")
+            fake = 'fake_clone() { git init -q "$2" && git -C "$2" remote add origin "https://github.com/$1.git"; }; '
+            return subprocess.run(["bash", "-c", fake + command], input=input_data, capture_output=True,
+                                  check=True, env={**os.environ, "HOME": str(home)})
+        return run
 
-    def test_saved_collision_does_not_block_other_changes(self):
-        self.vm.repos_path.write_text(json.dumps(["me/demo", "you/demo", "me/x"]))
-        self.assertEqual(self.vm.save_repos(["me/demo", "you/demo"]), ["me/demo", "you/demo"])
-        self.assertEqual(self.vm.save_repos(["you/demo"]), ["you/demo"])
+    def test_clones_go_to_a_directory_per_owner(self):
+        home = Path(self.tmp.name) / "home"
+        self.vm.save_repos(["me/demo", "you/demo"])
+        with (patch.object(self.vm, "_remote", side_effect=self.run_locally(home)),
+              patch.object(self.vm, "setup_gh_git")):
+            self.vm.sync_repos()
+            items = self.vm.repos_status()["repos"]
+        self.assertEqual([(item["repo"], item["state"]) for item in items],
+                         [("me/demo", "cloned"), ("you/demo", "cloned")])
+        self.assertTrue((home / "git/me/demo/.git").is_dir())
+        self.assertTrue((home / "git/you/demo/.git").is_dir())
 
     def test_add_repos_keeps_saved_ones(self):
         self.vm.save_repos(["me/a"])
@@ -114,15 +120,15 @@ class CreateRepoTests(unittest.TestCase):
 
     def test_status_tells_clones_from_other_directories(self):
         self.vm.save_repos(["me/a", "me/b", "me/c", "me/d", "me/e"])
-        origins = {"a": "https://github.com/Me/a.git", "b": "git@github.com:me/b.git",
-                   "c": "https://github.com/you/c", "d": ""}
+        origins = {"me/a": "https://github.com/Me/a.git", "me/b": "git@github.com:me/b.git",
+                   "me/c": "https://github.com/you/c", "me/d": ""}
         with patch.object(self.vm, "_remote", side_effect=self.fake_remote(json.dumps(origins).encode())):
-            items = {item["dir"]: item for item in self.vm.repos_status()["repos"]}
-        self.assertEqual({name: item["state"] for name, item in items.items()},
-                         {"a": "cloned", "b": "cloned", "c": "failed", "d": "failed", "e": "pending"})
-        self.assertEqual(items["c"]["error"], "~/git/c is a clone of you/c")
-        self.assertTrue(items["a"]["cloned"])
-        self.assertFalse(items["c"]["cloned"])
+            items = {item["repo"]: item for item in self.vm.repos_status()["repos"]}
+        self.assertEqual({name: item["state"] for name, item in items.items()}, {
+            "me/a": "cloned", "me/b": "cloned", "me/c": "failed", "me/d": "failed", "me/e": "pending"})
+        self.assertEqual(items["me/c"]["error"], "~/git/me/c is a clone of you/c")
+        self.assertTrue(items["me/a"]["cloned"])
+        self.assertFalse(items["me/c"]["cloned"])
 
     def test_clone_error_is_reported_until_the_next_sync(self):
         self.vm.save_repos(["me/demo"])

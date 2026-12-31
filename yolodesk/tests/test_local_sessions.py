@@ -493,65 +493,7 @@ class SessionPaneTests(unittest.TestCase):
             self.assertEqual(row["name"], ("Fix the login " + "x" * 200)[:100])
 
 
-class CustomDirectoryTests(unittest.TestCase):
-    def test_list_subdirectories_filters_allowed_roots_hidden_and_symlinks(self):
-        with TemporaryDirectory() as root_str:
-            base = Path(root_str)
-            fake_home = base / "home"
-            fake_tmp = base / "tmp"
-            outside = base / "outside"
-            for directory in (
-                fake_home / "git" / "lastlook",
-                fake_home / "Games",
-                fake_home / ".config",
-                fake_tmp / "work",
-                outside,
-            ):
-                directory.mkdir(parents=True)
-            (fake_home / "readme.txt").write_text("file\n")
-            (fake_home / "escape").symlink_to(outside)
-            (fake_home / "good_link").symlink_to(fake_home / "git")
-
-            def fake_expanduser(path):
-                if path == "~":
-                    return str(fake_home)
-                if path.startswith("~/"):
-                    return str(fake_home / path[2:])
-                return path
-
-            with (
-                patch.object(yolodesk_agent.os.path, "expanduser", side_effect=fake_expanduser),
-                patch.object(
-                    yolodesk_agent, "allowed_directory_roots",
-                    return_value=(str(fake_home.resolve()), str(fake_tmp.resolve())),
-                ),
-            ):
-                self.assertEqual(yolodesk_agent.list_subdirectories(""), ["~", "/tmp"])
-                self.assertEqual(yolodesk_agent.list_subdirectories("~"), ["~"])
-                self.assertEqual(yolodesk_agent.list_subdirectories("/t"), ["/tmp"])
-                self.assertEqual(yolodesk_agent.list_subdirectories("/etc/"), [])
-                self.assertEqual(yolodesk_agent.list_subdirectories("~/../"), [])
-                self.assertEqual(
-                    yolodesk_agent.list_subdirectories("~/"),
-                    ["~/Games", "~/git", "~/good_link"],
-                )
-                self.assertEqual(
-                    yolodesk_agent.list_subdirectories("~/g"),
-                    ["~/git", "~/good_link", "~/Games"],
-                )
-                self.assertEqual(
-                    yolodesk_agent.list_subdirectories("~/git/"),
-                    ["~/git/lastlook"],
-                )
-                self.assertEqual(
-                    yolodesk_agent.list_subdirectories("~/."),
-                    ["~/.config"],
-                )
-
-    def test_list_subdirectories_allows_real_tmp_subdirs(self):
-        with TemporaryDirectory(prefix="yolodesk-test-", dir="/tmp") as tmp_dir:
-            self.assertIn(tmp_dir, yolodesk_agent.list_subdirectories("/tmp/yolodesk-test-"))
-
+class SessionLaunchTests(unittest.TestCase):
     def test_trust_session_directory_updates_codex_claude_and_antigravity_configs(self):
         with TemporaryDirectory() as root_str:
             home = Path(root_str) / "home"

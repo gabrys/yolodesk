@@ -9,7 +9,7 @@ import threading
 from typing import Any
 import uuid
 
-from yolodesk_server.common import normalize_agent_hostname, utc_now_iso
+from yolodesk_server.common import normalize_agent_hostname, normalize_repo_names, utc_now_iso
 
 
 def normalize_project_name(raw: Any) -> str:
@@ -37,35 +37,15 @@ def normalize_project_color(raw: Any) -> int | None:
     return raw
 
 
-def normalize_project_directories(raw: Any) -> list[str]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError("Project directories must be a list.")
-    result: list[str] = []
-    seen: set[str] = set()
-    for item in raw:
-        if not isinstance(item, str):
-            raise ValueError("Each project directory must be a string.")
-        path = item.strip()
-        if not path:
-            continue
-        if len(path) > 4096:
-            raise ValueError("Project directory path is too long.")
-        if len(path) > 1:
-            path = path.rstrip("/") or "/"
-        if path not in seen:
-            seen.add(path)
-            result.append(path)
-    result.sort(key=lambda path: (path.casefold(), path))
-    return result
+def normalize_project_repos(raw: Any) -> list[str]:
+    return sorted(normalize_repo_names([] if raw is None else raw), key=str.lower)
 
 
 @dataclass
 class Project:
     id: str
     name: str
-    directories: list[str] = field(default_factory=list)
+    repos: list[str] = field(default_factory=list)
     color: int | None = None
     hostname: str | None = None
     created_at: str = field(default_factory=utc_now_iso)
@@ -75,7 +55,7 @@ class Project:
         return {
             "id": self.id,
             "name": self.name,
-            "directories": list(self.directories),
+            "repos": list(self.repos),
             "color": self.color,
             "hostname": self.hostname,
             "created_at": self.created_at,
@@ -85,7 +65,7 @@ class Project:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Project":
         name = normalize_project_name(data.get("name"))
-        directories = normalize_project_directories(data.get("directories"))
+        repos = normalize_project_repos(data.get("repos"))
         try:
             color = normalize_project_color(data.get("color"))
         except ValueError:
@@ -99,7 +79,7 @@ class Project:
         return cls(
             id=str(data.get("id") or uuid.uuid4().hex[:12]),
             name=name,
-            directories=directories,
+            repos=repos,
             color=color,
             hostname=hostname,
             created_at=created_at,
@@ -161,7 +141,7 @@ class ProjectStore:
         return None
 
     def add_project(
-        self, name: Any, directories: Any = None, color: Any = None, hostname: Any = None,
+        self, name: Any, repos: Any = None, color: Any = None, hostname: Any = None,
     ) -> Project:
         """New projects need a color; only older ones may have none."""
         if normalize_project_color(color) is None:
@@ -170,7 +150,7 @@ class ProjectStore:
         project = Project(
             id=uuid.uuid4().hex[:12],
             name=normalize_project_name(name),
-            directories=normalize_project_directories(directories),
+            repos=normalize_project_repos(repos),
             color=normalize_project_color(color),
             hostname=normalize_agent_hostname(hostname, default=None),
             created_at=now,
@@ -182,13 +162,13 @@ class ProjectStore:
         return project
 
     def update_project(
-        self, project_id: str, name: Any = None, directories: Any = None,
+        self, project_id: str, name: Any = None, repos: Any = None,
         color: Any = _UNSET, hostname: Any = _UNSET,
     ) -> Project | None:
         """Change the given fields. An omitted color is kept, but no save may leave the
         project without one, so an older colorless project must get a color to be saved."""
         new_name = None if name is None else normalize_project_name(name)
-        new_dirs = None if directories is None else normalize_project_directories(directories)
+        new_repos = None if repos is None else normalize_project_repos(repos)
         new_color = None if color is _UNSET else normalize_project_color(color)
         new_hostname = None if hostname is _UNSET else normalize_agent_hostname(hostname, default=None)
         with self._lock:
@@ -200,8 +180,8 @@ class ProjectStore:
                     raise ValueError("Project color is required.")
                 if new_name is not None:
                     project.name = new_name
-                if new_dirs is not None:
-                    project.directories = new_dirs
+                if new_repos is not None:
+                    project.repos = new_repos
                 if hostname is not _UNSET:
                     project.hostname = new_hostname
                 project.color = resulting_color

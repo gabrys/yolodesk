@@ -11,8 +11,8 @@ matches.
   Docker, Node.js, uv, Chromium and the coding agents you choose. Guided setup
   covers memory, agents, the GitHub login and your first project. Resetting the
   system disk keeps the home directory, which is on a separate data disk.
-- **Projects.** A project groups working directories and GitHub repositories,
-  which Yolodesk clones into the VM.
+- **Projects.** A project groups GitHub repositories, which Yolodesk clones into
+  `~/git/<owner>/<repo>` in the VM.
 - **Sessions.** Start, watch, type into, close and reopen agent sessions. They
   run in tmux, so they don't depend on an open browser tab.
 - **Approvals.** Agent hooks send tool calls to Yolodesk over AAP (Agent

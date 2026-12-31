@@ -39,8 +39,6 @@ INTERVAL = 15
 SHARE_SECONDS = 600
 PREVIEW_IDLE_SECONDS = 15
 PREVIEW_SIZE = ("100", "160")
-DIRECTORY_SUGGESTION_LIMIT = 40
-DIRECTORY_SCAN_LIMIT = 5000
 PING_INTERVAL = 30 * 60
 CLEANUP_INTERVAL = 6 * 60 * 60
 CLEANUP_INITIAL_DELAY = 5 * 60
@@ -277,92 +275,6 @@ def launched_pane(pane):
         raise ValueError("Could not identify the launched tmux pane.")
     return {"pane": pane, "target": pane}
 
-
-def normalize_custom_directory(path):
-    if (not isinstance(path, str) or not path or len(path) > 4096
-            or any(char in path for char in ("\0", "\r", "\n"))):
-        return None
-    collapsed = re.sub(r"/+", "/", path.strip())
-    parts = collapsed.split("/")
-    if not collapsed or ".." in parts or "." in parts:
-        return None
-    if collapsed in ("~", "~/"):
-        return "~"
-    if collapsed in ("/tmp", "/tmp/"):
-        return "/tmp"
-    if collapsed.startswith(("~/", "/tmp/")):
-        return collapsed.rstrip("/")
-    return None
-
-
-def allowed_directory_roots():
-    return (os.path.realpath(os.path.expanduser("~")), os.path.realpath("/tmp"))
-
-
-def within_allowed_roots(path, roots):
-    real = os.path.realpath(path)
-    return any(os.path.commonpath([real, root]) == root for root in roots)
-
-
-def list_subdirectories(prefix, *, limit=DIRECTORY_SUGGESTION_LIMIT):
-    if (not isinstance(prefix, str) or len(prefix) > 4096
-            or any(char in prefix for char in ("\0", "\r", "\n"))):
-        return []
-    text = re.sub(r"/+", "/", prefix.lstrip())
-    if ".." in text.split("/"):
-        return []
-    if text == "":
-        return ["~", "/tmp"]
-    if text == "~":
-        return ["~"]
-    if text in ("/", "/t", "/tm", "/tmp"):
-        return ["/tmp"]
-    if not text.startswith(("~/", "/tmp/")):
-        return []
-    if text.endswith("/"):
-        parent_display = text[:-1]
-        needle = ""
-    else:
-        parent_display, _, needle = text.rpartition("/")
-    if not parent_display or "." in parent_display.split("/"):
-        return []
-    home = os.path.expanduser("~")
-    if parent_display == "~":
-        parent_path = home
-    elif parent_display.startswith("~/"):
-        parent_path = os.path.join(home, parent_display[2:])
-    elif parent_display == "/tmp" or parent_display.startswith("/tmp/"):
-        parent_path = parent_display
-    else:
-        return []
-    roots = allowed_directory_roots()
-    if not within_allowed_roots(parent_path, roots) or not os.path.isdir(parent_path):
-        return []
-    needle_lower = needle.lower()
-    include_hidden = needle.startswith(".")
-    matches = []
-    try:
-        with os.scandir(parent_path) as entries:
-            for index, entry in enumerate(entries):
-                if index >= DIRECTORY_SCAN_LIMIT:
-                    break
-                name = entry.name
-                if not include_hidden and name.startswith("."):
-                    continue
-                if needle and not name.lower().startswith(needle_lower):
-                    continue
-                try:
-                    if not entry.is_dir(follow_symlinks=True):
-                        continue
-                    if entry.is_symlink() and not within_allowed_roots(entry.path, roots):
-                        continue
-                except OSError:
-                    continue
-                matches.append(name)
-    except OSError:
-        return []
-    matches.sort(key=lambda name: (not name.startswith(needle), name.lower(), name))
-    return [f"{parent_display}/{name}" for name in matches[:limit]]
 
 
 def _write_text_atomic(path, content):
@@ -1034,27 +946,6 @@ def work_session_launches(base_url, credentials):
             time.sleep(5)
 
 
-def work_session_directories(base_url, credentials):
-    opener = build_opener(NoRedirect())
-    endpoint = base_url + "/api/agent/v1/sessions/directories"
-    while True:
-        try:
-            job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
-            if job is None:
-                continue
-            job_id = job["id"]
-            if not re.fullmatch(r"[0-9a-f]{32}", job_id):
-                raise ValueError("Invalid directory lookup job ID")
-            try:
-                result = {"id": job_id, "directories": list_subdirectories(job.get("path", ""))}
-            except (OSError, ValueError, TypeError):
-                result = {"id": job_id, "failed": True}
-            request_json(opener, endpoint, credentials, result, method="POST")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            if isinstance(exc, HTTPError):
-                exc.close()
-            time.sleep(5)
-
 
 _unmatched_ping_models = set()
 
@@ -1462,10 +1353,6 @@ def main():
     ).start()
     threading.Thread(
         target=work_session_launches, args=(base_url, credentials), name="session-launches", daemon=True,
-    ).start()
-    threading.Thread(
-        target=work_session_directories, args=(base_url, credentials),
-        name="session-directories", daemon=True,
     ).start()
     threading.Thread(
         target=run_every, args=(PING_INTERVAL, run_usage_ping),

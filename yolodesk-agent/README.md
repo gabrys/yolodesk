@@ -88,11 +88,11 @@ Sessions outside it can appear only as closed, and cannot be reopened while
 they are still running.
 
 - **Starting.** CLIs start in the home directory and get the project's
-  directories in the first prompt.
+  repositories, as directories, in the first prompt.
 - **Workspaces.** Each session started from Yolodesk has its own directory,
   `~/yolo/<session ID>`, with its metadata in `ysession.json`. If the project
-  has directories, the first prompt tells the session to change code only in git
-  worktrees there, and to use the shared checkouts, such as `~/git/<repo>`, for
+  has repositories, the first prompt tells the session to change code only in git
+  worktrees there, and to use the shared checkouts, such as `~/git/<owner>/<repo>`, for
   reading and for integrating finished work when you ask. This is an
   instruction, not a sandbox. Deleting a session removes its metadata, but not
   its worktrees; use `git worktree remove`.

@@ -114,6 +114,64 @@ class UiTest(unittest.TestCase):
         self.assertEqual(saved, {"cpus": 6, "ram_gb": 12, "system_disk_gb": 100, "data_disk_gb": 200,
                                  "install_agents": ["codex", "nope", "openrouter"]})
 
+    def test_project_form_adds_only_repositories(self) -> None:
+        # you/new is not cloned yet.
+        repos = [{"repo": "me/old", "cloned": True, "state": "cloned", "error": ""}]
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.hostname = "vm:default"
+        vm.status.return_value = {
+            "state": "ready", "onboarding_state": "complete", "logs": [], "settings": {},
+            "system_disk_exists": True, "data_disk_exists": True,
+        }
+        vm.auth_status.return_value = {}
+        vm.login_status.return_value = {}
+        vm.repos_status.side_effect = lambda: {"vm_ready": True, "repos": list(repos)}
+        vm.list_github_repos.return_value = [{"repo": "me/old"}, {"repo": "you/new"}]
+        vm.add_repos.side_effect = lambda names: repos.extend(
+            {"repo": name, "cloned": False, "state": "cloning", "error": ""} for name in names)
+        self.hub.projects.add_project("Other", [], 1, "vm:default")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/projects")
+        wait_for(lambda: self.browser.evaluate(
+            "typeof vmKnownHost !== 'undefined' && vmKnownHost && vmStatus?.state === 'ready'"
+            " && state.projects.length === 1 && Boolean(document.getElementById('projects-list'))"),
+            timeout=15, what="the Projects tab")
+        self.browser.evaluate("openProjectForm(), selectProjectHost(vmKnownHost), undefined")
+        wait_for(lambda: self.browser.evaluate("vmGithubReposLoaded && vmRepos?.repos.length === 1"),
+                 timeout=15, what="the repositories")
+
+        def add(text: str) -> tuple[list[str], str]:
+            self.browser.evaluate(f"document.getElementById('project-repo-input').value = {json.dumps(text)}")
+            self.browser.click("#project-form button", "Add")
+            return tuple(self.browser.evaluate("""[
+                [...document.querySelectorAll('#project-repo-list .project-dir-chip')]
+                  .map(chip => [...chip.querySelectorAll('span')].map(s => s.textContent).join(' ')),
+                document.getElementById('project-form-error').textContent,
+            ]"""))
+
+        error = "Enter a repository as owner/name."
+        for path in ("~/git/old", "/tmp", "~/", "../x"):
+            with self.subTest(path=path):
+                self.assertEqual(add(path), ([], error))
+        self.assertEqual(add("old"), (["me/old cloned"], ""))
+        self.assertEqual(add("you/new"), (["me/old cloned", "you/new clone on save"], ""))
+        self.browser.click("#project-form button", "Save")
+        wait_for(lambda: len(self.hub.projects.list_projects()) == 2, timeout=15, what="the project")
+        project = self.hub.projects.list_projects()[1]
+        self.assertEqual((project["name"], project["repos"]), ("old", ["me/old", "you/new"]))
+        vm.add_repos.assert_called_once_with(["you/new"])
+
+        # Another case of a name the VM has is the same repository.
+        self.browser.evaluate("openProjectForm(state.projects.find(p => p.name === 'Other').id), undefined")
+        self.assertEqual(add("Me/Old"), (["me/old cloned"], ""))
+        self.browser.click("#project-form button", "Save")
+        wait_for(lambda: self.hub.projects.list_projects()[0]["repos"] == ["me/old"],
+                 timeout=15, what="the other project")
+
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))
@@ -248,7 +306,7 @@ class UiTest(unittest.TestCase):
                         # A project is offered once it exists, not only while a rule names it.
                         self.browser.evaluate("""fetch('/api/ui/projects', {
                             method: 'POST', headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({name: 'Alpha', directories: [], color: 1}),
+                            body: JSON.stringify({name: 'Alpha', repos: [], color: 1}),
                         }).then(fetchState), undefined""")
                         wait_for(lambda: self.browser.evaluate("state.projects.length"),
                                  timeout=15, what="the project", interval=0.05)

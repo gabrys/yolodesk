@@ -25,7 +25,7 @@ class AgentReportTests(unittest.TestCase):
                 raise SystemExit(0)
 
         workers = ("work_reviews", "work_tmux_shares", "work_tmux_previews",
-                   "work_session_launches", "work_session_directories", "run_every")
+                   "work_session_launches", "run_every")
         for name in workers:
             patcher = patch.object(yolodesk_agent, name)
             patcher.start()

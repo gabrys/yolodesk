@@ -88,6 +88,27 @@ def normalize_agent_hostname(
     return trimmed
 
 
+def normalize_repo_name(raw: Any) -> str:
+    """A GitHub repository as "owner/repo", which is also its path in ~/git."""
+    if not isinstance(raw, str):
+        raise ValueError("Repository must be a string in 'owner/repo' format.")
+    name = raw.strip()
+    if (not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", name)
+            or any(part in (".", "..") for part in name.split("/"))):
+        raise ValueError(f"Invalid repository name: {name!r} (expected 'owner/repo').")
+    return name
+
+
+def normalize_repo_names(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        raise ValueError("Repositories must be a list.")
+    names: dict[str, str] = {}
+    for item in raw:
+        name = normalize_repo_name(item)
+        names.setdefault(name.lower(), name)  # GitHub names are case-insensitive.
+    return list(names.values())
+
+
 def validate_session_metadata(metadata: Any) -> dict[str, Any]:
     if metadata is None:
         return {}
@@ -111,20 +132,3 @@ def session_metadata_title(metadata: Any) -> str:
             if cleaned:
                 return cleaned
     return ""
-
-
-def normalize_custom_directory(path: Any) -> str | None:
-    if (not isinstance(path, str) or not path or len(path) > 4096
-            or any(char in path for char in ("\0", "\r", "\n"))):
-        return None
-    collapsed = re.sub(r"/+", "/", path.strip())
-    parts = collapsed.split("/")
-    if not collapsed or ".." in parts or "." in parts:
-        return None
-    if collapsed in ("~", "~/"):
-        return "~"
-    if collapsed in ("/tmp", "/tmp/"):
-        return "/tmp"
-    if collapsed.startswith(("~/", "/tmp/")):
-        return collapsed.rstrip("/")
-    return None

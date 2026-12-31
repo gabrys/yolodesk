@@ -79,7 +79,7 @@ class UsageApi(ApiHandler):
         payload = self._read_json()
         project = self.hub.projects.add_project(
             name=payload.get("name"),
-            directories=payload.get("directories"),
+            repos=payload.get("repos"),
             color=payload.get("color"),
             hostname=payload.get("hostname"),
         )
@@ -93,7 +93,7 @@ class UsageApi(ApiHandler):
         updated = self.hub.projects.update_project(
             project_id=project_id,
             name=payload.get("name"),
-            directories=payload.get("directories"),
+            repos=payload.get("repos"),
             color=payload.get("color", _UNSET),
             hostname=payload.get("hostname", _UNSET),
         )
