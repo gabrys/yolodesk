@@ -1005,7 +1005,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn(">50% host RAM", page_html)
                 self.assertIn("const VM_SETUP_DEFAULT_RAM_GB = 8;", page_html)
                 self.assertIn("Math.floor(hostRamGb * 0.4)", page_html)
-                self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));", page_html)
+                self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.pi).map(agent => agent.id));", page_html)
                 for agent in ("copilot", "codex", "antigravity", "claude", "maple", "nope", "openrouter"):
                     self.assertIn(f"{{ id: '{agent}'", page_html)
                 self.assertIn("Authorize GitHub in it", page_html)

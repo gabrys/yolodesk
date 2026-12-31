@@ -5281,10 +5281,11 @@ const VM_SETUP_AGENTS = [
   { id: 'codex', label: 'Codex' },
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'claude', label: 'Claude' },
-  { id: 'maple', label: 'Maple (local model)', lowRamLabel: 'Maple (needs 8 GB RAM)', optional: true, minRamGb: 8 },
-  { id: 'nope', label: 'Nope (self-test, always refuses)', optional: true },
+  // Models for Pi, which is always installed.
+  { id: 'maple', label: 'Maple', note: 'Local model, 5.5 GB download', pi: true, minRamGb: 8 },
   // Installs nothing: the setup asks for the API key once the VM runs.
-  { id: 'openrouter', label: 'OpenRouter', optional: true },
+  { id: 'openrouter', label: 'OpenRouter', note: 'Cloud models, needs an API key', pi: true },
+  { id: 'nope', label: 'Nope', note: 'Minimal model that always refuses', pi: true },
 ];
 const VM_SETUP_DEFAULT_RAM_GB = 8;
 let vmSetupRamGb = VM_SETUP_DEFAULT_RAM_GB;
@@ -5296,7 +5297,7 @@ const VM_SIZE_FIELDS = [
 ];
 let vmSetupSizes = { cpus: 4, system_disk_gb: 80, data_disk_gb: 120 };
 let vmSetupAccountsDone = sessionStorage.getItem('vmSetupAccountsDone') === 'true';
-let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
+let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.pi).map(agent => agent.id));
 let vmOnboardingState = '';
 // The running VM's agent has sent its first full report: its host, and the agents installed and
 // signed in there. Kept while the VM runs, so that a late report does not hide a form being filled.
@@ -5319,7 +5320,8 @@ function setVmSetupRam(value) {
     if (!input) continue;
     input.disabled = !vmSetupAgentFits(agent);
     input.checked = vmSetupAgentChosen(agent);
-    input.nextElementSibling.textContent = vmSetupAgentLabel(agent);
+    const note = input.closest('label').querySelector('.setup-agent-note');
+    if (note) note.textContent = vmSetupAgentNote(agent);
   }
 }
 
@@ -5330,8 +5332,18 @@ function vmSetupDefaultRam() {
   return Math.max(1, Math.min(VM_SETUP_DEFAULT_RAM_GB, Math.floor(hostRamGb * 0.4)));
 }
 
-function vmSetupAgentLabel(agent) {
-  return vmSetupAgentFits(agent) ? agent.label : agent.lowRamLabel;
+function vmSetupAgentNote(agent) {
+  return vmSetupAgentFits(agent) ? agent.note : `Needs ${agent.minRamGb} GB of memory, VM has ${vmSetupRamGb} GB`;
+}
+
+function vmSetupAgentHtml(agent) {
+  return `
+          <label class="setup-agent-option">
+            <input type="checkbox" id="setup-agent-${agent.id}"
+              ${vmSetupAgentChosen(agent) ? 'checked' : ''} ${vmSetupAgentFits(agent) ? '' : 'disabled'}
+              onchange="setVmSetupAgent('${agent.id}', this.checked)">
+            <span>${esc(agent.label)}${agent.note ? `<span class="setup-agent-note">${esc(vmSetupAgentNote(agent))}</span>` : ''}</span>
+          </label>`;
 }
 
 // An agent that needs more memory is greyed out; its choice returns with the memory.
@@ -5412,14 +5424,12 @@ function vmOptionsHtml(ramMaxGb, agents) {
       ${VM_SIZE_FIELDS.map(vmSizeSliderHtml).join('')}
       <p class="meta setup-disk-note">Disks are sparse: the size is a limit, not reserved up front. They take space on the host only as the VM writes data.</p>
       <fieldset class="setup-agent-options">
-        <legend>Install coding agents</legend>
-        ${agents.map(agent => `
-          <label class="setup-agent-option">
-            <input type="checkbox" id="setup-agent-${agent.id}"
-              ${vmSetupAgentChosen(agent) ? 'checked' : ''} ${vmSetupAgentFits(agent) ? '' : 'disabled'}
-              onchange="setVmSetupAgent('${agent.id}', this.checked)">
-            <span>${esc(vmSetupAgentLabel(agent))}</span>
-          </label>`).join('')}
+        <legend>Coding agents</legend>
+        ${agents.filter(agent => !agent.pi).map(vmSetupAgentHtml).join('')}
+        <div class="setup-pi" role="group" aria-label="Pi">
+          <label class="setup-agent-option"><input type="checkbox" id="setup-pi" checked disabled><span>Pi</span></label>
+          ${agents.filter(agent => agent.pi).map(vmSetupAgentHtml).join('')}
+        </div>
       </fieldset>
     </div>`;
 }

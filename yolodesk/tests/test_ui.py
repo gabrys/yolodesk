@@ -96,7 +96,7 @@ class UiTest(unittest.TestCase):
         view = wait_for(form, timeout=10, what="the VM settings")
         self.assertEqual(view, {
             "sizes": [4, 40, 100, 120], "labels": ["4", "100 GB", "120 GB"], "max_cpus": 8, "min_disk": 100,
-            "sparse": True, "agents": ["setup-agent-codex"], "message": "",
+            "sparse": True, "agents": ["setup-agent-codex", "setup-pi"], "message": "",
         })
         self.browser.evaluate("""(() => {
             const set = (id, value) => {
@@ -119,7 +119,7 @@ class UiTest(unittest.TestCase):
         self.assertEqual(view["sizes"], [6, 12, 100, 200])
         # The choice made for OpenRouter in the setup is kept.
         self.assertEqual(saved, {"cpus": 6, "ram_gb": 12, "system_disk_gb": 100, "data_disk_gb": 200,
-                                 "install_agents": ["codex", "nope", "openrouter"]})
+                                 "install_agents": ["codex", "openrouter", "nope"]})
 
     def test_project_form_adds_only_repositories(self) -> None:
         # you/new is not cloned yet.
