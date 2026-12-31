@@ -5,6 +5,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -562,6 +563,54 @@ class UiTest(unittest.TestCase):
                     timeout=20, what="the closed session",
                 )
                 self.assertIn("Continue in…", buttons)
+
+    def test_files_are_uploaded_and_linked_at_the_cursor(self) -> None:
+        self.hub.projects.add_project("Demo", [], 1, None)
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate(
+            "typeof state !== 'undefined' && Boolean(state.projects?.length)"), timeout=15, what="the project")
+        self.browser.evaluate("sessionProjectFilter = 'demo'; render()")
+        wait_for(lambda: self.browser.evaluate(
+            "Boolean(document.querySelector('.session-new-prompt-wrap .session-file-btn')?.checkVisibility())"),
+            timeout=15, what="the file button")
+        self.browser.evaluate("""(() => {
+          const field = document.getElementById('new-session-prompt');
+          field.value = 'Fix this now';
+          field.setSelectionRange(8, 8);
+          const canvas = document.createElement('canvas');
+          canvas.width = 3000; canvas.height = 30;
+          canvas.getContext('2d').fillRect(0, 0, 9, 9);
+          canvas.toBlob(blob => addFile(field, new File([blob], 'x.png', { type: 'image/png' })));
+        })()""")
+        text = wait_for(lambda: (value := self.browser.evaluate(
+            "document.getElementById('new-session-prompt').value")) != "Fix this now" and value,
+            timeout=15, what="the image link")
+        match = re.fullmatch(r"Fix this \[image\]\(([0-9a-f]{10})\) now", text)
+        self.assertTrue(match, text)
+        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{match[1]}.png")
+        stored = path.read_bytes()
+        # The PNG header holds the width: larger images are scaled down.
+        self.assertEqual((stored[:4], int.from_bytes(stored[16:20], "big")), (b"\x89PNG", 2000))
+        self.assertEqual(self.browser.evaluate("newSessionDraft"), text)
+
+        def add(content, name):
+            self.browser.evaluate("addFile(document.getElementById('new-session-prompt'),"
+                                  f" new File([{content!r}], {name!r}, {{ type: 'text/csv' }})); 0")
+
+        # Any other file goes unchanged, after the image.
+        add("a,b", "Data 1.csv")
+        text = wait_for(lambda: "[file]" in (value := self.browser.evaluate(
+            "document.getElementById('new-session-prompt').value")) and value, timeout=15, what="the file link")
+        found = re.fullmatch(r"Fix this \[image\]\([0-9a-f]{10}\) \[file\]\(([0-9a-f]{10})\) now", text)
+        self.assertTrue(found, text)
+        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{found[1]}.csv")
+        self.assertEqual(path.read_bytes(), b"a,b")
+
+        add("", "empty.csv")
+        wait_for(lambda: "The file is empty" in self.browser.evaluate(
+            "document.getElementById('session-list-status').textContent"), timeout=15, what="the error")
+        self.assertEqual(self.browser.evaluate("document.getElementById('new-session-prompt').value"), text)
+        self.assertFalse(self.browser.evaluate("document.getElementById('new-session-prompt').readOnly"))
 
     @contextmanager
     def _rules_page(self):

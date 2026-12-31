@@ -99,6 +99,13 @@ they are still running.
   `AGENTS.md` or `README.md` in `~/yolo`: they are read-only, and the agent resets
   them whenever it starts a new session. Deleting a session removes its metadata, but
   not its worktrees; use `git worktree remove`.
+- **Files.** The paperclip button of a message uploads a file of up to 10 MB to Yolodesk and
+  adds `[file](<ID>)` to the text, or `[image](<ID>)` for an image, which is scaled down to
+  2000 px and loses its EXIF data. Before passing the message on, the agent downloads the
+  file to `~/yolo/files/<date>/<ID>.<extension>` and replaces the ID with the path, which the
+  coding agent opens like any other file. The original file name is not sent. If that fails, the message is not sent. Yolodesk deletes its
+  file once the agent has saved the copy. The agent never deletes the copies, so reopened
+  sessions can still open them.
 - **Preview.** While a preview is open, the agent resizes the tmux window to
   100×160. It restores the previous sizing 15 seconds after the last request.
 - **Closing.** Closing a session ends the CLI and discards unsent text. The

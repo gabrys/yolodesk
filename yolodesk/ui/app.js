@@ -111,6 +111,7 @@ async function fetchUsage() {
   }
   renderHeaderUsage();
   renderNewSessionAgentPresets();
+  updateFileButtons();
   if (activeTab === 'usage') render();
 }
 
@@ -1445,6 +1446,7 @@ const ICON_PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 
 const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V4h11v1"/></svg>';
 const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg>';
 const ICON_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+const ICON_PAPERCLIP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11.5-8.8 8.8a5.5 5.5 0 0 1-7.8-7.8l8.8-8.8a3.7 3.7 0 0 1 5.2 5.2l-8.8 8.8a1.8 1.8 0 0 1-2.6-2.6l8.1-8.1"/></svg>';
 const ICON_GRID = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
 const ICON_MORE = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg>';
 
@@ -2207,6 +2209,7 @@ function renderNewSessionAgentPresets() {
 
 function initNewSessionForm() {
   renderNewSessionAgentPresets();
+  updateFileButtons();
   renderNewSessionProjects();
   renderPendingContinueBanner();
   fillNewSessionPrompt(pendingContinueFrom ? continueDraft : newSessionDraft);
@@ -2238,7 +2241,7 @@ function handleNewSessionPromptInput(field) {
 function submitNewSession(event) {
   event.preventDefault();
   const form = event.currentTarget;
-  if (startingSession) return;
+  if (startingSession || document.getElementById('new-session-prompt').readOnly) return;
   if (!sessionReport?.reported_at || Date.now() - sessionReport.reported_at * 1000 >= 120000) {
     sessionActionError = 'The yolodesk agent is not reporting; cannot start a session.';
     render();
@@ -2270,7 +2273,7 @@ function submitNewSession(event) {
   let prompt = String(data.get('prompt') || '');
   if (pendingContinueFrom) {
     metadata.continued_from = pendingContinueFrom;
-    const customPrompt = prompt.trim().replace(/\s+/g, ' ');
+    const customPrompt = prompt.replace(FILE_LINK, '[$1]').trim().replace(/\s+/g, ' ');
     const title = (customPrompt || (pendingContinueFrom.name || '').trim()).slice(0, 240);
     if (title) metadata.title = title;
     const prefix = buildContinueSessionPrefix(pendingContinueFrom);
@@ -2378,7 +2381,7 @@ async function launchSession(action, options = {}) {
       : '';
     const name = action.action === 'resume'
       ? (existing?.name || 'Untitled')
-      : (metaTitle || (action.prompt || '').trim().replace(/\s+/g, ' ').slice(0, 240) || 'New session');
+      : (metaTitle || (action.prompt || '').replace(FILE_LINK, '[$1]').trim().replace(/\s+/g, ' ').slice(0, 240) || 'New session');
     pending = {
       id,
       action: action.action,
@@ -3362,7 +3365,9 @@ function paintSessionScreen(selection, frame, scrollToBottom = false) {
 
 function submitSessionInput(event) {
   event.preventDefault();
-  const text = document.getElementById('session-input').value;
+  const field = document.getElementById('session-input');
+  if (field.readOnly) return;
+  const text = field.value;
   if (selectedSession?.closed) {
     reopenClosedSession(text);
     return;
@@ -3436,6 +3441,111 @@ function resizeSessionInput(field) {
   field.style.height = 'auto';
   const border = field.offsetHeight - field.clientHeight;
   field.style.height = (field.scrollHeight + border) + 'px';
+}
+
+// An uploaded file in a message; the agent replaces the ID with the path of its copy.
+const FILE_LINK = /\[(image|file)\]\([0-9a-f]{10}\)/g;
+const IMAGE_MAX_SIDE = 2000;
+const FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+function renderFileButton(fieldId) {
+  return `<button type="button" class="session-file-btn" data-field="${fieldId}" onclick="pickFile(this.dataset.field)"
+    title="Add a file" aria-label="Add a file">${ICON_PAPERCLIP}</button>`;
+}
+
+function updateFileButtons() {
+  for (const button of document.querySelectorAll('.session-file-btn')) {
+    const field = document.getElementById(button.dataset.field);
+    const unsupported = usage?.files === false && Boolean(sessionReport?.reported_at);
+    button.disabled = Boolean(!field || field.readOnly || unsupported);
+    button.title = unsupported ? 'Update the Yolodesk Agent to add files' : 'Add a file';
+    button.classList.toggle('uploading', Boolean(field?.uploadingFile));
+  }
+}
+
+function pickFile(fieldId) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.onchange = () => {
+    if (picker.files[0]) addFile(document.getElementById(fieldId), picker.files[0]);
+  };
+  picker.click();
+}
+
+// Redrawing drops EXIF data, such as the location, and makes the image small enough for the models.
+// null for other files and for images that this browser cannot read; they are sent unchanged.
+async function prepareImage(file) {
+  let bitmap;
+  try {
+    // SVG is text, which the agents read better than its rendering.
+    if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') return null;
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext('2d');
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const encode = (type, quality) => new Promise(resolve => canvas.toBlob(resolve, type, quality));
+  const lossless = ['image/png', 'image/gif', 'image/webp'].includes(file.type);
+  let blob = lossless ? await encode('image/png') : null;
+  if (!blob || blob.size > FILE_MAX_BYTES) blob = await encode('image/jpeg', 0.9);
+  return blob;
+}
+
+function insertFileLink(field, link) {
+  const { selectionStart: start, selectionEnd: end, value } = field;
+  const text = (/\S$/.test(value.slice(0, start)) ? ' ' : '') + link + (/^\S/.test(value.slice(end)) ? ' ' : '');
+  if (value.length - (end - start) + text.length > field.maxLength) {
+    throw new Error('There is no room for a file in this message.');
+  }
+  field.setRangeText(text, start, end, 'end');
+  field.dispatchEvent(new Event('input'));
+}
+
+async function addFile(field, file) {
+  if (!field || field.disabled || field.readOnly) return;
+  const showError = message => {
+    if (field.id === 'new-session-prompt') {
+      sessionActionError = message;
+      render();
+    } else {
+      document.getElementById('session-share-status').textContent = message;
+    }
+  };
+  showError('');
+  // Read-only also keeps the message from being sent without the file.
+  field.readOnly = true;
+  field.uploadingFile = true;
+  updateFileButtons();
+  let error = '';
+  try {
+    const image = await prepareImage(file);
+    const body = image || file;
+    if (!body.size) throw new Error('The file is empty.');
+    if (body.size > FILE_MAX_BYTES) throw new Error('The file is larger than 10 MB.');
+    const extension = image ? (image.type === 'image/png' ? 'png' : 'jpg') : file.name.match(/\.([^.]+)$/)?.[1] || '';
+    const response = await fetch('/api/ui/files?extension=' + encodeURIComponent(extension), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
+    });
+    // A proxy may refuse a large body with a page of its own.
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Could not upload the file (HTTP ${response.status}).`);
+    if (field.isConnected) insertFileLink(field, `[${image ? 'image' : 'file'}](${result.id})`);
+  } catch (exc) {
+    error = exc.message;
+  }
+  field.readOnly = false;
+  field.uploadingFile = false;
+  updateFileButtons();
+  if (!field.isConnected) return;
+  if (error) showError(error);
+  field.focus({ preventScroll: true });
 }
 
 function handleSessionPromptKey(event) {
@@ -4072,6 +4182,7 @@ function renderSessionsView(app) {
             <textarea id="new-session-prompt" class="session-prompt" name="prompt" aria-label="Initial prompt"
               placeholder="Initial prompt" maxlength="8000" rows="1" enterkeyhint="send"
               onkeydown="handleSessionPromptKey(event)" oninput="handleNewSessionPromptInput(this)"></textarea>
+            ${renderFileButton('new-session-prompt')}
             <button id="new-session-create-btn" type="submit" class="session-create-btn">Create</button>
           </div>
         </form>
@@ -4230,6 +4341,7 @@ function renderSessionsView(app) {
             placeholder="↲ to send · Shift+↲ for a new line"
             onkeydown="handleSessionPromptKey(event)" oninput="resizeSessionInput(this)"
             maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" disabled></textarea>
+          ${renderFileButton('session-input')}
           <div class="session-keys">
             <button type="button" class="session-key-wide" onclick="sendSessionInput({ key: 'TabOnly' })" title="Tab" aria-label="Send Tab">Tab</button>
             <button type="button" class="session-key-glyph" onclick="sendSessionInput({ text: '' })" title="Enter" aria-label="Send Enter"><svg class="key-glyph" viewBox="0 0 10 12" aria-hidden="true"><path d="M8.5 0.75V8.5H1.5M4.5 5.5L1.5 8.5L4.5 11.5"/></svg></button>
@@ -4245,6 +4357,7 @@ function renderSessionsView(app) {
             <button type="button" class="ghost" onclick="toggleSessionCopyMode()" title="Leave copy mode">Done</button>
           </div>
         </form>`;
+    updateFileButtons();
     const draft = takeSessionDraft(selectedSession);
     if (draft) {
       const field = document.getElementById('session-input');

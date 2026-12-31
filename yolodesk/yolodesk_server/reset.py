@@ -14,8 +14,8 @@ DATA_FILES = (
 
 def delete_all_data(rules_path: Path) -> None:
     """Delete all saved data, including the VMs. Downloaded base images are kept: they hold no user data."""
-    vms = rules_path.with_name("vms")
-    if vms.exists():
-        shutil.rmtree(vms)
+    for name in ("vms", "message-files"):
+        if (folder := rules_path.with_name(name)).exists():
+            shutil.rmtree(folder)
     for path in (rules_path, *map(rules_path.with_name, DATA_FILES)):
         path.unlink(missing_ok=True)

@@ -15,6 +15,7 @@ from yolodesk_server.api_usage import UsageApi
 from yolodesk_server.api_vm import VmApi
 from yolodesk_server.approvals import ApprovalHub
 from yolodesk_server.common import SESSION_ID_PATTERN, SESSION_RUNTIMES
+from yolodesk_server.files import FileStore
 from yolodesk_server.mobile import mobile_notifications
 from yolodesk_server.page import render_ui_html
 from yolodesk_server.usage import UsageCache
@@ -126,4 +127,5 @@ def make_handler(
     Handler.vm_manager = vm_manager
     Handler.request_reset = staticmethod(request_reset) if request_reset else None
     Handler.jobs = SessionJobs()
+    Handler.files = FileStore(hub.rules.path.with_name("message-files"))
     return Handler

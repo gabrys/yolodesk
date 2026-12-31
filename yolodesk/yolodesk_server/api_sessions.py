@@ -25,6 +25,9 @@ from yolodesk_server.common import (
     session_metadata_title,
     validate_session_metadata,
 )
+from yolodesk_server.files import FILE_LINK, FILE_MAX_BYTES, FileStore
+
+OLD_AGENT_FILES_ERROR = "Update the Yolodesk Agent on {} to send files."
 
 
 class SessionJobs:
@@ -62,6 +65,41 @@ class SessionJobs:
 
 class SessionsApi(ApiHandler):
     jobs: SessionJobs  # set by make_handler
+    files: FileStore  # set by make_handler
+
+    @route("POST", "/api/ui/files")
+    def _add_file(self) -> None:
+        length = int(self.headers.get("Content-Length") or "0")
+        # Until the body has been read, the connection cannot take another request.
+        self.close_connection = True
+        # A form on another site cannot send this type.
+        if self.headers.get_content_type() != "application/octet-stream":
+            raise ValueError("Expected application/octet-stream")
+        if length <= 0:
+            raise ValueError("The file is empty.")
+        if length > FILE_MAX_BYTES:
+            raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                           f"The file is larger than {FILE_MAX_BYTES // 1024 // 1024} MB.")
+        self.connection.settimeout(60)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError("The file was cut off")
+        self._send_json(HTTPStatus.CREATED, {"id": self.files.save(data, self.query.get("extension", ""))})
+
+    @route("POST", "/api/agent/v1/files/get")
+    def _fetch_file(self) -> None:
+        found = self.files.get(self._read_agent_json().get("id"))
+        if found is None:
+            raise ApiError(HTTPStatus.NOT_FOUND, "file_not_found")
+        extension, data = found
+        self._send_body(data, "application/octet-stream", {
+            "X-File-Extension": extension, "Cache-Control": "no-store",
+        })
+
+    @route("POST", "/api/agent/v1/files/saved")
+    def _file_saved(self) -> None:
+        self.files.delete(self._read_agent_json().get("id"))
+        self._send_json(HTTPStatus.OK, {})
 
     @route("GET", "/api/ui/sessions")
     def _get_sessions(self) -> None:
@@ -249,6 +287,7 @@ class SessionsApi(ApiHandler):
         request = {"id": job_id, "action": action, **data}
         if action != "delete_recent_many":
             request["runtime"] = runtime
+        has_files = FILE_LINK.search(data.get("prompt", ""))
         fingerprint = sha256(json.dumps({**request, "hostname": requested_host}, sort_keys=True).encode()).digest()
         with self.jobs.launch_condition:
             self.jobs.expire_launches()
@@ -321,6 +360,8 @@ class SessionsApi(ApiHandler):
                     status, result = HTTPStatus.ACCEPTED, {"id": duplicate}
                 elif not host_reported or time.time() - host_reported >= 120:
                     status, result = HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Waiting for a fresh session report."}
+                elif has_files and not self.usage.host_accepts_files(target_host):
+                    status, result = HTTPStatus.CONFLICT, {"error": OLD_AGENT_FILES_ERROR.format(target_host)}
                 elif action == "delete_recent_many" and not request["sessions"]:
                     status, result = HTTPStatus.NOT_FOUND, {"error": "These sessions are no longer in the list."}
                 elif action in ("resume", "delete_recent") and matched_row is None:
@@ -344,7 +385,8 @@ class SessionsApi(ApiHandler):
                         self.jobs.launch_jobs[job_id]["session"] = {
                             "runtime": runtime, "cwd": directory, "status": "",
                             "hostname": target_host,
-                            "name": session_metadata_title(meta) or " ".join(prompt.split())[:240] or "New session",
+                            "name": (session_metadata_title(meta)
+                                     or " ".join(FILE_LINK.sub(r"[\1]", prompt).split())[:240] or "New session"),
                             "metadata": meta,
                         }
                     self.jobs.launch_condition.notify_all()
@@ -490,6 +532,8 @@ class SessionsApi(ApiHandler):
                     or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text)):
                 raise ValueError("Enter up to 1024 characters of terminal input.")
             text.encode("utf-8")
+            if FILE_LINK.search(text) and not self.usage.host_accepts_files(target_host):
+                raise ApiError(HTTPStatus.CONFLICT, OLD_AGENT_FILES_ERROR.format(target_host))
             action = {"text": text}
         with self.jobs.preview_condition:
             self.jobs.prune_previews()
@@ -505,6 +549,8 @@ class SessionsApi(ApiHandler):
                 result = job.get("result")
                 if result and "screen" in result:
                     status = HTTPStatus.OK
+                elif result and result.get("not_sent"):
+                    status, result = HTTPStatus.SERVICE_UNAVAILABLE, {"error": result["not_sent"]}
                 else:
                     status, result = HTTPStatus.SERVICE_UNAVAILABLE, {
                         "error": "Could not confirm input. Check the terminal before sending again.",
@@ -538,6 +584,9 @@ class SessionsApi(ApiHandler):
                     status, response = HTTPStatus.NOT_FOUND, {"error": "Terminal preview expired."}
                 elif payload.get("failed") is True:
                     job["result"] = {"error": "The agent could not capture this pane."}
+                    not_sent = payload.get("not_sent")
+                    if isinstance(not_sent, str):
+                        job["result"]["not_sent"] = not_sent[:200]
                     status, response = HTTPStatus.OK, {}
                 elif (type(cols) is int and type(rows) is int and isinstance(screen, str)
                       and 1 <= cols <= 1000 and 1 <= rows <= 1000 and cols * rows <= 100000

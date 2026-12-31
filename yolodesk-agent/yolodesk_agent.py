@@ -5,6 +5,9 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import date
+from functools import partial
+import http.client
 import json
 import logging
 import os
@@ -42,6 +45,9 @@ PREVIEW_SIZE = ("100", "160")
 PING_INTERVAL = 30 * 60
 CLEANUP_INTERVAL = 6 * 60 * 60
 CLEANUP_INITIAL_DELAY = 5 * 60
+# A file in a message from Yolodesk; same as in yolodesk_server/files.py.
+FILE_LINK = re.compile(r"\[(image|file)\]\(([0-9a-f]{10})\)")
+FILE_MAX_BYTES = 10 * 1024 * 1024
 # Agent -> (CLI, cheap model on the agent's quota). agy targets are pinged
 # only while their quota (found by model) has a window to start.
 PING_TARGETS = {
@@ -75,6 +81,7 @@ def build_report(usage):
         "sessions": local_sessions.collect(),
         "local_models": local_models(),
         "runtimes": installed_runtimes(),
+        "files": True,  # add_message_files()
         **(usage or {"usage_measured_at": None, "providers": {}}),
     }
 
@@ -152,6 +159,62 @@ def work_reviews(base_url, credentials):
         if job is not None:
             result = review_job(job)
             submit_result(opener, f"{jobs_url}/{job['id']}/result", credentials, result)
+
+
+class FileError(ValueError):
+    """A file of a message could not be fetched, so the message was not sent."""
+
+
+def files_directory():
+    # In the workspace root, which the bundled rules let agents read.
+    return local_sessions.WORKSPACE_ROOT / "files"
+
+
+def fetch_file(base_url, credentials, file_id):
+    """Path of a local copy of the file."""
+    copy = next(files_directory().glob(f"????-??-??/{file_id}*"), None)
+    if copy:
+        return copy
+    request = Request(
+        f"{base_url}/api/agent/v1/files/get", data=json.dumps({"id": file_id}).encode(), method="POST",
+        headers={**credentials, "Content-Type": "application/json"},
+    )
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=5) as response:
+            extension = response.headers.get("X-File-Extension", "")
+            data = response.read(FILE_MAX_BYTES + 1)
+    except HTTPError as exc:
+        exc.close()
+        reason = "it is not on the server, add it again" if exc.code == 404 else f"HTTP {exc.code}"
+        raise FileError(f"Could not fetch file {file_id}: {reason}. The message was not sent.") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise FileError(f"Could not fetch file {file_id}. The message was not sent.") from exc
+    if not re.fullmatch(r"[a-z0-9]{0,10}", extension) or len(data) > FILE_MAX_BYTES:
+        raise FileError(f"File {file_id} is not valid. The message was not sent.")
+    directory = files_directory() / date.today().isoformat()
+    path = directory / (f"{file_id}.{extension}" if extension else file_id)
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temp = directory / f".{file_id}.{secrets.token_hex(4)}"
+        temp.write_bytes(data)
+        temp.replace(path)
+    except OSError as exc:
+        raise FileError(f"Could not save file {file_id}. The message was not sent.") from exc
+    try:
+        # The server no longer needs its file.
+        request_json(build_opener(NoRedirect()), f"{base_url}/api/agent/v1/files/saved", credentials,
+                     {"id": file_id}, method="POST", timeout=3)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        logging.warning("Could not delete file %s from the server: %s", file_id, exc)
+    return path
+
+
+def add_message_files(base_url, credentials, text):
+    """Download the files of a message and link it to them, so that coding agents can open them.
+
+    Images are links too, not `![image](…)`: CLIs take a message that starts with ! as a shell command."""
+    paths = {file_id: fetch_file(base_url, credentials, file_id) for _, file_id in set(FILE_LINK.findall(text))}
+    return FILE_LINK.sub(lambda match: f"[{match[1]}]({paths[match[2]]})", text)
 
 
 def relay_yscript(base_url, credentials, request):
@@ -453,6 +516,8 @@ Each directory belongs to one agent session and is named after its ID.
 `ysession.json` holds the session's metadata (project, title); the rest is its
 git worktrees and working files. Unmerged work may exist only here, so check
 `git status` and `git log` before deleting anything.
+
+`files` holds files sent in messages from Yolodesk, by day.
 """
 
 
@@ -711,7 +776,7 @@ def installed_runtimes():
     return [runtime for runtime in RUNTIME_COMMANDS if runtime_executable(runtime)]
 
 
-def launch_session(job):
+def launch_session(job, add_files=lambda text: text):
     action, runtime, job_id = (job.get(key) for key in ("action", "runtime", "id"))
     if runtime not in RUNTIME_COMMANDS or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
         raise ValueError("Invalid session launch.")
@@ -757,6 +822,7 @@ def launch_session(job):
         if prompt not in (None, ""):
             if not isinstance(prompt, str) or len(prompt) > 8000 or "\0" in prompt:
                 raise ValueError("Invalid initial prompt.")
+            prompt = add_files(prompt)
             args.extend({
                 "codex": ["--", prompt],
                 "claude": ["--", prompt],
@@ -769,6 +835,7 @@ def launch_session(job):
         model = launch_model(job)
         if not isinstance(prompt, str) or len(prompt) > 8000 or "\0" in prompt:
             raise ValueError("Invalid initial prompt.")
+        prompt = add_files(prompt)
         metadata, _ = validate_session_metadata(job.get("metadata"))
         if metadata and model is not None:
             # agy saves this JSON itself, so it must carry the model too.
@@ -958,7 +1025,7 @@ def work_session_launches(base_url, credentials):
                 elif job["action"] == "close":
                     result = close_session(job)
                 else:
-                    result = launch_session(job)
+                    result = launch_session(job, partial(add_message_files, base_url, credentials))
             except ValueError as exc:
                 result = {"error": str(exc)}
             except (OSError, RuntimeError, subprocess.SubprocessError, sqlite3.Error):
@@ -1201,7 +1268,7 @@ def send_tmux_text(target, text):
     preview_tmux("send-keys", "-t", target, "Enter")
 
 
-def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None):
+def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None, add_files=lambda text: text):
     target = active_tmux_target(pane)
     identity = preview_tmux(
         "display-message", "-p", "-t", target,
@@ -1223,6 +1290,7 @@ def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None)
             raise ValueError("The tmux pane is no longer accepting input")
         if not isinstance(text, str) or len(text) > 1024 or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
             raise ValueError("Invalid terminal input")
+        text = add_files(text)
     if sizes.renew(server, window, width, height, mode):
         # Let interactive applications react to the resize before taking a snapshot.
         time.sleep(0.15)
@@ -1261,6 +1329,7 @@ def work_tmux_previews(base_url, credentials, sizes):
                 result = {"id": job_id, **capture_tmux_pane(
                     job["pane"], sizes, text=job.get("text"), key=job.get("key"),
                     expected_target=job.get("target"),
+                    add_files=partial(add_message_files, base_url, credentials),
                 )}
                 if len(json.dumps(result)) > 256 * 1024:
                     raise ValueError("Terminal preview exceeds the payload limit")
@@ -1269,6 +1338,8 @@ def work_tmux_previews(base_url, credentials, sizes):
                 logging.warning("Tmux preview failed for pane %s: %s%s", job.get("pane"),
                                 f"{type(exc).__name__}: {exc}", f" ({detail})" if detail else "")
                 result = {"id": job_id, "failed": True}
+                if isinstance(exc, FileError):
+                    result["not_sent"] = str(exc)
             request_json(opener, endpoint, credentials, result, method="POST")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if isinstance(exc, HTTPError):

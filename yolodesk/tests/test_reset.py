@@ -61,6 +61,7 @@ class ResetServerTest(unittest.TestCase):
         self.request("POST", "/api/ui/projects", {"name": "Old", "repos": [], "color": 1})
         kept = {"images/base.qcow2", "someone-elses.txt"}
         for name in (*kept, "vms/default/data.qcow2", "vms/default/secrets/auth-vault.json", "openrouter.json",
+                     "message-files/2026-01-01/0a1b2c3d4e.png",
                      "history.jsonl", "queue.json", "rule-hits.json"):
             path = self.data / name
             path.parent.mkdir(parents=True, exist_ok=True)

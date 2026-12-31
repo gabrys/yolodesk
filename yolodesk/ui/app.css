@@ -308,6 +308,22 @@
   }
   .session-continue-pill button:hover { color: #ffa198; }
   .session-new-prompt-wrap { position: relative; }
+  /* In the prompt's bottom left corner, beside its last line. */
+  .session-file-btn {
+    position: absolute; left: 5px; bottom: 5px; width: 28px; height: 28px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
+  }
+  .session-input .session-file-btn { left: 11px; bottom: 11px; }
+  .session-file-btn:hover:enabled { background: #30363d; color: var(--text); }
+  .session-file-btn:disabled, .session-prompt:disabled ~ .session-file-btn { opacity: 0.4; cursor: not-allowed; }
+  .session-prompt:disabled ~ .session-file-btn { pointer-events: none; }
+  .session-file-btn svg {
+    width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .session-file-btn.uploading svg { animation: file-uploading 1s ease-in-out infinite alternate; }
+  @keyframes file-uploading { to { opacity: 0.25; } }
   .session-create-btn {
     position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
     display: none; align-items: center; justify-content: center;
@@ -735,7 +751,7 @@
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled ~ .session-reopen-key { display: block; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled { padding-right: 90px; }
   .session-prompt {
-    display: block; width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px;
+    display: block; width: 100%; padding: 8px 8px 8px 38px; border: 1px solid var(--border); border-radius: 6px;
     max-height: min(calc(10lh + 18px), 30dvh); overflow-y: auto; resize: none;
     background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 20px;
   }

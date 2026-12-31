@@ -354,6 +354,7 @@ class UsageCache:
             host_state: dict[str, Any] = {
                 "measured_at": measured_at, "usage_measured_at": usage_measured_at, "providers": records,
                 "local_models": local_models, "runtimes": runtimes, "openrouter_models": openrouter_models,
+                "files": data.get("files") is True,
             }
             if sessions is not None:
                 host_state["sessions"] = [
@@ -440,6 +441,11 @@ class UsageCache:
                 for hostname, host_state in self._state.get("hosts", {}).items()
                 if "sessions" in host_state
             }
+
+    def host_accepts_files(self, hostname: str) -> bool:
+        """Whether the host's agent is new enough to put files into messages."""
+        with self._lock:
+            return bool(self._state.get("hosts", {}).get(hostname, {}).get("files"))
 
     def known_hosts(self) -> list[str]:
         with self._lock:
@@ -576,6 +582,7 @@ class UsageCache:
             "data": {"providers": providers} if providers else None,
             "local_models": local_models,
             "runtimes": runtimes,
+            "files": any(host_state.get("files") for host_state in active),
             "error": None if providers else "Waiting for the first measurement from Yolodesk Agent",
             "updated_at": datetime.fromtimestamp(newest, timezone.utc).isoformat() if newest else None,
             "loading": False,
