@@ -751,8 +751,8 @@
   }
   .session-reopen-key:hover { background: #30363d; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled ~ .session-reopen-key { display: block; }
-  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled { padding-right: 116px; }
-  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled ~ .session-file-btn { right: 88px; }
+  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled { padding-right: 90px; }
+  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled ~ .session-file-btn { display: none; }
   .session-prompt {
     display: block; width: 100%; padding: 8px 38px 8px 8px; border: 1px solid var(--border); border-radius: 6px;
     max-height: min(calc(10lh + 18px), 30dvh); overflow-y: auto; resize: none;
