@@ -804,14 +804,16 @@ def command_tokens_and_prefixes(
 
 
 def exact_command_pattern(command: str, directories: Directories | None = None) -> str:
-    """The rule text that matches just this command (a `*` in it stays a wildcard)."""
+    """The rule text that matches just this command (a `*` in it stays a wildcard), but with
+    arguments below the session directory as `<workdir>/*`, like the prefixes to pick."""
     try:
         parts = parse_shell_command(command, allow_assignment=True)
     except ValueError:
         return ""
     if len(parts) != 1:
         return ""
-    return _join_pattern([shorten_directories(word, directories) for word in parts[0].words])
+    words = [shorten_directories(word, directories) for word in parts[0].words]
+    return _join_pattern([_generalize_workdir(word) if i else word for i, word in enumerate(words)])
 
 
 def suggest_command_prefixes(command: str) -> list[str]:

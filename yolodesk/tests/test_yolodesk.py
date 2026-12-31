@@ -2944,7 +2944,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(first["command_prefixes"][2:], [
             "zed -C <workdir>/* *", "zed -C <workdir>/* --out=<workdir>/* *",
             "zed -C <workdir>/* --out=<workdir>/* commit *"])
-        self.assertEqual(first["rule_text"], "zed -C <workdir>/app/x --out=<workdir>/log commit")
+        self.assertEqual(first["rule_text"], "zed -C <workdir>/* --out=<workdir>/* commit")
         waiting = request("b", command=f"zed -C {b}/app commit")
         self.hub.decide_request(first["id"], "approved", allow_always="prefix", prefix="zed -C <workdir>/* *")
         # The rule covers each session in its own directory only.

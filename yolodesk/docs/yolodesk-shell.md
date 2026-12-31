@@ -81,7 +81,7 @@ So `git -C <workdir>/* commit *` lets every session commit, but only in its own 
 Request cards offer the tokens in place of these paths and highlight the paths in the
 command. In the arguments of a command, a path below the session directory is offered as
 `<workdir>/*`, so that a rule for `git -C <workdir>/my-worktree commit` also covers other
-worktrees; type the rule (Free-form) to name the exact path. A rule with a token matches nothing when the directory
+worktrees. Free-form suggests the same; type the path there to name it exactly. A rule with a token matches nothing when the directory
 is not known, as in sessions without a workspace. The project comes from the session's metadata file, which
 agents can edit, so an agent could switch `<gitdir>` to the repositories of another
 project; `<workdir>` cannot be changed this way. As in other
