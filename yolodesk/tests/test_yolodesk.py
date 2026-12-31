@@ -2798,6 +2798,7 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /w/r commit -m x", "allow"), ("git -C /g commit -m x", "ask"),
             ("git -C /w/r rebase main", "allow"), ("git -C /g rebase main", "ask"),
             ("git -C /w/r rebase -x id main", "ask"), ("git -C /w/r rebase --exec=id main", "ask"),
+            ("env -C /w/r", "allow"), ("env -C /w/r rm x", None), ("env -C /other", None),
             ("git -C /w/r grep -Oid x", "ask"), ("git -C /g grep --open-files-in-pager=id x", "ask"),
         ):
             with self.subTest(command=command):
