@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -14,11 +14,14 @@ import uuid
 
 from yolodesk_server.common import utc_now_iso
 from yolodesk_server.shell import (
+    DIRECTORY_TOKENS,
+    Directories,
     UnsupportedShell,
     _command_matches_prefix,
     _match_token_sequence,
     _match_token_wildcard,
     command_has_yscript,
+    expand_directories,
     extract_reviewable_python_script,
     parse_shell_command,
 )
@@ -146,9 +149,14 @@ class Rule:
             pass
         return False
 
-    def matches(self, tool: str, arguments: dict[str, Any]) -> bool:
+    def matches(self, tool: str, arguments: dict[str, Any], directories: Directories | None = None) -> bool:
+        """`directories` are what `<workdir>` and `<gitdir>` stand for in this request."""
         tool = canonical_tool(tool)
         command = arguments.get("command") or arguments.get("CommandLine")
+        if (self.kind in {"command_prefix", "path_prefix"}
+                and any(token in self.prefix for token in DIRECTORY_TOKENS)):
+            return any(replace(self, prefix=prefix).matches(tool, arguments)
+                       for prefix in expand_directories(self.prefix, directories))
         if (self.action == "allow" and isinstance(command, str)
                 and extract_reviewable_python_script(command) is not None):
             return False
@@ -356,7 +364,7 @@ class RuleStore:
 
     def match(
         self, tool: str, arguments: dict[str, Any], record_hit: bool = True,
-        project: str = "", session: str = "",
+        project: str = "", session: str = "", directories: Directories | None = None,
     ) -> Rule | None:
         """The most specific matching rule wins; on equal specificity a session
         rule beats a project rule, which beats one for everywhere, then deny
@@ -371,7 +379,7 @@ class RuleStore:
             best: Rule | None = None
             best_key: tuple[tuple[int, int], int, int] | None = None
             for rule in (*self._rules, *self._bundled):
-                if rule.in_scope(project, session) and rule.matches(tool, arguments):
+                if rule.in_scope(project, session) and rule.matches(tool, arguments, directories):
                     scope_rank = 2 if rule.session else 1 if rule.project else 0
                     key = (rule_specificity(rule), scope_rank, _ACTION_PRIORITY.get(rule.action, 0))
                     if best_key is None or key > best_key:

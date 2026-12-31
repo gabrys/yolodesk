@@ -2862,6 +2862,49 @@ class YolodeskTest(unittest.TestCase):
         reloaded.delete_session_rules({"S1"})
         self.assertEqual([(r["project"], r["session"]) for r in reloaded.list_rules()], [("Gamma", "")])
 
+    def test_directory_tokens_in_rules(self) -> None:
+        self.hub.projects.add_project("Alpha", ["me/app", "me/lib"], 1)
+        ids = {name: f"{i}" * 8 + "-0000-0000-0000-000000000000" for i, name in enumerate("abc", 1)}
+        workspaces = {ids["a"]: f"/home/u/yolo/{ids['a']}", ids["b"]: f"/home/u/yolo/{ids['b']}",
+                      ids["c"]: "/home/u"}  # not the workspace of this session
+
+        def request(session: str, tool: str = "Bash", **arguments: str) -> dict:
+            metadata = {"project": "alpha", "workspace": workspaces[ids[session]]}
+            with mock.patch.object(self.hub, "_session_metadata", return_value=metadata):
+                return self.hub.create_request(
+                    {"tool": tool, "arguments": arguments, "context": {"session_id": ids[session]}},
+                    f"dirs-{time.monotonic_ns()}")[0]
+
+        a, b = workspaces[ids["a"]], workspaces[ids["b"]]
+        first = request("a", command=f"zed -C {a}/app/x --out={a}/log commit")
+        self.assertEqual(first["command_tokens"],
+                         ["zed", "-C", "<workdir>", "/app", "/x", "--out=<workdir>/log", "commit"])
+        self.assertEqual(first["command_prefixes"][2:4], ["zed -C <workdir>/* *", "zed -C <workdir>/app/* *"])
+        self.assertEqual(first["rule_text"], "zed -C <workdir>/app/x --out=<workdir>/log commit")
+        waiting = request("b", command=f"zed -C {b}/app commit")
+        self.hub.decide_request(first["id"], "approved", allow_always="prefix", prefix="zed -C <workdir>/* *")
+        # The rule covers each session in its own directory only.
+        self.assertEqual(self.hub.get_request(waiting["id"])["status"], "approved")
+        for session, command, status in (
+            ("a", f"zed -C {a} status", "approved"),
+            ("a", f"zed -C {b} status", "pending"),
+            ("a", f"zed -C {a}2 status", "pending"),
+            ("a", "zed -C '<workdir>' status", "pending"),
+            ("c", "zed -C /home/u status", "pending"),
+            ("c", f"zed -C /home/u/yolo/{ids['c']} status", "pending"),
+        ):
+            with self.subTest(session=session, command=command):
+                self.assertEqual(request(session, command=command)["status"], status)
+
+        # <gitdir> is any repository of the project; file tools use the tokens too.
+        edit = request("a", "Edit", file_path="/home/u/git/me/app/src/x.py")
+        self.assertEqual(edit["command_tokens"], ["<gitdir>", "/src", "/x.py"])
+        self.assertEqual(edit["command_prefixes"][0], "<gitdir>/*")
+        self.hub.decide_request(edit["id"], "approved", allow_always="prefix", prefix="<gitdir>/*")
+        for path, status in (("lib/y", "approved"), ("app-2/y", "pending")):
+            with self.subTest(path=path):
+                self.assertEqual(request("b", "Edit", file_path=f"/home/u/git/me/{path}")["status"], status)
+
     def test_rule_scope_must_be_known_and_typed_rule_must_match(self) -> None:
         request = self._scoped_request("zed a", "")
         for body in ({"scope": "project"}, {"scope": "session"}, {"scope": "bad"}, {"prefix": "other *"}):

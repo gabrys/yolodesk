@@ -71,6 +71,20 @@ bundled rule `python3 -I <yscript>` allows runs without arguments;
 `python3 -I <yscript> --verbose` would also allow that one argument, for every
 accepted script. A rule never replaces the acceptance of the script itself.
 
+Two more tokens stand for directories, in command and path rules:
+
+- `<workdir>` is the directory of the session that sent the request, `~/yolo/<session ID>`,
+  where it keeps its worktrees;
+- `<gitdir>` is the clone in `~/git` of any repository configured for the session's project.
+
+So `git -C <workdir>/* commit *` lets every session commit, but only in its own directory.
+Request cards offer the tokens in place of these paths, e.g. `<workdir>/some/path`, and
+highlight the paths in the command. A rule with a token matches nothing when the directory
+is not known, as in sessions without a workspace. The project comes from the session's metadata file, which
+agents can edit, so an agent could switch `<gitdir>` to the repositories of another
+project; `<workdir>` cannot be changed this way. As in other
+rules, paths are compared as text: `..` and symbolic links are not resolved.
+
 Direct calls (`python3 /tmp/x.py`), shell scripts in these directories and code
 piped into Python or a shell are rejected with a hint, ahead of all rules. This
 detection is a convenience: a call it misses goes through the ordinary rules.

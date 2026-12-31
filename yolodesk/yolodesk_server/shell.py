@@ -672,8 +672,59 @@ def command_has_yscript(command: str) -> bool:
         return False
 
 
+# In rules, these stand for the directory of the session a request comes from and for the
+# repositories of its project. Directories: {token: [absolute path, ...]}.
+WORKDIR_TOKEN = "<workdir>"
+GITDIR_TOKEN = "<gitdir>"
+DIRECTORY_TOKENS = (WORKDIR_TOKEN, GITDIR_TOKEN)
+Directories = dict[str, list[str]]
+
+
+def expand_directories(pattern: str, directories: Directories | None) -> list[str]:
+    """The pattern with its directory tokens replaced, once for each directory they may
+    stand for; none when a directory is not known."""
+    patterns = [pattern]
+    for token in DIRECTORY_TOKENS:
+        if token in pattern:
+            patterns = [p.replace(token, path) for p in patterns for path in (directories or {}).get(token, [])]
+    return patterns
+
+
+def shorten_directories(word: str, directories: Directories | None) -> str:
+    """The word with known directories replaced by their tokens, also after `--option=`."""
+    for token, paths in (directories or {}).items():
+        for path in paths:
+            word = re.sub(rf"(?:^|(?<=[=:,])){re.escape(path)}(?=/|$)", token, word)
+    return word
+
+
+def _join_pattern(words: list[str]) -> str:
+    """shlex.join, but without quoting a word just because of the tokens of rules."""
+    stand_ins = {token: f"yolodesk.token.{i}" for i, token in enumerate(DIRECTORY_TOKENS)}
+    for token, stand_in in stand_ins.items():
+        words = [word.replace(token, stand_in) for word in words]
+    text = shlex.join(words).replace(shlex.quote(YSCRIPT_TOKEN), YSCRIPT_TOKEN)
+    for token, stand_in in stand_ins.items():
+        text = text.replace(stand_in, token)
+    return text
+
+
+def path_tokens_and_prefixes(path: str, directories: Directories | None = None) -> tuple[list[str], list[str]]:
+    """Return (tokens, wildcard prefixes) of a file path for interactive prefix selection."""
+    tokens = _split_word_segments(shorten_directories(path, directories))
+    prefixes = []
+    acc = ""
+    for token in tokens:
+        acc += token
+        prefixes.append(acc + "*" if acc.endswith("/") else acc + "/*")
+    return tokens, prefixes
+
+
 def _split_word_segments(word: str) -> list[str]:
-    """Split /paths and http(s)://URLs into slash-prefixed segments."""
+    """Split /paths, <workdir>/paths and http(s)://URLs into slash-prefixed segments."""
+    for token in DIRECTORY_TOKENS:
+        if word.startswith(token + "/"):
+            return [token, *re.findall(r"/[^/]*", word[len(token):])]
     if word.startswith(("http://", "https://")):
         idx = word.find("://")
         scheme = word[: idx + 2]  # e.g. "http:/" or "https:/"
@@ -700,7 +751,9 @@ def _with_trailing_wildcard(prefix: str) -> str:
     return p + " *"
 
 
-def command_tokens_and_prefixes(command: str) -> tuple[list[str], list[str]]:
+def command_tokens_and_prefixes(
+    command: str, directories: Directories | None = None,
+) -> tuple[list[str], list[str]]:
     """Return (tokens, shlex-joined wildcard prefixes) for interactive prefix selection."""
     if not command or not command.strip():
         return [], []
@@ -708,14 +761,14 @@ def command_tokens_and_prefixes(command: str) -> tuple[list[str], list[str]]:
         parts = parse_shell_command(command, allow_assignment=True)
         if len(parts) != 1:
             return [], []
-        words = parts[0].words
+        words = [shorten_directories(word, directories) for word in parts[0].words]
     except ValueError:
         return [], []
     if parts[0].assignments:
         name, _, value = words[0].partition("=")
         if not value:
             return [f"{name}="], [f"{name}="]
-        return [f"{name}=", value], [f"{name}=*", shlex.quote(words[0])]
+        return [f"{name}=", value], [f"{name}=*", _join_pattern(words[:1])]
     if not words:
         return [], []
 
@@ -728,13 +781,12 @@ def command_tokens_and_prefixes(command: str) -> tuple[list[str], list[str]]:
         for seg in segs:
             acc += seg
             tokens.append(seg)
-            prefix = shlex.join([*prior_words, acc]).replace(shlex.quote(YSCRIPT_TOKEN), YSCRIPT_TOKEN)
-            prefixes.append(_with_trailing_wildcard(prefix))
+            prefixes.append(_with_trailing_wildcard(_join_pattern([*prior_words, acc])))
         prior_words.append(word)
     return tokens, prefixes
 
 
-def exact_command_pattern(command: str) -> str:
+def exact_command_pattern(command: str, directories: Directories | None = None) -> str:
     """The rule text that matches just this command (a `*` in it stays a wildcard)."""
     try:
         parts = parse_shell_command(command, allow_assignment=True)
@@ -742,7 +794,7 @@ def exact_command_pattern(command: str) -> str:
         return ""
     if len(parts) != 1:
         return ""
-    return shlex.join(parts[0].words).replace(shlex.quote(YSCRIPT_TOKEN), YSCRIPT_TOKEN)
+    return _join_pattern([shorten_directories(word, directories) for word in parts[0].words])
 
 
 def suggest_command_prefixes(command: str) -> list[str]:
@@ -770,7 +822,7 @@ def suggest_command_prefixes(command: str) -> list[str]:
 
 
 def _is_path_or_url_prefix(token: str) -> bool:
-    return token.startswith(("/", "http:/", "https:/"))
+    return token.startswith(("/", "http:/", "https:/", *DIRECTORY_TOKENS))
 
 
 def _match_token_wildcard(pattern_tok: str, actual_tok: str) -> bool:

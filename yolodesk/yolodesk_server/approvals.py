@@ -21,6 +21,7 @@ import uuid
 from yolodesk_server.aap import TERMINAL_STATUSES, aap_approval_expires_at
 from yolodesk_server.common import (
     AGENT_PRESETS,
+    SESSION_ID_PATTERN,
     SESSION_MODEL_PATTERN,
     _iso_to_datetime,
     parse_timeout_seconds,
@@ -32,17 +33,21 @@ from yolodesk_server.projects import ProjectStore
 from yolodesk_server.reviewers import choose_review_agent, normalize_review, review_history, run_python_review
 from yolodesk_server.rules import Rule, RuleStore, merge_labels, rule_decision_reason, rule_label
 from yolodesk_server.shell import (
+    GITDIR_TOKEN,
+    WORKDIR_TOKEN,
+    Directories,
     ShellCommand,
     UnsupportedShell,
     YscriptWord,
-    _split_word_segments,
     command_tokens_and_prefixes,
     exact_command_pattern,
     extract_reviewable_python_script,
     is_reviewable_python_script,
     parse_shell_command,
     part_directories,
+    path_tokens_and_prefixes,
     runs_unpinned_code,
+    shorten_directories,
     suggest_command_prefixes,
     temp_script_error,
 )
@@ -231,7 +236,8 @@ class ApprovalHub:
             context = {}
         timeout_sec = parse_timeout_seconds(payload.get("timeout"))
         project, agent_preset = self._request_session(context)
-        scope = {"project": project, "session": self._session_id(context)}
+        known_dirs = self._request_directories(context, project)
+        scope = {"project": project, "session": self._session_id(context), "directories": known_dirs}
 
         with self._cond:
             if idempotency_key in self._idempotency:
@@ -281,7 +287,7 @@ class ApprovalHub:
                     sc_ask_id = None
                     if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
                         sc_rule, sc_ask_id = None, sc_rule.id
-                    sc_tokens, sc_prefixes = command_tokens_and_prefixes(sc)
+                    sc_tokens, sc_prefixes = command_tokens_and_prefixes(sc, known_dirs)
                     if sc_rule is not None and sc_rule.action == "allow":
                         allow_labels.add(rule_label(sc_rule))
                         sc_status = "approved"
@@ -300,7 +306,7 @@ class ApprovalHub:
                             "status": sc_status,
                             "command_tokens": sc_tokens,
                             "command_prefixes": sc_prefixes,
-                            "rule_text": exact_command_pattern(sc),
+                            "rule_text": exact_command_pattern(sc, known_dirs),
                             "python_script": extract_reviewable_python_script(sc),
                             "review": None,
                             "rule_id": sc_rule.id if sc_rule else None,
@@ -356,15 +362,9 @@ class ApprovalHub:
             path_val = _extract_path_arg(arguments)
             path_mode: str | None = None
             if has_cmd:
-                cmd_tokens, cmd_prefixes = command_tokens_and_prefixes(cmd_str)
+                cmd_tokens, cmd_prefixes = command_tokens_and_prefixes(cmd_str, known_dirs)
             elif isinstance(path_val, str) and path_val.strip():
-                segs = _split_word_segments(path_val.strip())
-                cmd_tokens = segs
-                cmd_prefixes = []
-                acc = ""
-                for seg in segs:
-                    acc += seg
-                    cmd_prefixes.append(acc + "*" if acc.endswith("/") else acc + "/*")
+                cmd_tokens, cmd_prefixes = path_tokens_and_prefixes(path_val.strip(), known_dirs)
                 path_mode = _path_tool_level(tool) or "ro"
             else:
                 cmd_tokens, cmd_prefixes = [], []
@@ -388,7 +388,8 @@ class ApprovalHub:
                 "command_tokens": cmd_tokens,
                 "command_prefixes": cmd_prefixes,
                 # Suggested when the user types a rule instead of picking a prefix.
-                "rule_text": exact_command_pattern(cmd_str) if has_cmd else (path_val or "").strip(),
+                "rule_text": (exact_command_pattern(cmd_str, known_dirs) if has_cmd
+                              else shorten_directories((path_val or "").strip(), known_dirs)),
                 "subcommands": subcommands,
                 "python_script": extract_reviewable_python_script(cmd_str) if (has_cmd and not subcommands) else None,
                 "path_mode": path_mode,
@@ -399,6 +400,8 @@ class ApprovalHub:
             }
             if len(shell_parts) == 1:
                 record["one_time"] = runs_unpinned_code(shell_parts[0], directories[0])
+            if known_dirs:
+                record["directories"] = known_dirs
             if project:
                 record["project"] = project
             if agent_preset:
@@ -688,7 +691,8 @@ class ApprovalHub:
         governs, i.e. where it is the rule RuleStore.match picks."""
 
         def governs(tool: str, arguments: dict[str, Any]) -> bool:
-            winner = self.rules.match(tool, arguments, record_hit=False, **self._record_scope(other))
+            winner = self.rules.match(tool, arguments, record_hit=False, **self._record_scope(other),
+                                      directories=other.get("directories"))
             return winner is not None and winner.id == rule.id
 
         status = "approved" if rule.action == "allow" else "denied"
@@ -746,7 +750,7 @@ class ApprovalHub:
     @staticmethod
     def _covers(rule: Rule | None, record: dict[str, Any], target_sub: dict[str, Any] | None) -> bool:
         args = {"command": target_sub["command"]} if target_sub is not None else record["arguments"]
-        return rule is not None and rule.matches(record["tool"], args)
+        return rule is not None and rule.matches(record["tool"], args, record.get("directories"))
 
     def decide_request(
         self,
@@ -1114,6 +1118,25 @@ class ApprovalHub:
             project.strip()[:200] if isinstance(project, str) else "",
             agent_preset if isinstance(agent_preset, str) and agent_preset in self.agent_presets() else "",
         )
+
+    def _request_directories(self, context: dict[str, Any], project: str) -> Directories:
+        """What `<workdir>` and `<gitdir>` stand for in rules: ~/yolo/<session ID>, and the
+        clones of the project's repositories in ~/git. Agents can edit the metadata file, so
+        the workspace it names counts only if it is the one of this session."""
+        session_id = self._session_id(context)
+        workspace = self._session_metadata(str(context.get("runtime") or ""), session_id).get("workspace")
+        if not isinstance(workspace, str) or not re.fullmatch(SESSION_ID_PATTERN, session_id):
+            return {}
+        match = re.fullmatch(
+            rf"(/root|/(?:home|Users)/(?!\.\.?/)[A-Za-z0-9._-]+)/yolo/{session_id}", workspace)
+        if match is None:
+            return {}
+        repos = [repo for item in self.projects.list_projects()
+                 if project and item["name"].strip().casefold() == project.casefold() for repo in item["repos"]]
+        return {
+            WORKDIR_TOKEN: [workspace],
+            **({GITDIR_TOKEN: [f"{match[1]}/git/{repo}" for repo in repos]} if repos else {}),
+        }
 
     def consume_request(
         self, req_id: str, idempotency_key: str

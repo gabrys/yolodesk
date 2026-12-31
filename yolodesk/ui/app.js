@@ -781,6 +781,23 @@ function linkScripts(html) {
     ? `<a href="#rule-script-${id}" onclick="jumpToScript('${id}');return false;" title="Show the script in Rules">${text}</a>` : text);
 }
 
+const DIRECTORY_TITLES = {
+  '<workdir>': "<workdir>: this session's directory",
+  '<gitdir>': "<gitdir>: a repository of this session's project",
+};
+
+// In an escaped command, marks the directories that rules can name with a token.
+function markDirectories(html, directories) {
+  for (const [token, paths] of Object.entries(directories || {})) {
+    for (const path of paths) {
+      const pattern = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      html = html.replace(new RegExp(`(?<![\\w./~-])${pattern}(?![\\w.-])`, 'g'),
+        text => `<span class="known-dir" title="${esc(DIRECTORY_TITLES[token] || token)}">${text}</span>`);
+    }
+  }
+  return html;
+}
+
 // Body of a card: the script for Python, otherwise the formatted call.
 // `meta` (history: wait and time) goes right-aligned on the copy-button line.
 function renderCallBody(req, target, key, meta = '') {
@@ -788,7 +805,7 @@ function renderCallBody(req, target, key, meta = '') {
     ? callSummary(req)
     : { text: target.command, copyText: target.command, copyLabel: 'Copy command' };
   // Use the full text for copying, including when the history preview is clipped.
-  const command = `<pre class="call-cmd">${linkScripts(esc(info.text))}</pre>`;
+  const command = `<pre class="call-cmd">${linkScripts(markDirectories(esc(info.text), req.directories))}</pre>`;
   // Inline code is part of the command; the code of a submitted script is not, so show both.
   const python = isPython(target);
   const body = (!python || target.script_id ? command : '') + (python ? renderPythonScript(target.python_script) : '');

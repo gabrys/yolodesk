@@ -53,6 +53,9 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   pipelines and `2>&1` are supported. Loops, substitutions, heredocs, file
   redirections and the like are rejected with a hint. Details are in
   [docs/yolodesk-shell.md](docs/yolodesk-shell.md).
+- **Session and project directories in rules.** `<workdir>` stands for the session's own
+  directory and `<gitdir>` for the project's repositories, so `git -C <workdir>/* commit *`
+  works in every session. Details are in [docs/yolodesk-shell.md](docs/yolodesk-shell.md#submitted-scripts).
 - **Path and domain rules.** File tools (read/edit/write/apply_patch) match on
   paths. Web tools (WebFetch, Codex `webrun`) match on hosts taken from URLs and
   `site:` queries.
