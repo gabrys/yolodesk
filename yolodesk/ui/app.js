@@ -5821,14 +5821,8 @@ async function cancelVmLogin() {
   } catch (e) { /* ignore */ }
 }
 
-function copyVmText(text, label) {
-  if (!text) return;
-  navigator.clipboard?.writeText(text).then(() => {
-    vmAuthMessage = label + ' copied.';
-    vmAuthMessageError = false;
-    updateVmAuthCard();
-    updateVmOnboarding();
-  });
+function copyVmText(text) {
+  if (text) navigator.clipboard?.writeText(text);
 }
 
 function updateVmLoginBox() {
@@ -5863,11 +5857,11 @@ function updateVmLoginBox() {
     const parts = [];
     if (l.active && l.code) {
       parts.push(`<span class="vm-login-code">${esc(l.code)}</span>`);
-      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.code))}, 'Device code')">Copy code</button>`);
+      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.code))})">Copy code</button>`);
     }
     if (l.active && l.url) {
       parts.push(`<a class="vm-login-link" href="${esc(l.url)}" target="_blank" rel="noopener">Open Login Page ↗</a>`);
-      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.url))}, 'Login URL')">Copy URL</button>`);
+      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.url))})">Copy URL</button>`);
     } else if (l.active) {
       parts.push('<span class="meta">Waiting for login URL from CLI…</span>');
     }
