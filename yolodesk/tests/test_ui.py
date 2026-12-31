@@ -484,3 +484,41 @@ class UiTest(unittest.TestCase):
                     self.browser.click("button.approve", "Save")
                     wait_for(lambda: self._saved_rules() == [("zed *", project, "")],
                              timeout=15, what=f"the scope {label!r}", interval=0.05)
+
+    def test_export_rules_dialog(self) -> None:
+        for rule in (
+            Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow", project="Alpha"),
+            Rule(id="r2", kind="command_prefix", tool="Bash", prefix="yak *", action="allow"),
+            Rule(id="r3", kind="domain", tool="WebFetch", prefix="example.com", action="allow", project="Alpha"),
+        ):
+            self.hub.rules.add_rule(rule)
+        with self._rules_page():
+            wait_for(lambda: self.browser.evaluate("Boolean(document.querySelector('#rule-r1')?.checkVisibility())"),
+                     timeout=15, what="the rules")
+            self.browser.evaluate("setRuleScopeFilter('project:alpha')")
+            # Without the clipboard API, copying selects a text field, which must be inside the dialog.
+            self.browser.evaluate("""(() => {
+                Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+                document.execCommand = () => {
+                    const field = document.activeElement;
+                    window.copiedText = field.value?.slice(field.selectionStart, field.selectionEnd);
+                    return true;
+                };
+            })()""")
+            self.browser.click(".rules-nav button", "Export rules")
+            groups = self.browser.evaluate(
+                "[...document.querySelectorAll('#rules-export-dialog label')].map(l => l.innerText.split(/\\s+/).join(' ').trim())")
+            self.assertEqual(groups, ["Domains 1", "Commands 1"])
+            self.browser.evaluate("document.querySelector('#rules-export-dialog input').click()")
+            self.browser.click("#rules-export-dialog button", "Copy 1 rule")
+            copied, = json.loads(self.browser.evaluate("window.copiedText"))
+            self.assertEqual(copied["id"], "r1")
+            self.assertNotIn("recent_hits", copied)
+            wait_for(lambda: self.browser.evaluate(
+                "document.querySelector('#rules-export-dialog .approve').textContent") == "Copy 1 rule",
+                timeout=5, what="the button label to return")
+            # Nothing chosen, nothing to copy.
+            self.browser.evaluate("document.querySelectorAll('#rules-export-dialog input')[1].click()")
+            self.assertTrue(self.browser.evaluate("document.querySelector('#rules-export-dialog .approve').disabled"))
+            self.browser.click("#rules-export-dialog button", "Close")
+            self.assertFalse(self.browser.evaluate("document.getElementById('rules-export-dialog').open"))

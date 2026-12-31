@@ -982,20 +982,22 @@
   .repo-row-status .failed { color: #ffa198; }
   .repo-row-status button, .repo-row .repo-row-remove { padding: 4px 8px; background: transparent; color: var(--muted); font-size: 14px; line-height: 1; }
   .repo-row-status button:hover, .repo-row .repo-row-remove:hover { color: #ffa198; }
-  .repo-push-dialog {
+  .app-dialog {
     box-sizing: border-box; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 16px;
     overflow-y: auto; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   }
-  .repo-push-dialog::backdrop { background: #010409b3; }
-  .repo-push-dialog h2 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
-  .repo-push-dialog p { margin: 8px 0; font-size: 13px; }
+  .app-dialog::backdrop { background: #010409b3; }
+  .app-dialog h2 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
+  .app-dialog p { margin: 8px 0; font-size: 13px; }
+  .rules-export-groups label { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 13px; cursor: pointer; }
+  .rules-export-groups label .meta { margin-left: auto; font-variant-numeric: tabular-nums; }
   .repo-push-commits { list-style: none; margin: 10px 0; padding: 0 10px; max-height: 40dvh; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
   .repo-push-commits li { display: flex; align-items: baseline; gap: 10px; padding: 7px 0; }
   .repo-push-commits li + li { border-top: 1px solid var(--border); }
   .repo-push-commits code { color: #79c0ff; font-size: 12px; }
   .repo-push-commits span { min-width: 0; overflow-wrap: anywhere; }
   .repo-push-commits small { display: block; color: var(--muted); }
-  .repo-push-dialog .repo-push-error { color: #ffa198; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .app-dialog .repo-push-error { color: #ffa198; white-space: pre-wrap; overflow-wrap: anywhere; }
   .project-card-dirs-empty { margin-top: 12px; font-size: 12px; color: var(--muted); }
   body.setup-onboarding header { justify-content: center; }
   body.setup-onboarding header .tabs,

@@ -519,15 +519,17 @@ class QemuOnboardingTests(unittest.TestCase):
         browser.open(f"{server.url}/rules")
         wait_for(
             lambda: browser.evaluate(
-                "[...document.querySelectorAll('.rules-nav button')].some(item => item.textContent === 'Copy JSON')"
+                "[...document.querySelectorAll('.rules-nav button')].some(item => item.textContent === 'Export rules')"
             ),
             timeout=30, what="the export button",
         )
         browser.evaluate("writeClipboard = async text => { window.copiedText = text; }; null")
-        browser.click(".rules-nav button", "Copy JSON")
+        browser.click(".rules-nav button", "Export rules")
+        browser.evaluate("copyRulesExport()")
         state = server.get("/api/ui/state")
         exported = [{key: value for key, value in rule.items() if key != "recent_hits"} for rule in state["rules"]]
-        self.assertEqual(json.loads(browser.evaluate("window.copiedText")), exported)
+        self.assertCountEqual(json.loads(browser.evaluate("window.copiedText")), exported)
+        browser.click("#rules-export-dialog button", "Close")
         script, = state["scripts"]  # accepted earlier, and not part of the export
 
         # The script in a command links to its code here.

@@ -821,7 +821,8 @@ async function writeClipboard(text) {
   } catch (e) {
     const ta = document.createElement('textarea');
     ta.value = text;
-    document.body.appendChild(ta);
+    // Outside an open modal dialog nothing can be selected.
+    (document.querySelector('dialog[open]') || document.body).appendChild(ta);
     ta.select();
     document.execCommand('copy');
     ta.remove();
@@ -1671,12 +1672,55 @@ async function revokeScript(id) {
   await fetchState();
 }
 
-// The rules the scope filter shows, bundled and 12h ones included, for analysis
-// elsewhere. Hit timestamps and accepted scripts stay out.
-function renderRulesExport(rules) {
+// The open export dialog: the rule groups shown when it was opened, as [label, rules].
+let rulesExport = [];
+
+function renderRulesExportButton(rules) {
   if (!rules.length) return '';
-  copyTexts.set('rules-export', JSON.stringify(rules.map(({ recent_hits, ...rule }) => rule), null, 2));
-  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="copyText('rules-export', this)" title="Copy ${ruleScopeFilter ? 'the filtered' : 'all'} rules as JSON, without accepted scripts">Copy JSON</button>`;
+  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="openRulesExport()" title="Choose rules to copy as JSON">Export rules</button>`;
+}
+
+// Offers the rules the scope filter shows, bundled and 12h ones included.
+// Accepted scripts are not rules and stay out.
+function openRulesExport() {
+  const groups = groupRules(filteredRules());
+  rulesExport = [['Tools', groups.tools], ['Paths', groups.paths], ['Domains', groups.domains],
+    ['Commands', groups.commands], ['12h TTL', groups.ttl]].filter(([, rules]) => rules.length);
+  const scope = ruleScopeFilter && document.querySelector('.rule-scope-filter')?.selectedOptions[0]?.textContent;
+  const dialog = document.getElementById('rules-export-dialog');
+  dialog.innerHTML = `
+    <h2 id="rules-export-title">Export rules</h2>
+    ${scope ? `<p class="meta">Filtered by: ${esc(scope)}</p>` : ''}
+    <div class="rules-export-groups">${rulesExport.map(([label, rules]) => `
+      <label><input type="checkbox" checked onchange="updateRulesExport()"><span>${esc(label)}</span><span class="meta">${rules.length}</span></label>`).join('')}
+    </div>
+    <div class="vm-actions">
+      <button type="button" class="approve" onclick="copyRulesExport()"></button>
+      <button type="button" class="ghost" onclick="this.closest('dialog').close()">Close</button>
+    </div>`;
+  updateRulesExport();
+  dialog.showModal();
+}
+
+function selectedExportRules() {
+  const boxes = document.querySelectorAll('#rules-export-dialog input');
+  return rulesExport.flatMap(([, rules], i) => boxes[i].checked ? rules : []);
+}
+
+function updateRulesExport() {
+  const count = selectedExportRules().length;
+  const button = document.querySelector('#rules-export-dialog .approve');
+  button.textContent = `Copy ${countOf(count, 'rule')}`;
+  button.disabled = !count;
+}
+
+async function copyRulesExport() {
+  // Hit timestamps are of no use elsewhere.
+  await writeClipboard(JSON.stringify(selectedExportRules().map(({ recent_hits, ...rule }) => rule), null, 2));
+  const button = document.querySelector('#rules-export-dialog .approve');
+  button.textContent = 'Copied';
+  button.disabled = true;
+  setTimeout(updateRulesExport, 1200);
 }
 
 function renderAcceptedScripts(scripts) {
@@ -1719,13 +1763,12 @@ function renderRuleScopeFilter() {
     `<option value="${esc(value)}" ${value === ruleScopeFilter ? 'selected' : ''}>${esc(label)}</option>`).join('') + `</select>`;
 }
 
-function renderRules() {
-  const scopeFilter = renderRuleScopeFilter();
-  const rules = state.rules.filter(r => !ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter);
-  const scripts = ruleScopeFilter && ruleScopeFilter !== 'all' ? [] : [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
-  if (!state.rules.length && !scripts.length) {
-    return '<div class="empty">No saved rules yet. Approve a prefix, domain, or tool on any request to create one.</div>';
-  }
+function filteredRules() {
+  return state.rules.filter(r => !ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter);
+}
+
+// The sections of the Rules tab.
+function groupRules(rules) {
   const ttlRules = sortRules(
     rules.filter(r => r.expires_at || r.kind === 'exact'),
     ttlRuleDesc,
@@ -1745,6 +1788,17 @@ function renderRules() {
     permRules.filter(r => !isPathRule(r) && !isDomainRule(r) && !isCommandRule(r)),
     r => r.tool || '',
   );
+  return { tools: toolPills, paths: pathRules, domains: domainRules, commands: cmdRules, ttl: ttlRules };
+}
+
+function renderRules() {
+  const scopeFilter = renderRuleScopeFilter();
+  const rules = filteredRules();
+  const scripts = ruleScopeFilter && ruleScopeFilter !== 'all' ? [] : [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  if (!state.rules.length && !scripts.length) {
+    return '<div class="empty">No saved rules yet. Approve a prefix, domain, or tool on any request to create one.</div>';
+  }
+  const { tools: toolPills, paths: pathRules, domains: domainRules, commands: cmdRules, ttl: ttlRules } = groupRules(rules);
 
   let html = '';
   const sortBar = renderRuleSortBar();
@@ -1795,7 +1849,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), renderRulesExport(rules), undefined, scopeFilter);
+  ].filter(([, , n]) => n), renderRulesExportButton(rules), undefined, scopeFilter);
   return nav + html;
 }
 
