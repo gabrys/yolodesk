@@ -1669,9 +1669,10 @@ function trackHeaderHeight() {
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', trackHeaderHeight);
 else trackHeaderHeight();
 
+// lead goes in a row of its own, above the section links.
 function renderRulesNav(sections, extra = '', ariaLabel = 'Rule sections', lead = '') {
   if (sections.length < 2 && !extra && !lead) return '';
-  return `<nav class="rules-nav" aria-label="${esc(ariaLabel)}">` + lead +
+  return `<nav class="rules-nav" aria-label="${esc(ariaLabel)}">` + (lead && `<div class="rules-nav-row">${lead}</div>`) +
     sections.map(([id, label]) =>
       `<button type="button" class="rules-nav-link" onclick="jumpToRuleSection('${id}')">${esc(label)}</button>`
     ).join('') + extra + `</nav>`;
@@ -1864,7 +1865,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), renderRulesExportButton(), undefined, scopeFilter);
+  ].filter(([, , n]) => n), undefined, undefined, scopeFilter + renderRulesExportButton());
   return nav + html;
 }
 

@@ -886,6 +886,13 @@ class UiTest(unittest.TestCase):
         with self._rules_page():
             wait_for(lambda: self.browser.evaluate("Boolean(document.querySelector('#rule-r1')?.checkVisibility())"),
                      timeout=15, what="the rules")
+            # The scope filter and the export button share a row above the section links.
+            self.assertTrue(self.browser.evaluate("""(() => {
+                const row = document.querySelector(".rules-nav > .rules-nav-row");
+                const link = document.querySelector(".rules-nav > .rules-nav-link");
+                return row.querySelector("select.rule-scope-filter") && row.querySelector("button").textContent === "Export rules"
+                    && row.getBoundingClientRect().bottom <= link.getBoundingClientRect().top;
+            })()"""))
             # Bundled rules are listed on the page, but not offered.
             self.browser.click(".rules-nav button", "Export rules")
             self.assertCountEqual(self.browser.evaluate("selectedExportRules().map(r => r.id)"), ["r1", "r2", "r3"])
