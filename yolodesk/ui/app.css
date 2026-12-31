@@ -144,7 +144,7 @@
   .pill.agy-claude { background: rgba(219, 97, 162, 0.18); color: #f0a6cf; }
   .pill.gemini { background: rgba(163, 113, 247, 0.18); color: #d2a8ff; }
   .pill.copilot { background: rgba(46, 160, 67, 0.18); color: #7ee787; }
-  .pill.maple, .pill.pi { background: rgba(248, 81, 73, 0.16); color: #ffa198; }
+  .pill.maple, .pill.nope, .pill.pi { background: rgba(248, 81, 73, 0.16); color: #ffa198; }
   .pill[class*=" or-"] { background: rgba(57, 197, 207, 0.16); color: #56d4dd; }
   .pill.mode-ro { background: rgba(56, 139, 253, 0.14); color: #79c0ff; border: 1px solid rgba(88, 166, 255, 0.28); }
   .pill.mode-rw { background: rgba(210, 153, 34, 0.18); color: #f0b754; border: 1px solid rgba(210, 153, 34, 0.35); }
@@ -996,6 +996,9 @@
   .setup-ram-label { display: flex; justify-content: space-between; gap: 12px; }
   .setup-ram-slider { width: 100%; accent-color: var(--blue-h); }
   .setup-ram-warning { color: var(--red-h); accent-color: var(--red-h); }
+  .setup-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
+  .setup-sizes label { display: grid; gap: 4px; }
+  .setup-sizes input { width: 100%; }
   .setup-agent-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; border: 0; margin: 0; padding: 0; }
   .setup-agent-options legend { margin-bottom: 8px; font-weight: 600; }
   .setup-agent-option { display: flex; align-items: center; gap: 8px; }
@@ -1088,10 +1091,7 @@
   .vm-state-error { background: rgba(248, 81, 73, 0.2); color: var(--red-h); }
   .app-download { margin: 0; text-align: center; font-size: 13px; }
   .app-download a { color: var(--muted); }
-  #vm-config-details > summary { justify-content: space-between; min-height: 0; border-top: 0; }
-  #vm-config-details[open] > summary { margin-bottom: 12px; }
   #vm-msg:empty { display: none; }
-  .vm-config-editor { width: 100%; min-height: 280px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.45; background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; resize: vertical; }
   .vm-logs { margin: 0; max-height: 320px; overflow: auto; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; color: #c9d1d9; }
   .vm-pane-toggle { display: inline-flex; }
   .vm-pane-toggle button { border-radius: 0; }

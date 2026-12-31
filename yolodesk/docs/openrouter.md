@@ -48,7 +48,7 @@ Równowartość to cena tych samych tokenów w OpenRouterze, bez instrukcji syst
 
 ## Instalacja na VM
 
-Pi instaluje krok `pi` w `[[boot.steps]]`. Istniejąca VM z własnym `config.toml` go nie ma: trzeba go skopiować z `DEFAULT_CONFIG_TOML` w [`vm_builder.py`](../vm_builder.py) i zrestartować VM. Nie jest potrzebny, jeśli Pi zainstalował już starszy krok `maple`.
+Pi instaluje krok `pi` z `BOOT_STEPS` w [`vm_builder.py`](../vm_builder.py), przy każdym starcie każdej VM.
 
 ## Aktualizacja
 

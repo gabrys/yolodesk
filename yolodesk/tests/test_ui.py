@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
 from browser import BROWSERS, find_browser, mobile_browser, wait_for
 from yolodesk_server.approvals import ApprovalHub
 from yolodesk_server.rules import Rule, RuleStore
+from yolodesk_server.usage import UsageCache
 from yolodesk_server.web import make_handler
 
 BROWSER = find_browser()
@@ -58,6 +60,82 @@ class UiTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         # Leave the page before its server goes away.
         self.addCleanup(self.browser.open, "about:blank")
+
+    def test_vm_settings_form(self) -> None:
+        saved = {"cpus": 4, "ram_gb": 40, "system_disk_gb": 100, "data_disk_gb": 120,
+                 "install_agents": ["codex", "openrouter"]}
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.status.side_effect = lambda: {
+            "state": "ready", "onboarding_state": "complete", "logs": [], "settings": saved,
+            "system_disk_exists": True, "data_disk_exists": True,
+        }
+        vm.save_settings.side_effect = saved.update
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/vm")
+
+        def form() -> dict | None:
+            return self.browser.evaluate("""(() => {
+                const root = document.getElementById("vm-settings");
+                const value = id => Number(document.getElementById(id).value);
+                return root?.querySelector("#setup-ram") && {
+                    sizes: ["setup-cpus", "setup-ram", "setup-system_disk_gb", "setup-data_disk_gb"].map(value),
+                    min_disk: Number(document.getElementById("setup-system_disk_gb").min),
+                    agents: [...root.querySelectorAll("input:checked")].map(box => box.id),
+                    message: document.getElementById("vm-msg").textContent,
+                };
+            })()""")
+
+        view = wait_for(form, timeout=10, what="the VM settings")
+        self.assertEqual(view, {
+            "sizes": [4, 40, 100, 120], "min_disk": 100, "agents": ["setup-agent-codex"], "message": "",
+        })
+        self.browser.evaluate("""(() => {
+            const set = (id, value, event) => {
+                const input = document.getElementById(id);
+                input.value = value;
+                input.dispatchEvent(new Event(event, { bubbles: true }));
+            };
+            set("setup-ram", 12, "input");
+            set("setup-cpus", 6, "change");
+            set("setup-data_disk_gb", 200, "change");
+            document.getElementById("setup-agent-nope").click();
+            updateVmView();  // a status poll keeps the changes
+        })()""")
+        self.assertEqual(form()["sizes"], [6, 12, 100, 200])
+        self.browser.click("#vm-settings button", "Save settings")
+        view = wait_for(lambda: (now := form()) and now["message"] and now, timeout=10, what="the settings to be saved")
+        self.assertEqual(view["message"], "Settings saved. Restart the VM to apply them.")
+        self.assertEqual(view["sizes"], [6, 12, 100, 200])
+        # The choice made for OpenRouter in the setup is kept.
+        self.assertEqual(saved, {"cpus": 6, "ram_gb": 12, "system_disk_gb": 100, "data_disk_gb": 200,
+                                 "install_agents": ["codex", "nope", "openrouter"]})
+
+    def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
+        usage = UsageCache()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        session = {"runtime": "codex", "session_id": "11111111-1111-1111-1111-111111111111", "name": "Old work",
+                   "cwd": "~", "status": "", "updated_at": time.time(), "metadata": {}}
+        for runtimes, reopen in ((["codex", "pi"], True), (["pi"], False)):
+            with self.subTest(runtimes=runtimes):
+                now = time.time()
+                usage.ingest({"hostname": "vm", "measured_at": now, "usage_measured_at": None, "providers": {},
+                              "runtimes": runtimes}, sessions=[session])
+                self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/sessions")
+                labels = "[...document.querySelectorAll(\".session-card button\")].map(b => b.textContent.trim())"
+                shown = f"typeof usage !== \"undefined\" && usage?.runtimes?.length === {len(runtimes)} && {labels}"
+                buttons = wait_for(
+                    lambda: (found := self.browser.evaluate(shown)) and "Continue in…" in found
+                    and ("Reopen" in found) == reopen and found,
+                    timeout=20, what="the closed session",
+                )
+                self.assertIn("Continue in…", buttons)
 
     @contextmanager
     def _rules_page(self):

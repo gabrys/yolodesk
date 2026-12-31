@@ -511,7 +511,7 @@ def validate_session_metadata(metadata):
 def launch_model(job):
     """Model chosen for a new session, or None."""
     model = job.get("model") if job.get("action") == "start" else None
-    models = {"antigravity": ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"), "pi": ("maple",)}
+    models = {"antigravity": ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"), "pi": ("maple", "nope")}
     if job.get("runtime") == "pi" and is_openrouter_model(model):
         return model
     if model is not None and model not in models.get(job.get("runtime"), ()):
@@ -640,10 +640,16 @@ def maple_props():
         return None
 
 
+# The self-test model is part of the extension; the VM's "nope" boot step only turns it on.
+NOPE_MARKER = Path("/run/yolodesk-nope")
+
+
 def local_models():
     """Local models a session can use now; Yolodesk offers their agent presets."""
-    ready = shutil.which("pi") and PI_EXTENSION.is_file() and maple_props() is not None
-    return ["maple"] if ready else []
+    if not shutil.which("pi") or not PI_EXTENSION.is_file():
+        return []
+    ready = {"maple": maple_props() is not None, "nope": NOPE_MARKER.exists()}
+    return [model for model in ready if ready[model]]
 
 
 def available_ram_gb():
@@ -724,7 +730,11 @@ def pi_args(model=None, *, resume=False):
     extensions, MCP servers and the project's own Pi settings stay off."""
     if not PI_EXTENSION.is_file():
         raise ValueError("Yolodesk's Pi extension is missing on the agent.")
-    if not is_openrouter_model(model):
+    if model == "nope":
+        if not NOPE_MARKER.exists():
+            raise ValueError("The self-test model is not installed on the agent.")
+        selected = ["--model", "yolodesk-nope/nope"]
+    elif not is_openrouter_model(model):
         check_maple()
         selected = ["--model", "yolodesk/maple"]
     elif resume:

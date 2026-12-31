@@ -43,17 +43,15 @@ class VolatileFsTests(unittest.TestCase):
         self.assertIn("x-systemd.before=cloud-init-local.service", opts)
 
     def test_layout_version_changes_base_hash(self):
-        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
-        h1 = vm_builder.base_config_hash(config)
+        h1 = vm_builder.base_config_hash()
         with patch.object(vm_builder, "BASE_LAYOUT_VERSION", vm_builder.BASE_LAYOUT_VERSION + 1):
-            h2 = vm_builder.base_config_hash(config)
+            h2 = vm_builder.base_config_hash()
         self.assertNotEqual(h1, h2)
 
 
 class PrebuiltBaseImageTests(unittest.TestCase):
     def test_downloads_matching_release_asset_and_updates_base_link(self):
-        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
-        cfg_hash = vm_builder.base_config_hash(config)
+        cfg_hash = vm_builder.base_config_hash()
         with tempfile.TemporaryDirectory() as tmp:
             images_dir = Path(tmp)
 
@@ -74,7 +72,7 @@ class PrebuiltBaseImageTests(unittest.TestCase):
                     ),
                 ),
             ):
-                result = vm_builder.download_prebuilt_base_image(images_dir, config)
+                result = vm_builder.download_prebuilt_base_image(images_dir)
 
             self.assertEqual(result, images_dir / f"base-{cfg_hash}.qcow2")
             self.assertEqual(result.read_bytes(), b"qcow image")
@@ -82,19 +80,17 @@ class PrebuiltBaseImageTests(unittest.TestCase):
             self.assertEqual((images_dir / "base.qcow2").resolve(), result)
 
     def test_missing_release_asset_falls_back_to_local_build(self):
-        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(
                 vm_builder.urllib.request,
                 "urlretrieve",
                 side_effect=urllib.error.HTTPError("url", 404, "Not Found", {}, None),
             ):
-                result = vm_builder.download_prebuilt_base_image(Path(tmp), config)
+                result = vm_builder.download_prebuilt_base_image(Path(tmp))
 
         self.assertIsNone(result)
 
     def test_rejects_non_qcow_release_asset(self):
-        config = vm_builder.parse_vm_config(vm_builder.DEFAULT_CONFIG_TOML)
         with tempfile.TemporaryDirectory() as tmp:
             images_dir = Path(tmp)
 
@@ -111,7 +107,7 @@ class PrebuiltBaseImageTests(unittest.TestCase):
                     ),
                 ),
             ):
-                result = vm_builder.download_prebuilt_base_image(images_dir, config)
+                result = vm_builder.download_prebuilt_base_image(images_dir)
 
             self.assertIsNone(result)
             self.assertFalse((images_dir / "base.qcow2").exists())

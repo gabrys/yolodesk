@@ -32,6 +32,7 @@ New sessions offer these presets, depending on what is installed and signed in:
 | `copilot` | GitHub Copilot CLI |
 | `gemini`, `agy-claude` | Antigravity with a Gemini or Claude model |
 | `maple` | Pi with a [local model](yolodesk/docs/maple.md) on the VM's CPU (needs at least 8 GB of VM memory) |
+| `nope` | Pi with a fake model that always refuses, for testing Yolodesk itself |
 
 ## Quick start
 
@@ -46,7 +47,7 @@ docker compose -f deploy/compose.yaml up -d --build
 
 Open <http://127.0.0.1:8787> and follow the setup. The default VM gets 4 CPUs,
 6 GB of RAM, and disks of up to 80 GB (system) and 120 GB (data). Change this in
-`config.toml` in the **VM** tab.
+the setup or later in the **VM** tab; disks can only be made bigger.
 
 All state, including the VM disks and saved agent logins, is in the
 `yolodesk_data` Docker volume.

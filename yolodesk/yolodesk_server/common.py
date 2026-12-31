@@ -66,6 +66,8 @@ AGENT_PRESETS: dict[str, tuple[str, str, str | None]] = {
     "gemini": ("agy", "antigravity", "gemini-4-hydrogen-medium"),
     # Pi CLI with a small CPU-only model.
     "maple": ("local", "pi", "maple"),
+    # Self-test: a fake model in Pi that refuses every request.
+    "nope": ("local", "pi", "nope"),
 }
 # Runtimes of reported sessions (local_sessions.SESSION_RUNTIMES in yolodesk-agent).
 SESSION_RUNTIMES = ("codex", "claude", "antigravity", "copilot", "pi")

@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from yolodesk_server.common import (
+    AGENT_PRESETS,
     DEFAULT_AGENT_HOSTNAME,
     MODEL_PATTERN,
     OPENROUTER_MODEL_PATTERN,
@@ -551,9 +552,12 @@ class UsageCache:
         runtimes = None
         if active and all(host_state.get("runtimes") is not None for host_state in active):
             runtimes = sorted({runtime for host_state in active for runtime in host_state["runtimes"]})
+        provider_runtimes = {provider: runtime for provider, runtime, _ in AGENT_PRESETS.values()}
         providers = {}
         newest = 0
         for key, record in records.items():
+            if runtimes is not None and key in provider_runtimes and provider_runtimes[key] not in runtimes:
+                continue  # not installed on any active host
             good = record["good"]
             if good is not None and now - good["measured_at"] <= USAGE_MAX_STALE_SECONDS:
                 newest = max(newest, good["measured_at"])

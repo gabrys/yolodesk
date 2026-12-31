@@ -20,7 +20,7 @@ Sesje leżą w `~/.copilot/session-state/<uuid>/`. Czytnik bierze tytuł i `cwd`
 
 ## VM
 
-Krok `copilot` w `[[boot.steps]]` instaluje `@github/copilot` z npm. Ustawienia domyślne włączają `storeTokenPlaintext` (w VM nie ma magazynu kluczy) i ufają `~` oraz `/tmp`. Copilot nie wymaga osobnej autoryzacji: po zalogowaniu gh w karcie VM i po każdym starcie VM Yolodesk przekazuje token GitHub CLI do `copilot login --with-token`, chyba że Copilot ma już ten token. Dlatego karta VM nie pokazuje Copilota w sekcji Accounts; błąd logowania trafia do logu VM, a próba powtarza się przy następnym starcie. Po `gh auth login` wykonanym ręcznie w terminalu VM Copilot dostanie nowy token przy następnym starcie VM. Token trafia do `~/.copilot/config.json`, który jest kopiowany do sejfu poświadczeń.
+Krok `copilot` z `BOOT_STEPS` w `vm_builder.py` instaluje `@github/copilot` z npm. Ustawienia domyślne włączają `storeTokenPlaintext` (w VM nie ma magazynu kluczy) i ufają `~` oraz `/tmp`. Copilot nie wymaga osobnej autoryzacji: po zalogowaniu gh w karcie VM i po każdym starcie VM Yolodesk przekazuje token GitHub CLI do `copilot login --with-token`, chyba że Copilot ma już ten token. Dlatego karta VM nie pokazuje Copilota w sekcji Accounts; błąd logowania trafia do logu VM, a próba powtarza się przy następnym starcie. Po `gh auth login` wykonanym ręcznie w terminalu VM Copilot dostanie nowy token przy następnym starcie VM. Token trafia do `~/.copilot/config.json`, który jest kopiowany do sejfu poświadczeń.
 
 ## Do potwierdzenia na zalogowanej instancji
 

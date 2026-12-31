@@ -162,11 +162,32 @@ class PiLaunchTests(PiTestCase):
         with self.assertRaisesRegex(ValueError, "needs 6.5 GB of free memory, but only 3.0 GB"):
             self.launch(props={"is_sleeping": True}, action="start", prompt="")
 
+    def test_nope_needs_only_its_marker(self):
+        marker = self.tmp / "nope"
+        metadata = {"project": "demo"}
+        with patch.object(yolodesk_agent, "NOPE_MARKER", marker):
+            with self.assertRaisesRegex(ValueError, "not installed"):
+                self.launch(props=None, action="start", prompt="", model="nope")
+            marker.touch()
+            for job in ({"action": "start", "prompt": "Hi", "model": "nope", "metadata": metadata},
+                        {"action": "resume", "session_id": NEW_ID}):
+                with patch.object(sys.modules[__name__], "SESSION_ID", NEW_ID):
+                    _, argv = self.launch(props=None, **job)
+                self.assertEqual(argv[argv.index("--model") + 1], "yolodesk-nope/nope")
 
-class MapleAvailabilityTests(PiTestCase):
-    def test_agent_offers_maple_only_with_pi_and_a_running_server(self):
-        for pi, props, models in (("/usr/bin/pi", {}, ["maple"]), ("/usr/bin/pi", None, []), (None, {}, [])):
+
+class LocalModelAvailabilityTests(PiTestCase):
+    def test_agent_offers_local_models_only_with_pi_and_when_ready(self):
+        marker = self.tmp / "nope"
+        marker.touch()
+        missing = self.tmp / "missing"
+        for pi, props, nope, models in (
+            ("/usr/bin/pi", {}, missing, ["maple"]), ("/usr/bin/pi", None, missing, []),
+            ("/usr/bin/pi", None, marker, ["nope"]), ("/usr/bin/pi", {}, marker, ["maple", "nope"]),
+            (None, {}, marker, []),
+        ):
             with (patch.object(yolodesk_agent.shutil, "which", return_value=pi),
+                  patch.object(yolodesk_agent, "NOPE_MARKER", nope),
                   patch.object(yolodesk_agent, "maple_props", return_value=props)):
                 self.assertEqual(yolodesk_agent.local_models(), models)
         with patch.object(yolodesk_agent, "MAPLE_URL", "http://127.0.0.1:1"):
@@ -212,6 +233,14 @@ class MapleAvailabilityTests(PiTestCase):
         now[0] += HOST_ACTIVE_SECONDS + 1
         report("vm", runtimes=["codex"])
         self.assertEqual(cache.snapshot()["runtimes"], ["codex"])
+        # Usage of an agent that no host has any more is left out.
+        usage = {"usage_measured_at": now[0], "providers": {
+            key: {"name": key, "groups": [], "error": "Signed out"} for key in ("claude", "codex", "openrouter")}}
+        now[0] += 1
+        report("vm", **usage, runtimes=["codex", "pi"])
+        self.assertEqual(list(cache.snapshot()["data"]["providers"]), ["codex", "openrouter"])
+        now[0] += 1
+        report("vm", runtimes=["codex"])
         report("laptop", runtimes=["claude", "codex"])
         self.assertEqual(cache.snapshot()["runtimes"], ["claude", "codex"])
         now[0] += 1
@@ -224,7 +253,7 @@ class MapleAvailabilityTests(PiTestCase):
         if not node:
             self.skipTest("node is not installed")
         page = UI_HTML
-        source = page[page.index("function agentPresetAvailable("):page.index("function agentPresetUsage(")]
+        source = page[page.index("function runtimeInstalled("):page.index("function agentPresetUsage(")]
         script = f"""const AGENT_PRESETS = {ui_agent_presets_json()};
 let usage = null;
 {source}
@@ -292,6 +321,17 @@ setTimeout(() => abort.abort(), 50);
 out.push((await x.askYolodesk({{}}, abort.signal, ["/bin/sleep", "20"])).allowed);
 console.log(JSON.stringify(out));""")
         self.assertEqual(results, [*(allowed for _, allowed in cases), False])
+
+    def test_nope_streams_a_refusal(self):
+        events, refusals, result = self.node("""const events = [];
+const stream = x.refuse({ id: "nope", api: "a", provider: "p" });
+for await (const event of stream) events.push(event);
+console.log(JSON.stringify([events, x.REFUSALS, await stream.result()]));""")
+        self.assertEqual([event["type"] for event in events],
+                         ["start", "text_start", "text_delta", "text_end", "done"])
+        self.assertIn(events[2]["delta"], refusals)
+        self.assertEqual(events[-1]["message"]["content"], [{"type": "text", "text": events[2]["delta"]}])
+        self.assertEqual(result, events[-1]["message"])
 
     def test_openrouter_requests_have_no_output_limit(self):
         # The registered handler gets the payload, so this also covers the wiring.

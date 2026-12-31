@@ -151,31 +151,57 @@ class FirstUseSetupTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_ram_and_agent_selection_are_saved_and_applied(self):
-        self.vm._save_first_use_options(8, ["copilot", "claude"])
-        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
-        self.assertEqual(config["resources"]["ram_gb"], 8)
-        self.assertEqual(
-            [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
-            ["copilot", "claude-code", "pi"],
-        )
+    def save(self, **changes):
+        self.vm.save_settings({**self.vm.settings(), **changes})
 
-    def test_first_use_options_can_be_changed_after_prefetch_before_first_start(self):
-        self.vm.images_dir.mkdir(parents=True, exist_ok=True)
-        self.vm.base_image_path().touch()
+    def boot_steps(self):
+        return self.vm._boot_steps(self.vm.settings())
 
-        self.vm._save_first_use_options(12, ["codex", "maple"])
+    def step_names(self):
+        return [step["name"] for step in self.boot_steps() if not step["name"].startswith("remove ")]
 
-        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
-        self.assertEqual(config["resources"]["ram_gb"], 12)
-        self.assertEqual(
-            [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
-            ["codex", "pi", "maple"],
-        )
+    def test_settings_are_saved_and_applied(self):
+        self.assertEqual(self.step_names(), ["codex", "copilot", "claude", "antigravity", "pi"])
+        self.save(cpus=2, ram_gb=8, install_agents=["copilot", "claude"])
+        settings = self.vm.status()["settings"]
+        self.assertEqual((settings["cpus"], settings["ram_gb"], settings["data_disk_gb"]), (2, 8, 120))
+        self.assertEqual(self.step_names(), ["copilot", "claude", "pi"])
 
+    def test_agents_not_chosen_are_removed_before_the_others_are_installed(self):
+        self.assertFalse([step for step in self.boot_steps() if step["order"] == 0])
+        self.save(install_agents=["codex"])
+        steps = [(step["order"], step["name"]) for step in self.boot_steps()]
+        self.assertEqual(steps, [
+            (0, "remove copilot"), (0, "remove claude"), (0, "remove antigravity"), (1, "codex"), (1, "pi"),
+        ])
+
+    def test_first_use_settings_only_before_the_first_start(self):
+        settings = {**self.vm.settings(), "ram_gb": 12}
+        self.vm._save_first_use_settings(settings)
+        self.assertEqual(self.vm.settings(), settings)
         self.vm.system_disk.touch()
         with self.assertRaisesRegex(ValueError, "before starting the VM"):
-            self.vm._save_first_use_options(8, ["copilot"])
+            self.vm._save_first_use_settings(settings)
+
+    def test_existing_disks_only_grow(self):
+        self.save(system_disk_gb=100, data_disk_gb=50)
+        self.vm.system_disk.touch()
+        self.vm.data_disk.touch()
+        for change in ({"system_disk_gb": 90}, {"data_disk_gb": 40}):
+            with self.assertRaisesRegex(ValueError, "disks can only grow"):
+                self.save(**change)
+        self.save(system_disk_gb=110)
+
+        def run(args, **_kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, json.dumps({"virtual-size": 100 * 2**30}), "")
+
+        calls = []
+        self.vm.images_dir.mkdir(parents=True, exist_ok=True)
+        self.vm.base_image_path().touch()
+        with patch.object(vm_manager.subprocess, "run", side_effect=run):
+            self.vm._ensure_disks(self.vm.settings())
+        self.assertEqual([args[-2:] for args in calls if args[1] == "resize"], [[str(self.vm.system_disk), "110G"]])
 
     def test_first_use_start_saves_choices_for_prefetched_image(self):
         class NoopThread:
@@ -196,54 +222,42 @@ class FirstUseSetupTests(unittest.TestCase):
             patch.object(vm_manager.Path, "exists", exists),
             patch.object(vm_manager.threading, "Thread", NoopThread),
         ):
-            self.vm.start(ram_gb=12, install_agents=["codex", "maple"])
+            self.vm.start(settings={**vm_manager.DEFAULT_SETTINGS, "ram_gb": 12})
 
-        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
-        self.assertEqual(config["resources"]["ram_gb"], 12)
+        self.assertEqual(self.vm.settings()["ram_gb"], 12)
         self.assertTrue(self.vm.get_autostart())
         self.assertEqual(self.vm.status()["onboarding_state"], "active")
 
-    def test_default_agent_steps_remain_when_no_first_use_options_exist(self):
-        config = vm_manager.parse_vm_config(self.vm.get_config_toml())
-        self.assertEqual(
-            [step["name"] for step in self.vm._selected_boot_steps(config["boot"]["steps"])],
-            ["codex", "copilot", "claude-code", "antigravity", "pi"],
-        )
-
-    def test_maple_step_runs_only_when_chosen_and_serves_where_the_agent_looks(self):
-        self.vm._save_first_use_options(12, ["codex", "maple"])
-        steps = self.vm._selected_boot_steps(vm_manager.parse_vm_config(self.vm.get_config_toml())["boot"]["steps"])
-        self.assertEqual([step["name"] for step in steps], ["codex", "pi", "maple"])
-        script = vm_manager._boot_step_script(steps[1])
-        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
-        subprocess.run(["bash", "-n"], input=steps[2]["run"], text=True, check=True)
-        self.assertIn("--host 127.0.0.1 --port 8036", steps[2]["run"])
+    def test_maple_and_nope_run_only_when_chosen_where_the_agent_looks(self):
+        self.save(ram_gb=12, install_agents=["codex", "maple", "nope"])
+        steps = {step["name"]: step["run"] for step in self.boot_steps() if step["order"]}
+        self.assertEqual(list(steps), ["codex", "pi", "maple", "nope"])
+        for step in vm_manager.BOOT_STEPS:
+            subprocess.run(["bash", "-n"], input=vm_manager._boot_step_script(step), text=True, check=True)
+            subprocess.run(["bash", "-n"], input=step["run"] + step.get("remove", ""), text=True, check=True)
+        self.assertIn("--host 127.0.0.1 --port 8036", steps["maple"])
         agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
-        self.assertIn('MAPLE_URL = "http://127.0.0.1:8036"', agent)
+        self.assertIn("MAPLE_URL = \"http://127.0.0.1:8036\"", agent)
+        marker = steps["nope"].removeprefix("touch ")
+        self.assertIn(f"NOPE_MARKER = Path(\"{marker}\")", agent)
 
     def test_openrouter_choice_adds_no_step_and_shows_in_status(self):
         self.assertFalse(self.vm.status()["setup_openrouter"])
-        self.vm._save_first_use_options(6, ["codex", "openrouter"])
-        steps = self.vm._selected_boot_steps(vm_manager.parse_vm_config(self.vm.get_config_toml())["boot"]["steps"])
-        self.assertEqual([step["name"] for step in steps], ["codex", "pi"])
+        self.save(install_agents=["codex", "openrouter"])
+        self.assertEqual(self.step_names(), ["codex", "pi"])
         self.assertTrue(self.vm.status()["setup_openrouter"])
-        self.vm._save_first_use_options(6, ["codex"])
-        self.assertFalse(self.vm.status()["setup_openrouter"])
 
-    def test_invalid_first_use_options_do_not_change_vm_config(self):
-        original = self.vm.get_config_toml()
-        for ram_gb, agents in (
-            (0, ["copilot"]),
-            (33, ["copilot"]),
-            (True, ["copilot"]),
-            (6, ["unknown"]),
-            (6, ["copilot", "copilot"]),
-            (7, ["maple"]),
+    def test_invalid_settings_are_not_saved(self):
+        for changes in (
+            {"ram_gb": 0}, {"ram_gb": 257}, {"ram_gb": True}, {"cpus": 0}, {"system_disk_gb": 79},
+            {"data_disk_gb": 5000}, {"install_agents": ["unknown"]}, {"install_agents": ["copilot", "copilot"]},
+            {"ram_gb": 7, "install_agents": ["maple"]}, {"other": 1},
         ):
-            with self.subTest(ram_gb=ram_gb, agents=agents), self.assertRaises(ValueError):
-                self.vm._save_first_use_options(ram_gb, agents)
-            self.assertEqual(self.vm.get_config_toml(), original)
-            self.assertFalse(self.vm.setup_options_path.exists())
+            with self.subTest(changes), self.assertRaises(ValueError):
+                self.save(**changes)
+        with self.assertRaises(ValueError):
+            self.vm.save_settings(None)
+        self.assertFalse(self.vm.settings_path.exists())
 
     def test_onboarding_completion_is_persisted_in_vm_state(self):
         self.vm.images_dir.mkdir(parents=True, exist_ok=True)
@@ -300,7 +314,7 @@ class FirstUseSetupTests(unittest.TestCase):
             patch.object(vm_manager, "build_base_image"),
             patch.object(vm_manager.threading, "Thread", ImmediateThread),
         ):
-            self.vm.build_base(ram_gb=8, install_agents=[])
+            self.vm.build_base(settings=dict(vm_manager.DEFAULT_SETTINGS))
 
         self.assertTrue(self.vm.get_autostart())
 

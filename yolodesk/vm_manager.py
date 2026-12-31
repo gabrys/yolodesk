@@ -28,27 +28,32 @@ from typing import Any
 import uuid
 
 from vm_builder import (
-    DEFAULT_CONFIG_TOML,
+    BASE_SYSTEM_DISK_GB,
+    BOOT_STEPS,
     build_base_image,
     download_prebuilt_base_image,
-    parse_vm_config,
     run_steps_ordered,
 )
 
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
-FIRST_USE_AGENT_STEPS = {
-    "copilot": "copilot",
-    "codex": "codex",
-    "antigravity": "antigravity",
-    "claude": "claude-code",
-    "maple": "maple",
-}
-# Choices of the first-use setup. OpenRouter runs in Pi, which every VM gets, so it has
-# no step of its own; the setup only asks for its API key.
-FIRST_USE_CHOICES = {*FIRST_USE_AGENT_STEPS, "openrouter"}
-# Too big to install unless it was chosen.
-OPTIONAL_BOOT_STEPS = {"maple"}
+# Agents chosen in the settings, each with a boot step of its name. OpenRouter runs in Pi, which
+# every VM gets, so it has no step; the first-use setup only asks for its API key.
+AGENT_CHOICES = {step["name"] for step in BOOT_STEPS} - {"pi"} | {"openrouter"}
 MAPLE_MIN_RAM_GB = 8
+# Saved in settings.json when they are first changed.
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "cpus": 4,
+    "ram_gb": 6,
+    "system_disk_gb": BASE_SYSTEM_DISK_GB,
+    "data_disk_gb": 120,
+    "install_agents": ["copilot", "codex", "antigravity", "claude"],
+}
+SETTINGS_LIMITS = {
+    "cpus": (1, 64),
+    "ram_gb": (1, 256),
+    "system_disk_gb": (BASE_SYSTEM_DISK_GB, 1024),
+    "data_disk_gb": (10, 4096),
+}
 DEFAULT_VM_NAME = "default"
 MAX_LOG_LINES = 400
 _BASE_IMAGE_DOWNLOAD_LOCK = threading.Lock()
@@ -83,6 +88,8 @@ if [ -b /dev/vdb ]; then
   if ! mountpoint -q /persist; then
     mount /dev/vdb /persist
   fi
+  # Fills a disk made bigger in the settings.
+  resize2fs /dev/vdb
   if ! grep -Fq '/persist ext4' /etc/fstab; then
     printf 'LABEL=yolodesk-data /persist ext4 defaults,nofail 0 2\\n' >> /etc/fstab
   fi
@@ -215,7 +222,7 @@ key = sys.stdin.read().strip()
 path = Path.home() / ".pi" / "agent" / "auth.json"
 if key:
     if not Path("/opt/yolodesk/bin/pi").exists():
-        sys.exit("Pi is not installed in the VM: add the pi step to config.toml and restart the VM.")
+        sys.exit("Pi is not installed in the VM: restart the VM.")
     try:
         with urlopen(Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + key}), timeout=20):
             pass
@@ -471,38 +478,14 @@ def _copilot_hook_install_py(aap_url: str, aap_token: str) -> str:
     )
 
 
-def _boot_apt_script(config: dict[str, Any]) -> str:
-    apt_pkgs = (config.get("boot") or {}).get("apt_packages") or []
-    if not apt_pkgs:
-        return ""
-    quoted = " ".join(shlex.quote(p) for p in apt_pkgs)
-    return "\n".join([
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        "export DEBIAN_FRONTEND=noninteractive",
-        "MISSING=()",
-        f"for p in {quoted}; do dpkg -s \"$p\" >/dev/null 2>&1 || MISSING+=(\"$p\"); done",
-        'if [ "${#MISSING[@]}" -gt 0 ]; then apt-get update && apt-get install -y --no-install-recommends "${MISSING[@]}"; fi',
-    ]) + "\n"
-
-
 def _boot_step_script(step: dict[str, Any]) -> str:
-    run_cmd = str(step.get("run") or "").strip()
-    if not run_cmd:
-        return ""
     lines = [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         "export DEBIAN_FRONTEND=noninteractive",
         'export PATH="/opt/yolodesk/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
     ]
-    check_cmd = step.get("check")
-    if isinstance(check_cmd, str) and check_cmd.strip():
-        lines.append(f"if ! bash -lc {shlex.quote(check_cmd)} >/dev/null 2>&1; then")
-        lines.append(f"  bash -lc {shlex.quote(run_cmd)}")
-        lines.append("fi")
-    else:
-        lines.append(f"bash -lc {shlex.quote(run_cmd)}")
+    lines.append(f"bash -lc {shlex.quote(step['run'].strip())}")
     return "\n".join(lines) + "\n"
 
 
@@ -900,8 +883,7 @@ class ManagedVM:
         self.guest_agent_dir = guest_agent_dir
         self.internal_port = internal_port
 
-        self.config_path = self.vm_dir / "config.toml"
-        self.setup_options_path = self.vm_dir / "setup-options.json"
+        self.settings_path = self.vm_dir / "settings.json"
         self.system_disk = self.vm_dir / "system.qcow2"
         self.data_disk = self.vm_dir / "data.qcow2"
         self.runner_key = self.vm_dir / "runner.id_ed25519"
@@ -935,8 +917,6 @@ class ManagedVM:
         self.vm_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not self.config_path.exists():
-            _atomic_write(self.config_path, DEFAULT_CONFIG_TOML)
         if not self.token_path.exists():
             _atomic_write(self.token_path, secrets.token_urlsafe(32) + "\n", mode=0o600)
 
@@ -953,16 +933,10 @@ class ManagedVM:
     def base_image_path(self) -> Path:
         return self.images_dir / "base.qcow2"
 
-    def get_config_toml(self) -> str:
-        if not self.config_path.exists():
-            return DEFAULT_CONFIG_TOML
-        return self.config_path.read_text(encoding="utf-8")
-
-    def save_config_toml(self, raw: str) -> dict[str, Any]:
-        parsed = parse_vm_config(raw)
-        _atomic_write(self.config_path, raw)
-        self.log("Saved config.toml.")
-        return parsed
+    def settings(self) -> dict[str, Any]:
+        if not self.settings_path.exists():
+            return dict(DEFAULT_SETTINGS)
+        return {**DEFAULT_SETTINGS, **json.loads(self.settings_path.read_text(encoding="utf-8"))}
 
     def has_saved_github_auth(self) -> bool:
         try:
@@ -976,65 +950,41 @@ class ManagedVM:
             return False
         return b"github.com:" in credentials and b"oauth_token:" in credentials
 
-    def _save_first_use_options(self, ram_gb: Any, install_agents: Any) -> None:
-        if type(ram_gb) is not int or not (1 <= ram_gb <= 32):
-            raise ValueError("ram_gb must be an integer between 1 and 32")
-        if not isinstance(install_agents, list) or any(
-            not isinstance(agent, str) or agent not in FIRST_USE_CHOICES
-            for agent in install_agents
-        ):
-            raise ValueError("install_agents must contain only supported agent names")
-        if len(set(install_agents)) != len(install_agents):
-            raise ValueError("install_agents must not contain duplicates")
-        if "maple" in install_agents and ram_gb < MAPLE_MIN_RAM_GB:
-            raise ValueError(f"Maple needs at least {MAPLE_MIN_RAM_GB} GB of VM memory")
+    def _save_first_use_settings(self, settings: Any) -> None:
         if self.system_disk.exists():
             raise ValueError("First-use options can only be changed before starting the VM")
+        self.save_settings(settings)
 
-        raw = self.get_config_toml()
-        parse_vm_config(raw)
-        resources = re.search(r"(?ms)^\[resources\][ \t]*\n(.*?)(?=^\[|\Z)", raw)
-        if resources is None:
-            raise ValueError("Missing [resources] section")
-        body, replacements = re.subn(
-            r"(?m)^([ \t]*ram_gb[ \t]*=[ \t]*)\d+([ \t]*(?:#.*)?$)",
-            rf"\g<1>{ram_gb}\g<2>",
-            resources.group(1),
-        )
-        if replacements != 1:
-            raise ValueError("Could not update resources.ram_gb")
-        updated = raw[:resources.start(1)] + body + raw[resources.end(1):]
-        parse_vm_config(updated)
-        _atomic_write(self.config_path, updated)
-        _atomic_write(
-            self.setup_options_path,
-            json.dumps({"install_agents": install_agents}) + "\n",
-        )
-        self.log(f"Saved first-use options ({ram_gb} GiB RAM; agents: {', '.join(install_agents) or 'none'}).")
-
-    def _selected_boot_steps(self, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not self.setup_options_path.exists():
-            return [step for step in steps if step.get("name") not in OPTIONAL_BOOT_STEPS]
-        options = json.loads(self.setup_options_path.read_text(encoding="utf-8"))
-        agents = options.get("install_agents") if isinstance(options, dict) else None
+    def save_settings(self, settings: Any) -> None:
+        """Save the size of the VM and its agents; they apply from its next start."""
+        if not isinstance(settings, dict) or settings.keys() != DEFAULT_SETTINGS.keys():
+            raise ValueError(f"settings must have exactly: {', '.join(DEFAULT_SETTINGS)}")
+        for key, (low, high) in SETTINGS_LIMITS.items():
+            if type(settings[key]) is not int or not low <= settings[key] <= high:
+                raise ValueError(f"{key} must be an integer between {low} and {high}")
+        current = self.settings()
+        for key, disk in (("system_disk_gb", self.system_disk), ("data_disk_gb", self.data_disk)):
+            if disk.exists() and settings[key] < current[key]:
+                raise ValueError(f"{key} cannot be less than {current[key]}: disks can only grow")
+        agents = settings["install_agents"]
         if not isinstance(agents, list) or any(
-            not isinstance(agent, str) or agent not in FIRST_USE_CHOICES
-            for agent in agents
+            not isinstance(agent, str) or agent not in AGENT_CHOICES for agent in agents
         ):
-            raise ValueError("Invalid first-use options")
-        selected = set(agents)
-        selected_steps = {step for agent, step in FIRST_USE_AGENT_STEPS.items() if agent in selected}
-        return [
-            step for step in steps
-            if step.get("name") not in FIRST_USE_AGENT_STEPS.values()
-            or step.get("name") in selected_steps
-        ]
+            raise ValueError("install_agents must contain only supported agent names")
+        if len(set(agents)) != len(agents):
+            raise ValueError("install_agents must not contain duplicates")
+        if "maple" in agents and settings["ram_gb"] < MAPLE_MIN_RAM_GB:
+            raise ValueError(f"Maple needs at least {MAPLE_MIN_RAM_GB} GB of VM memory")
+        _atomic_write(self.settings_path, json.dumps(settings, indent=2) + "\n")
+        self.log(f"Saved VM settings: {json.dumps(settings)}")
 
-    def _setup_wants_openrouter(self) -> bool:
-        try:
-            return "openrouter" in json.loads(self.setup_options_path.read_text(encoding="utf-8"))["install_agents"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return False
+    def _boot_steps(self, settings: dict[str, Any]) -> list[dict[str, Any]]:
+        chosen = ("pi", *settings["install_agents"])
+        removals = [
+            {"name": f"remove {step['name']}", "order": 0, "run": step["remove"]}
+            for step in BOOT_STEPS if step["name"] not in chosen and "remove" in step
+        ]
+        return removals + [step for step in BOOT_STEPS if step["name"] in chosen]
 
     def _read_state(self) -> dict[str, Any]:
         if not self.state_path.exists():
@@ -1123,11 +1073,7 @@ class ManagedVM:
             onboarding_state = ""
         if onboarding_state == "complete" and not base.is_file():
             onboarding_state = "active"
-        try:
-            cfg = parse_vm_config(self.get_config_toml())
-            resources = cfg["resources"]
-        except ValueError:
-            resources = {}
+        settings = self.settings()
         with self._lock:
             return {
                 "name": self.name,
@@ -1136,17 +1082,16 @@ class ManagedVM:
                 "error": self._error,
                 "autostart": bool(state.get("autostart", False)),
                 "onboarding_state": onboarding_state,
-                "setup_openrouter": self._setup_wants_openrouter(),
+                "setup_openrouter": "openrouter" in settings["install_agents"],
                 "kvm_available": Path("/dev/kvm").exists(),
                 "base_exists": base.is_file(),
                 "github_auth_saved": self.has_saved_github_auth(),
                 "system_disk_exists": self.system_disk.is_file(),
                 "data_disk_exists": self.data_disk.is_file(),
-                "resources": resources,
+                "settings": settings,
                 "host_disk": self._host_disk_usage(),
                 "host_ram": self._host_ram_usage(),
                 "stats": self._stats if self._state == "ready" else None,
-                "config_toml": self.get_config_toml(),
                 "logs": list(self._logs),
             }
 
@@ -1232,7 +1177,7 @@ class ManagedVM:
                 )
                 tmp_seed.replace(self.seed_iso)
 
-    def _ensure_disks(self, config: dict[str, Any]) -> None:
+    def _ensure_disks(self, settings: dict[str, Any]) -> None:
         base = self.base_image_path()
         if not base.is_file():
             raise ValueError("Base image does not exist yet; build the base image first.")
@@ -1246,7 +1191,7 @@ class ManagedVM:
             tmp.replace(self.system_disk)
             self.log("Created fresh system.qcow2 overlay.")
         if not self.data_disk.exists():
-            data_gb = config["resources"]["data_disk_gb"]
+            data_gb = settings["data_disk_gb"]
             tmp = self.data_disk.with_suffix(".tmp")
             tmp.unlink(missing_ok=True)
             subprocess.run(
@@ -1255,6 +1200,17 @@ class ManagedVM:
             )
             tmp.replace(self.data_disk)
             self.log(f"Created persistent data.qcow2 ({data_gb}G).")
+        # The guest grows its file systems: / through cloud-init, /persist in _persist_mount_script.
+        self._grow_disk(self.system_disk, settings["system_disk_gb"])
+        self._grow_disk(self.data_disk, settings["data_disk_gb"])
+
+    def _grow_disk(self, disk: Path, size_gb: int) -> None:
+        info = subprocess.run(
+            ["qemu-img", "info", "--output=json", str(disk)], check=True, capture_output=True, text=True,
+        )
+        if json.loads(info.stdout)["virtual-size"] < size_gb * 2**30:
+            subprocess.run(["qemu-img", "resize", "-f", "qcow2", str(disk), f"{size_gb}G"], check=True)
+            self.log(f"Resized {disk.name} to {size_gb}G.")
 
     def get_git_config(self) -> dict[str, str]:
         if not self.git_config_path.exists():
@@ -1988,35 +1944,30 @@ class ManagedVM:
     def build_base(
         self,
         *,
-        ram_gb: int | None = None,
-        install_agents: list[str] | None = None,
+        settings: dict[str, Any] | None = None,
         start_after_build: bool = False,
     ) -> None:
-        if (ram_gb is None) != (install_agents is None):
-            raise ValueError("ram_gb and install_agents must be provided together")
         with self._lock:
             if self._state != "stopped" and self._state != "error":
                 raise ValueError(f"Cannot build base while VM is {self._state}")
             if not Path("/dev/kvm").exists():
                 raise ValueError("/dev/kvm is not available in this container")
-            if ram_gb is not None:
-                self._save_first_use_options(ram_gb, install_agents)
+            if settings is not None:
+                self._save_first_use_settings(settings)
             state_updates = {"onboarding_state": "active"}
-            if ram_gb is not None and "autostart" not in self._read_state():
+            if settings is not None and "autostart" not in self._read_state():
                 state_updates["autostart"] = True
             self._write_state(state_updates)
             self._state = "building"
             self._error = None
             self._stop_event.clear()
 
-        config = parse_vm_config(self.get_config_toml())
-
         def _run() -> None:
             try:
                 if start_after_build:
                     with _BASE_IMAGE_DOWNLOAD_LOCK:
                         base_image = download_prebuilt_base_image(
-                            self.images_dir, config, log=self.log,
+                            self.images_dir, log=self.log,
                         )
                     if base_image is None:
                         raise RuntimeError(
@@ -2025,14 +1976,13 @@ class ManagedVM:
                 elif not self.base_image_path().is_file():
                     with _BASE_IMAGE_DOWNLOAD_LOCK:
                         base_image = download_prebuilt_base_image(
-                            self.images_dir, config, log=self.log,
+                            self.images_dir, log=self.log,
                         )
                 else:
                     base_image = None
                 if base_image is None:
                     build_base_image(
                         self.images_dir,
-                        config,
                         log=self.log,
                         stop_event=self._stop_event,
                     )
@@ -2055,23 +2005,20 @@ class ManagedVM:
         self,
         *,
         after_build: bool = False,
-        ram_gb: int | None = None,
-        install_agents: list[str] | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> None:
-        if (ram_gb is None) != (install_agents is None):
-            raise ValueError("ram_gb and install_agents must be provided together")
         with self._lock:
             if self._state not in ("stopped", "error") and not (after_build and self._state == "building"):
                 raise ValueError(f"Cannot start VM while state is {self._state}")
             if not Path("/dev/kvm").exists():
                 raise ValueError("/dev/kvm is not available in this container")
-            if ram_gb is not None:
-                self._save_first_use_options(ram_gb, install_agents)
+            if settings is not None:
+                self._save_first_use_settings(settings)
                 state_updates = {"onboarding_state": "active"}
                 if "autostart" not in self._read_state():
                     state_updates["autostart"] = True
                 self._write_state(state_updates)
-            config = parse_vm_config(self.get_config_toml())
+            res = self.settings()
             if not self.base_image_path().is_file():
                 raise ValueError("Base image does not exist yet; build the base image first.")
             self._state = "booting"
@@ -2081,11 +2028,10 @@ class ManagedVM:
         def _run() -> None:
             proc: subprocess.Popen[str] | None = None
             try:
-                self._ensure_disks(config)
+                self._ensure_disks(res)
                 self._ensure_runner_key_and_seed()
                 self.qmp_sock.unlink(missing_ok=True)
                 self._ssh_port = _pick_free_port()
-                res = config["resources"]
                 qemu_cmd = [
                     "qemu-system-x86_64",
                     "-enable-kvm",
@@ -2137,21 +2083,14 @@ class ManagedVM:
                 self.fill_git_identity()
                 self._remote("sudo bash -s", input_data=_tmux_setup_script().encode(), timeout=60)
 
-                apt_script = _boot_apt_script(config)
-                if apt_script:
-                    self.log("Applying [boot.apt_packages]...")
-                    self._remote("sudo bash -s", input_data=apt_script.encode(), timeout=300)
-
-                boot_steps = self._selected_boot_steps((config.get("boot") or {}).get("steps") or [])
-                if boot_steps:
-                    self.log(f"Running {len(boot_steps)} [boot.steps] in parallel...")
-
-                    def _exec_step(step: dict[str, Any]) -> None:
-                        script = _boot_step_script(step)
-                        if script:
-                            self._remote("sudo bash -s", input_data=script.encode(), timeout=300)
-
-                    run_steps_ordered(boot_steps, _exec_step, phase="boot", log=self.log)
+                boot_steps = self._boot_steps(res)
+                self.log(f"Running {len(boot_steps)} boot steps in parallel...")
+                run_steps_ordered(
+                    boot_steps,
+                    lambda step: self._remote(
+                        "sudo bash -s", input_data=_boot_step_script(step).encode(), timeout=300),
+                    phase="boot", log=self.log,
+                )
 
                 copilot_error = self.sync_copilot_login()
                 if copilot_error:
@@ -2266,10 +2205,9 @@ class VMManager:
 
         def _prefetch() -> None:
             try:
-                config = parse_vm_config(vm.get_config_toml())
                 with _BASE_IMAGE_DOWNLOAD_LOCK:
                     if not vm.base_image_path().is_file():
-                        download_prebuilt_base_image(vm.images_dir, config, log=vm.log)
+                        download_prebuilt_base_image(vm.images_dir, log=vm.log)
             except (OSError, ValueError) as exc:
                 vm.log(f"Could not prefetch published base image: {exc}")
 

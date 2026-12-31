@@ -1,4 +1,4 @@
-"""Build Zstd-compressed Debian 13 QEMU base images from config.toml without Packer."""
+"""Build Zstd-compressed Debian 13 QEMU base images without Packer, and list what VMs install."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from typing import Any, Callable
 import urllib.error
 import urllib.request
@@ -28,35 +27,30 @@ PREBUILT_BASE_IMAGE_RELEASE_URL = os.environ.get(
     "https://github.com/gabrys/yolodesk/releases/download/base-image",
 )
 
-DEFAULT_CONFIG_TOML = """\
-[resources]
-cpus = 4
-ram_gb = 6
-system_disk_gb = 80
-data_disk_gb = 120
-
-[base]
-debian_image_url = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
-apt_packages = [
-  "git",
-  "gh",
-  "tmux",
-  "ripgrep",
-  "tree",
-  "chromium",
-  "moreutils",
-  "curl",
-  "ca-certificates",
-  "build-essential",
-  "python3",
-  "cloud-guest-utils",
-  "openssh-server",
+# The base image is always this big; a VM can have a bigger system disk on top of it.
+BASE_SYSTEM_DISK_GB = 80
+BASE_APT_PACKAGES = [
+    "git",
+    "gh",
+    "tmux",
+    "ripgrep",
+    "tree",
+    "chromium",
+    "moreutils",
+    "curl",
+    "ca-certificates",
+    "build-essential",
+    "python3",
+    "cloud-guest-utils",
+    "openssh-server",
 ]
 
-[[base.steps]]
-name = "docker"
-order = 1
-run = '''
+# Steps with the same order run in parallel.
+BASE_STEPS = [
+    {
+        "name": "docker",
+        "order": 1,
+        "run": """\
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
@@ -72,79 +66,104 @@ apt-get update
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 systemctl enable docker
 usermod -aG docker flynn || true
-'''
-
-[[base.steps]]
-name = "node-lts"
-order = 1
-run = '''
+""",
+    },
+    {
+        "name": "node-lts",
+        "order": 1,
+        "run": """\
 NODE_VER=$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c "import json,sys; print(next(x['version'] for x in json.load(sys.stdin) if x.get('lts')))")
 curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz" | tar -xJ -C /opt/yolodesk/tools
 ln -sfn "/opt/yolodesk/tools/node-${NODE_VER}-linux-x64" /opt/yolodesk/tools/node
 for b in node npm npx; do ln -sfn "/opt/yolodesk/tools/node/bin/$b" "/opt/yolodesk/bin/$b"; done
-'''
+""",
+    },
+    {
+        "name": "uv",
+        "order": 1,
+        "run": "curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/opt/yolodesk/bin UV_NO_MODIFY_PATH=1 sh",
+    },
+    {
+        "name": "aap",
+        "order": 1,
+        "run": "curl -fsSL https://downloads.agentapprovalprotocol.io/install.sh | env AAP_INSTALL_DIR=/opt/yolodesk/bin AAP_NO_MODIFY_PATH=1 sh",
+    },
+]
 
-[[base.steps]]
-name = "uv"
-order = 1
-run = "curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/opt/yolodesk/bin UV_NO_MODIFY_PATH=1 sh"
-
-[[base.steps]]
-name = "aap"
-order = 1
-run = "curl -fsSL https://downloads.agentapprovalprotocol.io/install.sh | env AAP_INSTALL_DIR=/opt/yolodesk/bin AAP_NO_MODIFY_PATH=1 sh"
-
-[boot]
-apt_packages = []
-
-[[boot.steps]]
-name = "codex"
-order = 1
-run = '''
+# Run on every start of a VM: Pi always, the others when their agent is chosen in the settings.
+# "remove" runs instead for an agent that is not chosen. It uninstalls only what "run" installed,
+# and keeps the logins, settings and sessions, so that the agent works again once it is chosen.
+BOOT_STEPS = [
+    {
+        "name": "codex",
+        "order": 1,
+        "run": """\
 npm install -g @openai/codex
 ln -sfn /opt/yolodesk/tools/node/bin/codex /opt/yolodesk/bin/codex
-'''
-
-[[boot.steps]]
-name = "copilot"
-order = 1
-run = '''
+""",
+        "remove": """\
+[ -e /opt/yolodesk/bin/codex ] || exit 0
+npm uninstall -g @openai/codex
+# A copy of the program, which the Yolodesk Agent would use.
+rm -rf /home/flynn/.codex/packages/app-server-daemon
+rm -f /opt/yolodesk/bin/codex
+""",
+    },
+    {
+        "name": "copilot",
+        "order": 1,
+        "run": """\
 npm install -g @github/copilot
 ln -sfn /opt/yolodesk/tools/node/bin/copilot /opt/yolodesk/bin/copilot
-'''
-
-[[boot.steps]]
-name = "claude-code"
-order = 1
-run = '''
+""",
+        "remove": """\
+[ -e /opt/yolodesk/bin/copilot ] || exit 0
+npm uninstall -g @github/copilot
+rm -f /opt/yolodesk/bin/copilot
+""",
+    },
+    {
+        "name": "claude",
+        "order": 1,
+        "run": """\
 su - flynn -c 'curl -fsSL https://claude.ai/install.sh | bash'
 if [ -x /home/flynn/.local/bin/claude ]; then install -m 0755 /home/flynn/.local/bin/claude /opt/yolodesk/bin/claude; fi
-'''
-
-[[boot.steps]]
-name = "antigravity"
-order = 1
-run = '''
+""",
+        "remove": """\
+[ -e /opt/yolodesk/bin/claude ] || exit 0
+rm -rf /home/flynn/.local/bin/claude /home/flynn/.local/share/claude/versions
+rm -f /opt/yolodesk/bin/claude
+""",
+    },
+    {
+        "name": "antigravity",
+        "order": 1,
+        "run": """\
 su - flynn -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
 if [ -e /home/flynn/.local/bin/agy ]; then cp -a /home/flynn/.local/bin/agy /opt/yolodesk/bin/agy; fi
 if [ -d /home/flynn/.gemini/antigravity-cli ]; then mkdir -p /opt/yolodesk/antigravity && cp -a /home/flynn/.gemini/antigravity-cli/. /opt/yolodesk/antigravity/; fi
-'''
-
-# Runs the "maple" agent preset and the OpenRouter ones (or-...).
-[[boot.steps]]
-name = "pi"
-order = 1
-run = '''
+""",
+        "remove": """\
+[ -e /opt/yolodesk/bin/agy ] || exit 0
+rm -rf /home/flynn/.local/bin/agy /opt/yolodesk/antigravity
+rm -f /opt/yolodesk/bin/agy
+""",
+    },
+    # Runs the "maple" agent preset and the OpenRouter ones (or-...).
+    {
+        "name": "pi",
+        "order": 1,
+        "run": """\
 npm install -g @earendil-works/pi-coding-agent@1.12.0
 ln -sfn /opt/yolodesk/tools/node/bin/pi /opt/yolodesk/bin/pi
-'''
-
-# Local model for the "maple" agent preset. Runs only when chosen in the first-use setup.
-# llama-server downloads the 5.5 GB model itself, in the background, and uses 6 GB of RAM.
-[[boot.steps]]
-name = "maple"
-order = 1
-run = '''
+""",
+    },
+    # Local model for the "maple" agent preset. Runs only when chosen in the VM settings.
+    # llama-server downloads the 5.5 GB model itself, in the background, and uses 6 GB of RAM.
+    {
+        "name": "maple",
+        "order": 1,
+        "run": """\
 set -euo pipefail
 cd /opt/yolodesk/tools
 if [ ! -x llama-b13735/llama-server ]; then
@@ -169,104 +188,27 @@ RestartSec=30
 EOF
 systemctl daemon-reload
 systemctl restart yolodesk-maple
-'''
-"""
-
-
-def parse_vm_config(raw: str) -> dict[str, Any]:
-    """Parse and validate a declarative VM config.toml."""
-    data = tomllib.loads(raw)
-    res = data.get("resources")
-    if not isinstance(res, dict):
-        raise ValueError("Missing [resources] section")
-    cpus = int(res.get("cpus", 4))
-    ram_gb = int(res.get("ram_gb", 8))
-    system_disk_gb = int(res.get("system_disk_gb", 80))
-    data_disk_gb = int(res.get("data_disk_gb", 120))
-    if not (1 <= cpus <= 64):
-        raise ValueError("resources.cpus must be between 1 and 64")
-    if not (1 <= ram_gb <= 256):
-        raise ValueError("resources.ram_gb must be between 1 and 256")
-    if not (10 <= system_disk_gb <= 1024):
-        raise ValueError("resources.system_disk_gb must be between 10 and 1024")
-    if not (10 <= data_disk_gb <= 4096):
-        raise ValueError("resources.data_disk_gb must be between 10 and 4096")
-
-    base = data.get("base")
-    if not isinstance(base, dict):
-        raise ValueError("Missing [base] section")
-    debian_url = str(base.get("debian_image_url") or DEFAULT_DEBIAN_IMAGE_URL).strip()
-    if not debian_url.startswith(("https://", "http://")):
-        raise ValueError("base.debian_image_url must be an http(s) URL")
-
-    def _str_list(obj: dict[str, Any], key: str) -> list[str]:
-        val = obj.get(key, [])
-        if not isinstance(val, list) or any(not isinstance(x, str) or not x.strip() for x in val):
-            raise ValueError(f"{key} must be a list of non-empty strings")
-        return [x.strip() for x in val]
-
-    def _steps_list(obj: dict[str, Any], key: str) -> list[dict[str, Any]]:
-        val = obj.get(key, [])
-        if not isinstance(val, list):
-            raise ValueError(f"{key} must be a list of tables")
-        out: list[dict[str, Any]] = []
-        for idx, step in enumerate(val):
-            if not isinstance(step, dict) or not isinstance(step.get("run"), str) or not step["run"].strip():
-                raise ValueError(f"{key}[{idx}] must have a non-empty 'run' string")
-            entry: dict[str, Any] = {"run": step["run"]}
-            if "name" in step:
-                if not isinstance(step["name"], str) or not step["name"].strip():
-                    raise ValueError(f"{key}[{idx}].name must be a non-empty string")
-                entry["name"] = step["name"].strip()
-            else:
-                entry["name"] = f"step-{idx + 1}"
-            if "check" in step:
-                if not isinstance(step["check"], str):
-                    raise ValueError(f"{key}[{idx}].check must be a string")
-                entry["check"] = step["check"]
-            if "order" not in step or type(step["order"]) is not int:
-                raise ValueError(f"{key}[{idx}].order is required and must be an integer")
-            entry["order"] = step["order"]
-            out.append(entry)
-        return out
-
-    base_apt = _str_list(base, "apt_packages")
-    base_steps = _steps_list(base, "steps")
-
-    boot = data.get("boot") or {}
-    if not isinstance(boot, dict):
-        raise ValueError("[boot] must be a table")
-    boot_apt = _str_list(boot, "apt_packages")
-    boot_steps = _steps_list(boot, "steps")
-
-    return {
-        "resources": {
-            "cpus": cpus,
-            "ram_gb": ram_gb,
-            "system_disk_gb": system_disk_gb,
-            "data_disk_gb": data_disk_gb,
-        },
-        "base": {
-            "debian_image_url": debian_url,
-            "apt_packages": base_apt,
-            "steps": base_steps,
-        },
-        "boot": {
-            "apt_packages": boot_apt,
-            "steps": boot_steps,
-        },
-    }
+""",
+    },
+    # Turns on the "nope" agent preset, a fake model for testing Yolodesk itself, until the next
+    # boot. Runs only when chosen. The model is in Yolodesk's Pi extension.
+    {
+        "name": "nope",
+        "order": 1,
+        "run": "touch /run/yolodesk-nope",
+    },
+]
 
 
 # Bump whenever the builder changes what goes into the base image without a
-# config.toml change. The hash names the published base-<hash>.qcow2, and
+# change to the constants above. The hash names the published base-<hash>.qcow2, and
 # existing system.qcow2 overlays point at that exact file, so a rebuild under
 # an unchanged hash would overwrite their backing file in place.
 BASE_LAYOUT_VERSION = 3
 
 # Directories mounted as tmpfs in every VM: emptied on each boot, and their
 # writes never reach system.qcow2. Sizes are a share of VM RAM (tmpfs uses
-# memory only for what is stored), so they follow resources.ram_gb.
+# memory only for what is stored), so they follow the memory setting.
 VOLATILE_TMPFS_MOUNTS: tuple[tuple[str, str, str], ...] = (
     # (mount point, size, extra mount options)
     ("/tmp", "50%", "mode=1777,strictatime,nosuid,nodev,nr_inodes=1m"),
@@ -318,10 +260,14 @@ def generate_volatile_fs_script() -> str:
     ]) + "\n"
 
 
-def base_config_hash(config: dict[str, Any]) -> str:
+def base_config_hash() -> str:
     payload = {
-        "base": config["base"],
-        "system_disk_gb": config["resources"]["system_disk_gb"],
+        "base": {
+            "debian_image_url": DEFAULT_DEBIAN_IMAGE_URL,
+            "apt_packages": BASE_APT_PACKAGES,
+            "steps": BASE_STEPS,
+        },
+        "system_disk_gb": BASE_SYSTEM_DISK_GB,
         "layout": BASE_LAYOUT_VERSION,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:12]
@@ -337,13 +283,12 @@ def _publish_base_image_link(images_dir: Path, target: Path) -> None:
 
 def download_prebuilt_base_image(
     images_dir: Path,
-    config: dict[str, Any],
     *,
     log: Callable[[str], None] = print,
 ) -> Path | None:
     """Download a matching published image, or return None to build locally."""
     images_dir.mkdir(parents=True, exist_ok=True)
-    cfg_hash = base_config_hash(config)
+    cfg_hash = base_config_hash()
     target = images_dir / f"base-{cfg_hash}.qcow2"
     if target.is_file():
         _publish_base_image_link(images_dir, target)
@@ -434,9 +379,8 @@ def run_steps_ordered(
             raise RuntimeError("; ".join(errors))
 
 
-def generate_base_apt_script(config: dict[str, Any]) -> str:
+def generate_base_apt_script() -> str:
     """Generate the initial OS/PATH/apt provisioning script for the base image."""
-    apt_pkgs = config["base"]["apt_packages"]
     lines = [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
@@ -449,28 +393,20 @@ def generate_base_apt_script(config: dict[str, Any]) -> str:
         'export PATH="/opt/yolodesk/bin:/usr/local/bin:$PATH"',
         "apt-get update",
     ]
-    if apt_pkgs:
-        quoted = " ".join(shlex.quote(p) for p in apt_pkgs)
-        lines.append(f"apt-get install -y --no-install-recommends {quoted}")
+    lines.append(f"apt-get install -y --no-install-recommends {shlex.join(BASE_APT_PACKAGES)}")
     lines.append("systemctl enable ssh || true")
     return "\n".join(lines) + "\n"
 
 
 def generate_base_step_script(step: dict[str, Any]) -> str:
-    """Generate the bash script for a single [[base.steps]] entry."""
+    """Generate the bash script for one of BASE_STEPS."""
     lines = [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         "export DEBIAN_FRONTEND=noninteractive",
         'export PATH="/opt/yolodesk/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
     ]
-    check_cmd = step.get("check")
-    if isinstance(check_cmd, str) and check_cmd.strip():
-        lines.append(f"if ! bash -lc {shlex.quote(check_cmd)} >/dev/null 2>&1; then")
-        lines.append(step["run"])
-        lines.append("fi")
-    else:
-        lines.append(step["run"])
+    lines.append(step["run"])
     return "\n".join(lines) + "\n"
 
 
@@ -495,7 +431,6 @@ shutdown -h now
 
 def build_base_image(
     images_dir: Path,
-    config: dict[str, Any],
     *,
     log: Callable[[str], None] = print,
     stop_event: Any = None,
@@ -505,9 +440,9 @@ def build_base_image(
     cache_dir = images_dir / ".cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    cfg_hash = base_config_hash(config)
+    cfg_hash = base_config_hash()
     target = images_dir / f"base-{cfg_hash}.qcow2"
-    url = config["base"]["debian_image_url"]
+    url = DEFAULT_DEBIAN_IMAGE_URL
     cached_debian = cache_dir / "debian-base.qcow2"
 
     if not cached_debian.exists():
@@ -521,9 +456,8 @@ def build_base_image(
         tmp = Path(tmp_str)
         work_disk = tmp / "work.qcow2"
         shutil.copyfile(cached_debian, work_disk)
-        disk_gb = config["resources"]["system_disk_gb"]
         subprocess.run(
-            ["qemu-img", "resize", str(work_disk), f"{disk_gb}G"],
+            ["qemu-img", "resize", str(work_disk), f"{BASE_SYSTEM_DISK_GB}G"],
             check=True,
         )
 
@@ -578,7 +512,7 @@ def build_base_image(
             "-machine", "q35",
             "-cpu", "host",
             "-m", "4G",
-            "-smp", str(min(4, config["resources"]["cpus"])),
+            "-smp", str(min(4, os.cpu_count() or 4)),
             "-drive", f"file={work_disk},format=qcow2,if=virtio",
             "-drive", f"file={seed_iso},format=raw,media=cdrom,readonly=on",
             "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
@@ -587,7 +521,7 @@ def build_base_image(
             "-no-reboot",
         ]
 
-        log(f"Starting build VM (hash={cfg_hash}, disk={disk_gb}G)...")
+        log(f"Starting build VM (hash={cfg_hash}, disk={BASE_SYSTEM_DISK_GB}G)...")
         proc = subprocess.Popen(qemu_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 300
@@ -624,20 +558,18 @@ def build_base_image(
                     raise RuntimeError(f"Provisioning failed with exit code {run_proc.returncode}")
 
             log("Build VM booted; installing base apt packages...")
-            _run_remote_script(generate_base_apt_script(config))
+            _run_remote_script(generate_base_apt_script())
 
-            base_steps = config["base"].get("steps") or []
-            if base_steps:
-                log(f"Running {len(base_steps)} [base.steps] in parallel waves...")
-                run_steps_ordered(
-                    base_steps,
-                    lambda step: _run_remote_script(
-                        generate_base_step_script(step),
-                        prefix=f"[{step['name']}] ",
-                    ),
-                    phase="base",
-                    log=log,
-                )
+            log(f"Running {len(BASE_STEPS)} base steps in parallel waves...")
+            run_steps_ordered(
+                BASE_STEPS,
+                lambda step: _run_remote_script(
+                    generate_base_step_script(step),
+                    prefix=f"[{step['name']}] ",
+                ),
+                phase="base",
+                log=log,
+            )
 
             log("Configuring tmpfs for volatile directories...")
             _run_remote_script(generate_volatile_fs_script())

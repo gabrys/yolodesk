@@ -28,16 +28,10 @@ class VmApi(ApiHandler):
     def _control_vm(self, action: str) -> None:
         payload = self._read_json()
         vm = self._vm(payload.get("name"))
-        settings = {}
-        if "ram_gb" in payload or "install_agents" in payload:
-            settings = {"ram_gb": payload.get("ram_gb"), "install_agents": payload.get("install_agents")}
         if action == "build":
-            if payload.get("start_after_build") is True:
-                settings = {"ram_gb": payload.get("ram_gb"), "install_agents": payload.get("install_agents"),
-                            "start_after_build": True}
-            vm.build_base(**settings)
+            vm.build_base(settings=payload.get("settings"), start_after_build=payload.get("start_after_build") is True)
         elif action == "start":
-            vm.start(**settings)
+            vm.start(settings=payload.get("settings"))
         else:
             threading.Thread(target=getattr(vm, action.replace("-", "_")), daemon=True).start()
         self._send_json(HTTPStatus.ACCEPTED, vm.status())
@@ -49,14 +43,11 @@ class VmApi(ApiHandler):
         vm.set_autostart(bool(payload.get("autostart")))
         self._send_json(HTTPStatus.OK, vm.status())
 
-    @route("PUT", "/api/ui/vm/config")
-    def _put_vm_config(self) -> None:
+    @route("PUT", "/api/ui/vm/settings")
+    def _put_vm_settings(self) -> None:
         payload = self._read_json()
         vm = self._vm(payload.get("name"))
-        raw_toml = payload.get("config_toml")
-        if not isinstance(raw_toml, str):
-            raise ValueError("config_toml must be a string")
-        vm.save_config_toml(raw_toml)
+        vm.save_settings(payload.get("settings"))
         self._send_json(HTTPStatus.OK, vm.status())
 
     @route("POST", "/api/ui/vm/onboarding")

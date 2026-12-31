@@ -116,8 +116,12 @@ signed in with an account that has Copilot. Failures are in the VM log.
 The `maple` agent preset runs a local CPU-only model in the Pi CLI, with every
 tool call approved through the same hook. It shows up in New session while the
 model server runs on the agent's host. A managed VM installs it when
-Maple is checked in the first-use setup; see [docs/maple.md](docs/maple.md).
+Maple is checked in the first-use setup or the VM tab; see [docs/maple.md](docs/maple.md).
 Update the server before the agent.
+
+The `nope` preset is for testing Yolodesk itself: a fake model in Pi that needs no
+account and answers every prompt with a refusal. Turn it on in the first-use
+setup or the VM tab.
 
 The `or-…` agent presets run OpenRouter models in the same Pi CLI. Tick OpenRouter in
 the first-use setup to be asked for the API key there, or paste it later under Accounts
@@ -259,7 +263,8 @@ error names a directory with a screenshot and the page.
 
 `tests/test_qemu_onboarding.py` is skipped by default. It goes through the
 first-use setup in a mobile-sized Chromium and boots a real VM, with Yolodesk in a
-throwaway container. A script in the VM stands in for the GitHub CLI, so no account
+throwaway container. It also starts, reopens and deletes a session of the
+`nope` preset. A script in the VM stands in for the GitHub CLI, so no account
 is used. It needs Docker, `/dev/kvm`, Chromium or Chrome, and internet access (it
 downloads the published base image, once per test):
 

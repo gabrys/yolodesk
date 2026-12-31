@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 import urllib.request
+import uuid
 
 from browser import BROWSERS, Browser, find_browser, mobile_browser, wait_for
 
@@ -342,7 +343,9 @@ class QemuOnboardingTests(unittest.TestCase):
 
             self._connect_github(server, browser)
             self._create_first_project(server, browser)
+            self._check_session(server, browser)
             self._check_rules_export(server, browser)
+            self._change_vm_settings(server, browser)
 
     def test_first_use_options_apply_to_prefetched_image(self):
         """The base image is there before the page is opened: "Start VM"."""
@@ -421,8 +424,8 @@ class QemuOnboardingTests(unittest.TestCase):
         self.assertEqual(maple, {"checked": True, "disabled": False})
 
     def _choose_options(self, browser: Browser) -> None:
-        """Choose less RAM and only Codex, which keeps the first boot short."""
-        for agent in ("copilot", "antigravity", "claude"):
+        """Choose less RAM, Codex and the self-test model, which keeps the first boot short."""
+        for agent in ("copilot", "antigravity", "claude", "nope"):
             browser.evaluate(f"document.getElementById('setup-agent-{agent}').click()")
         self._set_ram(browser, VM_RAM_GB)
         self._check_choices_shown(browser)
@@ -436,7 +439,7 @@ class QemuOnboardingTests(unittest.TestCase):
         self.assertTrue(view["first_use"])
         self.assertEqual(view["ram"], VM_RAM_GB)
         self.assertRegex(view["ram_label"], rf"^{VM_RAM_GB} GB")
-        self.assertEqual([name for name, box in view["agents"].items() if box["checked"]], ["codex"])
+        self.assertEqual([name for name, box in view["agents"].items() if box["checked"]], ["codex", "nope"])
 
     def _check_failed_download_keeps_choices(self, browser: Browser) -> None:
         browser.click("#setup-onboarding button", "Build & start VM")
@@ -474,8 +477,8 @@ class QemuOnboardingTests(unittest.TestCase):
         status = server.vm_status()
         self.assertEqual(status["onboarding_state"], "active")
         self.assertTrue(status["autostart"])
-        self.assertEqual(status["resources"]["ram_gb"], VM_RAM_GB)
-        self.assertEqual(json.loads(server.read_vm_file("setup-options.json")), {"install_agents": ["codex"]})
+        self.assertEqual(status["settings"]["ram_gb"], VM_RAM_GB)
+        self.assertEqual(json.loads(server.read_vm_file("settings.json"))["install_agents"], ["codex", "nope"])
         self.assertRegex(server.processes(), rf"qemu-system-x86_64 .*-m {VM_RAM_GB}G ")
 
     def _check_vm_matches_choices(self, server: Yolodesk) -> None:
@@ -582,13 +585,13 @@ class QemuOnboardingTests(unittest.TestCase):
         )
         wait_for(lambda: browser.evaluate("location.pathname") == "/sessions", timeout=10, what="the Sessions tab")
 
-        # New session is right from the start: Codex is signed out and nothing else is installed.
+        # New session is right from the start: Codex is signed out, so only the self-test model is offered.
         self.assertEqual(browser.evaluate("""({
             runtimes: usage?.runtimes,
             offered: [...document.querySelectorAll('#new-session-form input[name=runtime]')]
               .filter(input => !input.closest('label').hidden).map(input => input.value),
             status: document.getElementById('new-session-agent-status').textContent,
-        })"""), {"runtimes": ["codex", "pi"], "offered": [], "status": "No agent is ready yet"})
+        })"""), {"runtimes": ["codex", "pi"], "offered": ["nope"], "status": ""})
 
         project, = server.get("/api/ui/projects")["projects"]
         self.assertEqual(project["name"], GITHUB_REPO)
@@ -607,6 +610,121 @@ class QemuOnboardingTests(unittest.TestCase):
         self._wait_for_polls(browser, 1)
         self.assertEqual(browser.evaluate("location.pathname"), "/")
         self.assertTrue(server.get("/api/ui/vm/auth")["gh"]["authenticated"])
+
+    def _save_vm_settings(self, server: Yolodesk, browser: Browser, sizes: dict, agents: list[str]) -> None:
+        """Set the sizes and agents in the VM tab, and restart the VM to apply them."""
+        browser.open(f"{server.url}/vm")
+        wait_for(
+            lambda: browser.evaluate("document.querySelector(\"#vm-settings #setup-ram\") !== null"),
+            timeout=30, what="the VM settings",
+        )
+        browser.evaluate(f"""(() => {{
+            for (const [id, value] of Object.entries({json.dumps(sizes)})) {{
+                const input = document.getElementById("setup-" + id);
+                input.value = value;
+                input.dispatchEvent(new Event("change", {{ bubbles: true }}));
+            }}
+            for (const box of document.querySelectorAll("#vm-settings input[type=checkbox]")) {{
+                if (box.checked !== {json.dumps(agents)}.includes(box.id.replace("setup-agent-", ""))) box.click();
+            }}
+        }})()""")
+        browser.click("#vm-settings button", "Save settings")
+        expected = {**sizes, "ram_gb": VM_RAM_GB, "install_agents": agents}
+        wait_for(lambda: server.vm_status()["settings"] == expected, timeout=10, what="the VM settings to be saved")
+        server.post("/api/ui/vm/restart", {"name": "default"})
+        wait_for(lambda: server.vm_status()["state"] != "ready", timeout=60, what="the VM to restart")
+        self._wait_for_vm(server, "ready")
+
+    def _change_vm_settings(self, server: Yolodesk, browser: Browser) -> None:
+        """Make the VM bigger, and remove its agents and add one back."""
+        self.assertIn("nope", server.get("/api/ui/usage")["local_models"])
+        server.guest("mkdir -p ~/.codex && touch ~/.codex/kept")
+        sizes = {"cpus": 2, "system_disk_gb": 90, "data_disk_gb": 130}
+        self._save_vm_settings(server, browser, sizes, [])
+        self.assertEqual(server.guest("nproc"), "2")
+        for path, size_gb in (("/", 90), ("/persist", 130)):
+            total_gb = int(server.guest(f"df --output=size -B1M {path} | tail -1")) / 1024
+            self.assertTrue(size_gb * 0.95 < total_gb <= size_gb, f"{path} has {total_gb:.1f} GB")
+        self.assertEqual(server.guest("command -v codex || true"), "")
+        wait_for(
+            lambda: (usage := server.get("/api/ui/usage"))["local_models"] == [] and usage["runtimes"] == ["pi"],
+            timeout=120, what="the removed agents to go",
+        )
+
+        self._save_vm_settings(server, browser, sizes, ["codex"])
+        self.assertRegex(server.guest("codex --version </dev/null"), r"\d+\.\d+")
+        server.guest("test -e ~/.codex/kept")
+
+    def _check_session(self, server: Yolodesk, browser: Browser) -> None:
+        """Start, close, reopen and delete a session of the self-test model."""
+        browser.open(f"{server.url}/sessions")
+        wait_for(
+            lambda: browser.evaluate("document.readyState === \"complete\" && Boolean(state.projects?.length)"),
+            timeout=30, what="the Sessions tab to load",
+        )
+        # The new project may be picked already, and picking it again would clear the filter.
+        project_key = json.dumps(GITHUB_REPO.lower())
+        browser.evaluate(
+            f"if (activeSessionProjectFilter() !== {project_key}) setSessionProjectFilter({project_key})")
+        wait_for(
+            lambda: browser.evaluate(
+                "document.querySelector('#new-session-form input[name=runtime]:checked')?.value"
+            ) == "nope",
+            timeout=30, what="the self-test model to be selected",
+        )
+        browser.evaluate("""(() => {
+            const field = document.getElementById('new-session-prompt');
+            field.value = 'Please say yes';
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        browser.click("#new-session-create-btn", "Create")
+
+        def session(running: bool = True) -> dict | None:
+            return next((row for row in server.get("/api/ui/sessions")["sessions"]
+                         if row["runtime"] == "pi" and row.get("session_id") and row["name"] == "Please say yes"
+                         and bool(row.get("tmux_pane")) == running
+                         and (not running or row.get("activity") == "ready")), None)
+
+        def replies(identifier: str) -> list[str]:
+            lines = server.guest(f"cat ~/.pi/agent/sessions/*/*_{identifier}.jsonl").splitlines()
+            messages = [entry["message"] for entry in map(json.loads, lines) if entry["type"] == "message"]
+            return [part["text"] for message in messages if message["role"] == "assistant"
+                    for part in message["content"]]
+
+        def act(row: dict, action: str, **fields) -> None:
+            server.post("/api/ui/sessions/launch", {
+                "id": uuid.uuid4().hex, "action": action, "runtime": "pi", "session_id": row["session_id"], **fields,
+            })
+
+        row = wait_for(session, timeout=90, what="the session to answer")
+        identifier = row["session_id"]
+        workspace = f"/home/flynn/yolo/{identifier}"
+        metadata = {
+            "agent_preset": "nope", "directories": [f"~/git/{GITHUB_REPO}"], "model": "nope",
+            "project": GITHUB_REPO, "workspace": workspace,
+        }
+        self.assertEqual((row["cwd"], row["metadata"]), ("~", metadata))
+        self.assertEqual(json.loads(server.guest(f"cat {workspace}/ysession.json")), metadata)
+        self.assertIn("ysession.json", server.guest("cat ~/yolo/README.md"))
+        self.assertIn(f"Session workspace: {workspace}", server.guest(f"cat ~/.pi/agent/sessions/*/*_{identifier}.jsonl"))
+        self.assertEqual(len(replies(identifier)), 1)
+        self.assertTrue(replies(identifier)[0])
+
+        act(row, "close", pane=row["tmux_pane"])
+        row = wait_for(lambda: session(running=False), timeout=60, what="the session to close")
+        self.assertEqual(row["metadata"], metadata)
+        act(row, "resume", prompt="Are you sure?")
+        wait_for(lambda: len(replies(identifier)) == 2, timeout=60, what="the reopened session to answer")
+        row = wait_for(session, timeout=60, what="the reopened session")
+        self.assertEqual((row["session_id"], row["metadata"]), (identifier, metadata))
+
+        act(row, "close", pane=row["tmux_pane"])
+        row = wait_for(lambda: session(running=False), timeout=60, what="the session to close again")
+        act(row, "delete_recent")
+        wait_for(
+            lambda: identifier not in [item.get("session_id") for item in server.get("/api/ui/sessions")["sessions"]],
+            timeout=60, what="the deleted session to leave the list",
+        )
 
 
 if __name__ == "__main__":

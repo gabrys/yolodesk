@@ -1,5 +1,5 @@
-// Pi extension of Yolodesk sessions: AAP approval gate, local Maple model, live session ID,
-// no output limit for OpenRouter.
+// Pi extension of Yolodesk sessions: AAP approval gate, local Maple model, self-test model,
+// live session ID, no output limit for OpenRouter.
 //
 // Pi runs tools without asking, so this gate is the only one. yolodesk_agent.py passes
 // the file with -e, and Pi refuses to start when it is missing. Every tool call goes to
@@ -48,6 +48,38 @@ export function dropOpenrouterLimit(payload, provider) {
   return rest;
 }
 
+// The self-test model: answers every prompt with a refusal, without a server or any cost. A
+// session with it exercises everything around the model.
+export const REFUSALS = [
+  "No.", "Nope.", "Nah.", "Nyet.", "Nein.", "Nie.", "Non.", "Not today.", "Not a chance.", "Absolutely not.",
+  "I'd rather not.", "Ask me tomorrow. The answer will still be no.", "Computer says no.", "Hard pass.",
+];
+
+export function refuse(model) {
+  const text = REFUSALS[Math.floor(Math.random() * REFUSALS.length)];
+  const block = { type: "text", text: "" };
+  const message = {
+    role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+    usage: {
+      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop", timestamp: Date.now(),
+  };
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield { type: "start", partial: message };
+      message.content.push(block);
+      yield { type: "text_start", contentIndex: 0, partial: message };
+      block.text = text;
+      yield { type: "text_delta", contentIndex: 0, delta: text, partial: message };
+      yield { type: "text_end", contentIndex: 0, content: text, partial: message };
+      yield { type: "done", reason: "stop", message };
+    },
+    result: async () => ({ ...message, content: [{ type: "text", text }] }),
+  };
+}
+
 // Pi keeps no session file open and its process title hides the command line, so
 // local_sessions.py learns from this file which session the process shows.
 function livePath() {
@@ -65,6 +97,18 @@ export default function (pi) {
       id: "maple", name: "Maple (local)", reasoning: false, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 32768, maxTokens: 8192,
+    }],
+  });
+  pi.registerProvider("yolodesk-nope", {
+    name: "Yolodesk self-test",
+    baseUrl: "http://127.0.0.1",  // required, never used
+    apiKey: "none",
+    api: "yolodesk-nope",
+    streamSimple: refuse,
+    models: [{
+      id: "nope", name: "Nope (self-test)", reasoning: false, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 1000000, maxTokens: 8192,
     }],
   });
 

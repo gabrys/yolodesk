@@ -2020,6 +2020,12 @@ function renderNewSessionProjects() {
     : `Work on ${project.name}`;
 }
 
+// False when no host has the agent, for example when it is left out in the VM settings.
+// True until that is known.
+function runtimeInstalled(runtime) {
+  return !Array.isArray(usage?.runtimes) || usage.runtimes.includes(runtime);
+}
+
 // Usage of an agent preset from the groups its model draws on: the worst pace score
 // and, when a window is used up, the latest reset among the used-up ones.
 // null without usage data for its provider. `unavailable` when the provider lists
@@ -2030,8 +2036,7 @@ function agentPresetAvailable(name) {
   const providers = usage && usage.data && usage.data.providers;
   // A local model is offered only while its server runs.
   if (preset?.provider === 'local') return Boolean(usage?.local_models?.includes(preset.model));
-  // Not installed on any host, for example left out in the VM's first-use setup.
-  if (preset && Array.isArray(usage?.runtimes) && !usage.runtimes.includes(preset.runtime)) return false;
+  if (preset && !runtimeInstalled(preset.runtime)) return false;
   // Keep choices visible until AI usage reports whether a provider is signed in.
   if (!preset || !providers) return true;
   const provider = providers[preset.provider];
@@ -3939,7 +3944,7 @@ function renderSessionSection(title, sessions, interactive, emptyHtml, headerExt
       let closedActions = '';
       if (canManage && !sessionDeleteMode) {
         const busy = sessionBusy(s.runtime, s.session_id);
-        const canReopen = Boolean(s.directories?.length || s.cwd);
+        const canReopen = runtimeInstalled(s.runtime) && Boolean(s.directories?.length || s.cwd);
         const reopenBtn = canReopen
           ? `<button type="button" class="ghost" data-session-id="${esc(s.session_id)}" data-runtime="${esc(s.runtime)}"
               onclick="launchSession({action: 'resume', runtime: this.dataset.runtime, session_id: this.dataset.sessionId})"
@@ -4133,14 +4138,15 @@ function renderSessionsView(app) {
   const termBusy = sessionBusy(runtime, sessionId);
   const terminateBtn = document.getElementById('session-terminate');
   // A session that ended outside the UI swaps Close for Reopen.
-  terminateBtn.hidden = closed ? !sessionId : !canClose;
+  const canReopen = Boolean(sessionId) && runtimeInstalled(runtime);
+  terminateBtn.hidden = closed ? !canReopen : !canClose;
   terminateBtn.disabled = termBusy || reopening;
   terminateBtn.textContent = closed ? (reopening ? 'Reopening…' : 'Reopen') : (closeRequested ? 'Closing…' : 'Close');
   terminal.classList.toggle('session-closed', closed);
   const promptField = document.getElementById('session-input');
   if (promptField) {
-    promptField.placeholder = closed ? 'Session closed · type to reopen' : '↲ to send · Shift+↲ for a new line';
-    if (closed) promptField.disabled = reopening || !sessionId;
+    promptField.placeholder = closed ? (canReopen ? 'Session closed · type to reopen' : 'Session closed · its agent is not installed') : '↲ to send · Shift+↲ for a new line';
+    if (closed) promptField.disabled = reopening || !canReopen;
   }
   const ttydBtn = document.getElementById('session-ttyd');
   // A closed session has no pane for ttyd to attach to; reopening brings the item back.
@@ -5332,7 +5338,8 @@ let vmReposMsgError = false;
 let vmPane = null; // 'log' | 'terminal' | null
 let vmPrevActiveOp = false;
 let vmLogsExpanded = false;
-let vmConfigDirty = false;
+let vmSettingsDirty = false;
+let vmSettingsSignature = '';
 let vmGitDirty = false;
 let vmBusy = false;
 // "start" / "stop" right after a click: the power button shows Starting / Stopping, disabled.
@@ -5351,12 +5358,19 @@ const VM_SETUP_AGENTS = [
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'claude', label: 'Claude' },
   { id: 'maple', label: 'Maple (local model)', lowRamLabel: 'Maple (needs 8 GB RAM)', optional: true, minRamGb: 8 },
+  { id: 'nope', label: 'Nope (self-test, always refuses)', optional: true },
   // Installs nothing: the setup asks for the API key once the VM runs.
   { id: 'openrouter', label: 'OpenRouter', optional: true },
 ];
 const VM_SETUP_DEFAULT_RAM_GB = 8;
 let vmSetupRamGb = VM_SETUP_DEFAULT_RAM_GB;
 let vmSetupRamChosen = false;
+const VM_SIZE_FIELDS = [
+  { id: 'cpus', label: 'CPUs', min: 1, max: 64 },
+  { id: 'system_disk_gb', label: 'System disk, GB', min: 80, max: 1024, disk: 'system_disk_exists' },
+  { id: 'data_disk_gb', label: 'Data disk, GB', min: 10, max: 4096, disk: 'data_disk_exists' },
+];
+let vmSetupSizes = { cpus: 4, system_disk_gb: 80, data_disk_gb: 120 };
 let vmSetupOpenrouterDone = false;  // key saved or skipped
 let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
 let vmOnboardingState = '';
@@ -5368,6 +5382,7 @@ let vmSetupRenderSignature = '';
 function setVmSetupRam(value) {
   vmSetupRamGb = Number(value);
   vmSetupRamChosen = true;
+  vmSettingsDirty = true;
   const output = document.getElementById('setup-ram-value');
   const overHalfHost = vmSetupRamOverHalfHost();
   if (output) {
@@ -5417,8 +5432,53 @@ function vmSetupRamOverHalfHost() {
 }
 
 function setVmSetupAgent(agent, enabled) {
+  vmSettingsDirty = true;
   if (enabled) vmSetupAgents.add(agent);
   else vmSetupAgents.delete(agent);
+}
+
+function setVmSetupSize(field, value) {
+  vmSettingsDirty = true;
+  vmSetupSizes[field] = Number(value);
+}
+
+function vmSetupSettings() {
+  return {
+    ...vmSetupSizes,
+    ram_gb: vmSetupRamGb,
+    install_agents: VM_SETUP_AGENTS.filter(vmSetupAgentChosen).map(agent => agent.id),
+  };
+}
+
+// Size and agents of the VM, in the first-use setup and in the VM tab. Disks can only grow.
+function vmOptionsHtml(ramMaxGb, agents) {
+  const ramOverHalfHost = vmSetupRamOverHalfHost();
+  return `
+    <div class="setup-options">
+      <label class="setup-ram-label" for="setup-ram">
+        <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
+      </label>
+      <input id="setup-ram" class="setup-ram-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
+        value="${vmSetupRamGb}" oninput="setVmSetupRam(this.value)">
+      <div class="setup-sizes">
+        ${VM_SIZE_FIELDS.map(field => `
+          <label for="setup-${field.id}">${field.label}
+            <input id="setup-${field.id}" type="number" inputmode="numeric" step="1" max="${field.max}"
+              min="${vmStatus?.[field.disk] ? vmStatus.settings[field.id] : field.min}"
+              value="${vmSetupSizes[field.id]}" onchange="setVmSetupSize('${field.id}', this.value)">
+          </label>`).join('')}
+      </div>
+      <fieldset class="setup-agent-options">
+        <legend>Install coding agents</legend>
+        ${agents.map(agent => `
+          <label class="setup-agent-option">
+            <input type="checkbox" id="setup-agent-${agent.id}"
+              ${vmSetupAgentChosen(agent) ? 'checked' : ''} ${vmSetupAgentFits(agent) ? '' : 'disabled'}
+              onchange="setVmSetupAgent('${agent.id}', this.checked)">
+            <span>${esc(vmSetupAgentLabel(agent))}</span>
+          </label>`).join('')}
+      </fieldset>
+    </div>`;
 }
 
 function maybeStartVmOnboarding() {
@@ -5587,25 +5647,7 @@ function updateVmOnboarding() {
   const ramMaxGb = vmSetupRamMax();
   if (!vmSetupRamChosen) vmSetupRamGb = vmSetupDefaultRam();
   vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
-  const ramOverHalfHost = vmSetupRamOverHalfHost();
-  const setupOptions = `
-    <div class="setup-options">
-      <label class="setup-ram-label" for="setup-ram">
-        <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
-      </label>
-      <input id="setup-ram" class="setup-ram-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
-        value="${vmSetupRamGb}" oninput="setVmSetupRam(this.value)">
-      <fieldset class="setup-agent-options">
-        <legend>Install coding agents</legend>
-        ${VM_SETUP_AGENTS.map(agent => `
-          <label class="setup-agent-option">
-            <input type="checkbox" id="setup-agent-${agent.id}"
-              ${vmSetupAgentChosen(agent) ? 'checked' : ''} ${vmSetupAgentFits(agent) ? '' : 'disabled'}
-              onchange="setVmSetupAgent('${agent.id}', this.checked)">
-            <span>${esc(vmSetupAgentLabel(agent))}</span>
-          </label>`).join('')}
-      </fieldset>
-    </div>`;
+  const setupOptions = vmOptionsHtml(ramMaxGb, VM_SETUP_AGENTS);
 
   if (vmReady && !ghReady) {
     const authControl = ghLoginPending
@@ -6368,27 +6410,54 @@ async function fetchVmStatus() {
   else if (activeTab === 'setup') updateVmOnboarding();
 }
 
-async function saveVmConfig() {
-  const editor = document.getElementById('vm-config-editor');
-  if (!editor || vmBusy) return;
+// Shows the saved settings, unless they are being changed.
+function updateVmSettings() {
+  const root = document.getElementById('vm-settings');
+  if (!root || vmSettingsDirty) return;
+  const s = vmStatus;
+  const inSetup = vmOnboardingState === 'active' && !s.system_disk_exists;
+  const signature = JSON.stringify([
+    inSetup, s.settings, s.system_disk_exists, s.data_disk_exists, s.host_ram?.total_gb,
+  ]);
+  if (signature === vmSettingsSignature) return;
+  vmSettingsSignature = signature;
+  if (inSetup) {
+    root.innerHTML = '<p class="meta">Choose the size and agents in the first-use setup.</p>';
+    return;
+  }
+  const { ram_gb, install_agents, ...sizes } = s.settings;
+  vmSetupRamGb = ram_gb;
+  vmSetupSizes = sizes;
+  vmSetupRamChosen = true;
+  vmSetupAgents = new Set(install_agents);
+  // OpenRouter is set up under Accounts.
+  root.innerHTML = `
+    ${vmOptionsHtml(Math.max(vmSetupRamMax(), vmSetupRamGb), VM_SETUP_AGENTS.filter(agent => agent.id !== 'openrouter'))}
+    <p class="meta">Changes apply when the VM next starts. Disks can only be made bigger. Agents you clear are uninstalled then, but keep their logins and sessions in case you add them back.</p>
+    <div class="vm-actions"><button type="button" class="approve" onclick="saveVmSettings()">Save settings</button></div>`;
+}
+
+async function saveVmSettings() {
+  if (vmBusy) return;
   vmBusy = true;
   vmMessage = '';
   vmMessageError = false;
   updateActiveVmUi();
   try {
-    const res = await fetch('/api/ui/vm/config', {
+    const res = await fetch('/api/ui/vm/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ config_toml: editor.value }),
+      body: JSON.stringify({ settings: vmSetupSettings() }),
     });
     const data = await res.json();
     if (!res.ok) {
-      vmMessage = data.error || 'Could not save config.';
+      vmMessage = data.error || 'Could not save the settings.';
       vmMessageError = true;
     } else {
       vmStatus = data;
-      vmConfigDirty = false;
-      vmMessage = 'Config saved.';
+      vmSettingsDirty = false;
+      vmMessage = ['stopped', 'error'].includes(data.state)
+        ? 'Settings saved.' : 'Settings saved. Restart the VM to apply them.';
       vmMessageError = false;
     }
   } catch (e) {
@@ -6452,8 +6521,7 @@ async function runVmAction(action) {
     const payload = { name: 'default' };
     if (activeTab === 'setup' && vmOnboardingState === 'active'
         && (action === 'build' || (action === 'start' && !vmStatus?.system_disk_exists))) {
-      payload.ram_gb = vmSetupRamGb;
-      payload.install_agents = VM_SETUP_AGENTS.filter(vmSetupAgentChosen).map(agent => agent.id);
+      payload.settings = vmSetupSettings();
       if (action === 'build') payload.start_after_build = true;
     }
     const res = await fetch('/api/ui/vm/' + action, {
@@ -6525,7 +6593,6 @@ function fmtVmUptime(sec) {
 function updateVmView() {
   const statusEl = document.getElementById('vm-status-card');
   const logsEl = document.getElementById('vm-logs');
-  const editor = document.getElementById('vm-config-editor');
   const msgEl = document.getElementById('vm-msg');
   if (!statusEl) return;
   const s = vmStatus;
@@ -6623,9 +6690,7 @@ function updateVmView() {
   termBtns.forEach(btn => { btn.disabled = st !== 'ready' && !vmTerm; });
   const authCard = document.getElementById('vm-auth-card');
   if (authCard) authCard.classList.toggle('vm-card-dim', st !== 'ready');
-  if (editor && !vmConfigDirty && typeof s.config_toml === 'string' && editor.value !== s.config_toml) {
-    editor.value = s.config_toml;
-  }
+  updateVmSettings();
   if (msgEl) {
     msgEl.textContent = vmMessage;
     msgEl.className = 'vm-msg' + (vmMessage ? (vmMessageError ? ' err' : ' ok') : '');
@@ -6714,7 +6779,8 @@ function renderSetupView(app) {
 function renderVmView(app) {
   let root = document.getElementById('vm-view');
   if (!root || root.parentElement !== app) {
-    vmConfigDirty = false;
+    vmSettingsDirty = false;
+    vmSettingsSignature = '';
     vmGitDirty = false;
     openrouterEditing = null;
     app.innerHTML = `
@@ -6805,12 +6871,8 @@ function renderVmView(app) {
           <p id="vm-repos-msg" class="vm-msg" role="status"></p>
         </div>
         <div class="card">
-          <details id="vm-config-details">
-            <summary class="vm-auth-row"><strong>Configuration (config.toml)</strong></summary>
-            <textarea id="vm-config-editor" class="vm-config-editor" spellcheck="false"
-              aria-label="config.toml" oninput="vmConfigDirty = true"></textarea>
-            <div class="vm-actions"><button type="button" class="approve" onclick="saveVmConfig()">Save config</button></div>
-          </details>
+          <div class="vm-head"><strong>VM settings</strong></div>
+          <div id="vm-settings"></div>
           <p id="vm-msg" class="vm-msg" role="status"></p>
         </div>
         ${IN_APP ? '' : '<p class="app-download"><a href="/download/yolodesk.apk">Download the Android app</a></p>'}

@@ -978,7 +978,7 @@ class YolodeskTest(unittest.TestCase):
                 )
                 self.assertIn('id="setup-onboarding"', page_html)
                 self.assertIn("|| l.state === 'success' || setupGithubComplete) {", page_html)
-                self.assertIn('<details id="vm-config-details">', page_html)
+                self.assertIn('<div id="vm-settings"></div>', page_html)
                 self.assertIn('''${IN_APP ? '' : '<p class="app-download"><a href="/download/yolodesk.apk">''', page_html)
                 self.assertIn("<h2>Create your first project</h2>", page_html)
                 # The repositories card is on the VM tab; repositories are added in the project form.
@@ -1026,7 +1026,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("const VM_SETUP_DEFAULT_RAM_GB = 8;", page_html)
                 self.assertIn("Math.floor(hostRamGb * 0.4)", page_html)
                 self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));", page_html)
-                for agent in ("copilot", "codex", "antigravity", "claude", "maple", "openrouter"):
+                for agent in ("copilot", "codex", "antigravity", "claude", "maple", "nope", "openrouter"):
                     self.assertIn(f"{{ id: '{agent}'", page_html)
                 self.assertIn("Authorize GitHub in it", page_html)
                 self.assertIn("setup: '/setup'", page_html)
@@ -1128,8 +1128,7 @@ class YolodeskTest(unittest.TestCase):
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/build",
                 data=json.dumps({
-                    "ram_gb": 8,
-                    "install_agents": ["copilot", "claude"],
+                    "settings": {"ram_gb": 8},
                     "start_after_build": True,
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
@@ -1138,8 +1137,7 @@ class YolodeskTest(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=5.0) as response:
                 self.assertEqual(response.status, 202)
             vm.build_base.assert_called_once_with(
-                ram_gb=8,
-                install_agents=["copilot", "claude"],
+                settings={"ram_gb": 8},
                 start_after_build=True,
             )
         finally:
@@ -1158,8 +1156,7 @@ class YolodeskTest(unittest.TestCase):
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/start",
                 data=json.dumps({
-                    "ram_gb": 12,
-                    "install_agents": ["codex", "maple"],
+                    "settings": {"ram_gb": 12},
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -1167,8 +1164,7 @@ class YolodeskTest(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=5.0) as response:
                 self.assertEqual(response.status, 202)
             vm.start.assert_called_once_with(
-                ram_gb=12,
-                install_agents=["codex", "maple"],
+                settings={"ram_gb": 12},
             )
         finally:
             server.shutdown()
@@ -1269,7 +1265,7 @@ class YolodeskTest(unittest.TestCase):
             )
             with urllib.request.urlopen(request, timeout=5.0) as response:
                 self.assertEqual(response.status, 202)
-            vm.start.assert_called_once_with()
+            vm.start.assert_called_once_with(settings=None)
         finally:
             server.shutdown()
             server.server_close()
@@ -1505,6 +1501,7 @@ class YolodeskTest(unittest.TestCase):
             "copilot": [],
             "gemini": ["Gemini Models"],
             "maple": [],
+            "nope": [],
         })
         self.assertEqual([g["name"] for g in quota_groups(data, "claude", "sonnet")],
                          ["All models", "Sonnet only"])
@@ -2915,7 +2912,8 @@ class YolodeskTest(unittest.TestCase):
         self.assertIn(".pill.agy-claude {", page_html)
         self.assertIn(".pill.gemini {", page_html)
         self.assertEqual(presets["maple"], {"provider": "local", "runtime": "pi", "model": "maple"})
-        self.assertIn(".pill.maple,", page_html)
+        self.assertEqual(presets["nope"], {"provider": "local", "runtime": "pi", "model": "nope"})
+        self.assertIn(".pill.maple, .pill.nope,", page_html)
         # Usage frames and disables agents, refreshed with every usage fetch.
         self.assertIn("renderHeaderUsage();\n  renderNewSessionAgentPresets();", page_html)
         self.assertIn("label.hidden = !available;", page_html)
