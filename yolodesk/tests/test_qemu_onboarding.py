@@ -623,7 +623,7 @@ class QemuOnboardingTests(unittest.TestCase):
             for (const [id, value] of Object.entries({json.dumps(sizes)})) {{
                 const input = document.getElementById("setup-" + id);
                 input.value = value;
-                input.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                input.dispatchEvent(new Event("input", {{ bubbles: true }}));
             }}
             for (const box of document.querySelectorAll("#vm-settings input[type=checkbox]")) {{
                 if (box.checked !== {json.dumps(agents)}.includes(box.id.replace("setup-agent-", ""))) box.click();

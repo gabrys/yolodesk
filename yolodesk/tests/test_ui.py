@@ -68,7 +68,7 @@ class UiTest(unittest.TestCase):
         vm = vm_manager.get.return_value
         vm.status.side_effect = lambda: {
             "state": "ready", "onboarding_state": "complete", "logs": [], "settings": saved,
-            "system_disk_exists": True, "data_disk_exists": True,
+            "system_disk_exists": True, "data_disk_exists": True, "host_cpus": 8,
         }
         vm.save_settings.side_effect = saved.update
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
@@ -83,7 +83,11 @@ class UiTest(unittest.TestCase):
                 const value = id => Number(document.getElementById(id).value);
                 return root?.querySelector("#setup-ram") && {
                     sizes: ["setup-cpus", "setup-ram", "setup-system_disk_gb", "setup-data_disk_gb"].map(value),
+                    labels: ["setup-cpus", "setup-system_disk_gb", "setup-data_disk_gb"]
+                        .map(id => document.getElementById(id + "-value").textContent),
+                    max_cpus: Number(document.getElementById("setup-cpus").max),
                     min_disk: Number(document.getElementById("setup-system_disk_gb").min),
+                    sparse: root.textContent.includes("Disks are sparse"),
                     agents: [...root.querySelectorAll("input:checked")].map(box => box.id),
                     message: document.getElementById("vm-msg").textContent,
                 };
@@ -91,21 +95,24 @@ class UiTest(unittest.TestCase):
 
         view = wait_for(form, timeout=10, what="the VM settings")
         self.assertEqual(view, {
-            "sizes": [4, 40, 100, 120], "min_disk": 100, "agents": ["setup-agent-codex"], "message": "",
+            "sizes": [4, 40, 100, 120], "labels": ["4", "100 GB", "120 GB"], "max_cpus": 8, "min_disk": 100,
+            "sparse": True, "agents": ["setup-agent-codex"], "message": "",
         })
         self.browser.evaluate("""(() => {
-            const set = (id, value, event) => {
+            const set = (id, value) => {
                 const input = document.getElementById(id);
                 input.value = value;
-                input.dispatchEvent(new Event(event, { bubbles: true }));
+                input.dispatchEvent(new Event("input", { bubbles: true }));
             };
-            set("setup-ram", 12, "input");
-            set("setup-cpus", 6, "change");
-            set("setup-data_disk_gb", 200, "change");
+            set("setup-ram", 12);
+            set("setup-cpus", 6);
+            set("setup-data_disk_gb", 200);
             document.getElementById("setup-agent-nope").click();
             updateVmView();  // a status poll keeps the changes
         })()""")
-        self.assertEqual(form()["sizes"], [6, 12, 100, 200])
+        view = form()
+        self.assertEqual(view["sizes"], [6, 12, 100, 200])
+        self.assertEqual(view["labels"], ["6", "100 GB", "200 GB"])
         self.browser.click("#vm-settings button", "Save settings")
         view = wait_for(lambda: (now := form()) and now["message"] and now, timeout=10, what="the settings to be saved")
         self.assertEqual(view["message"], "Settings saved. Restart the VM to apply them.")

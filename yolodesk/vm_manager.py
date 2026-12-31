@@ -1092,6 +1092,7 @@ class ManagedVM:
                 "settings": settings,
                 "host_disk": self._host_disk_usage(),
                 "host_ram": self._host_ram_usage(),
+                "host_cpus": os.cpu_count(),
                 "stats": self._stats if self._state == "ready" else None,
                 "logs": list(self._logs),
             }

@@ -5220,9 +5220,9 @@ const VM_SETUP_DEFAULT_RAM_GB = 8;
 let vmSetupRamGb = VM_SETUP_DEFAULT_RAM_GB;
 let vmSetupRamChosen = false;
 const VM_SIZE_FIELDS = [
-  { id: 'cpus', label: 'CPUs', min: 1, max: 64 },
-  { id: 'system_disk_gb', label: 'System disk, GB', min: 80, max: 1024, disk: 'system_disk_exists' },
-  { id: 'data_disk_gb', label: 'Data disk, GB', min: 10, max: 4096, disk: 'data_disk_exists' },
+  { id: 'cpus', label: 'CPUs', unit: '', min: 1, max: 64, step: 1 },
+  { id: 'system_disk_gb', label: 'System disk', unit: ' GB', min: 80, max: 1024, step: 10, disk: 'system_disk_exists' },
+  { id: 'data_disk_gb', label: 'Data disk', unit: ' GB', min: 10, max: 4096, step: 10, disk: 'data_disk_exists' },
 ];
 let vmSetupSizes = { cpus: 4, system_disk_gb: 80, data_disk_gb: 120 };
 let vmSetupOpenrouterDone = false;  // key saved or skipped
@@ -5291,9 +5291,34 @@ function setVmSetupAgent(agent, enabled) {
   else vmSetupAgents.delete(agent);
 }
 
-function setVmSetupSize(field, value) {
+function setVmSetupSize(id, value) {
   vmSettingsDirty = true;
-  vmSetupSizes[field] = Number(value);
+  vmSetupSizes[id] = Number(value);
+  const output = document.getElementById(`setup-${id}-value`);
+  if (output) output.textContent = vmSetupSizeText(VM_SIZE_FIELDS.find(field => field.id === id));
+}
+
+function vmSetupSizeText(field) {
+  return `${vmSetupSizes[field.id]}${field.unit}`;
+}
+
+// The host's CPUs, but at most what the server accepts.
+function vmSetupCpuMax() {
+  const limit = VM_SIZE_FIELDS.find(field => field.id === 'cpus').max;
+  return Math.min(limit, vmStatus?.host_cpus || limit);
+}
+
+function vmSizeSliderHtml(field) {
+  const value = vmSetupSizes[field.id];
+  const min = vmStatus?.[field.disk] ? vmStatus.settings[field.id] : field.min;
+  // A saved number of CPUs may be above the host's.
+  const max = field.id === 'cpus' ? Math.max(vmSetupCpuMax(), value) : field.max;
+  return `
+      <label class="setup-slider-label" for="setup-${field.id}">
+        <strong>${field.label}</strong><output id="setup-${field.id}-value">${vmSetupSizeText(field)}</output>
+      </label>
+      <input id="setup-${field.id}" class="setup-slider" type="range" min="${min}" max="${max}" step="${field.step}"
+        value="${value}" oninput="setVmSetupSize('${field.id}', this.value)">`;
 }
 
 function vmSetupSettings() {
@@ -5309,19 +5334,13 @@ function vmOptionsHtml(ramMaxGb, agents) {
   const ramOverHalfHost = vmSetupRamOverHalfHost();
   return `
     <div class="setup-options">
-      <label class="setup-ram-label" for="setup-ram">
+      <label class="setup-slider-label" for="setup-ram">
         <strong>VM memory</strong><output id="setup-ram-value" class="${ramOverHalfHost ? 'setup-ram-warning' : ''}">${vmSetupRamGb} GB${ramOverHalfHost ? ' · >50% host RAM' : ''}</output>
       </label>
-      <input id="setup-ram" class="setup-ram-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
+      <input id="setup-ram" class="setup-slider${ramOverHalfHost ? ' setup-ram-warning' : ''}" type="range" min="1" max="${ramMaxGb}" step="1"
         value="${vmSetupRamGb}" oninput="setVmSetupRam(this.value)">
-      <div class="setup-sizes">
-        ${VM_SIZE_FIELDS.map(field => `
-          <label for="setup-${field.id}">${field.label}
-            <input id="setup-${field.id}" type="number" inputmode="numeric" step="1" max="${field.max}"
-              min="${vmStatus?.[field.disk] ? vmStatus.settings[field.id] : field.min}"
-              value="${vmSetupSizes[field.id]}" onchange="setVmSetupSize('${field.id}', this.value)">
-          </label>`).join('')}
-      </div>
+      ${VM_SIZE_FIELDS.map(vmSizeSliderHtml).join('')}
+      <p class="meta setup-disk-note">Disks are sparse: the size is a limit, not reserved up front. They take space on the host only as the VM writes data.</p>
       <fieldset class="setup-agent-options">
         <legend>Install coding agents</legend>
         ${agents.map(agent => `
@@ -5501,6 +5520,7 @@ function updateVmOnboarding() {
   const ramMaxGb = vmSetupRamMax();
   if (!vmSetupRamChosen) vmSetupRamGb = vmSetupDefaultRam();
   vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
+  vmSetupSizes.cpus = Math.min(vmSetupSizes.cpus, vmSetupCpuMax());
   const setupOptions = vmOptionsHtml(ramMaxGb, VM_SETUP_AGENTS);
 
   if (vmReady && !ghReady) {
@@ -6271,7 +6291,7 @@ function updateVmSettings() {
   const s = vmStatus;
   const inSetup = vmOnboardingState === 'active' && !s.system_disk_exists;
   const signature = JSON.stringify([
-    inSetup, s.settings, s.system_disk_exists, s.data_disk_exists, s.host_ram?.total_gb,
+    inSetup, s.settings, s.system_disk_exists, s.data_disk_exists, s.host_ram?.total_gb, s.host_cpus,
   ]);
   if (signature === vmSettingsSignature) return;
   vmSettingsSignature = signature;

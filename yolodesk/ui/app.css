@@ -993,12 +993,10 @@
     body.setup-onboarding #app { margin-top: 16px; }
   }
   .setup-options { display: grid; gap: 14px; margin: 14px 0; padding: 14px; border: 1px solid var(--border); border-radius: 6px; }
-  .setup-ram-label { display: flex; justify-content: space-between; gap: 12px; }
-  .setup-ram-slider { width: 100%; accent-color: var(--blue-h); }
+  .setup-slider-label { display: flex; justify-content: space-between; gap: 12px; }
+  .setup-slider { width: 100%; accent-color: var(--blue-h); }
   .setup-ram-warning { color: var(--red-h); accent-color: var(--red-h); }
-  .setup-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
-  .setup-sizes label { display: grid; gap: 4px; }
-  .setup-sizes input { width: 100%; }
+  .setup-disk-note { margin: 0; }
   .setup-agent-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; border: 0; margin: 0; padding: 0; }
   .setup-agent-options legend { margin-bottom: 8px; font-weight: 600; }
   .setup-agent-option { display: flex; align-items: center; gap: 8px; }
