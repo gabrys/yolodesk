@@ -125,7 +125,7 @@ def claude_live_id(root, pane):
 
 def pi_live(pane):
     """What pi_yolodesk_extension.js wrote: sessionId and cwd."""
-    return live_session(metadata_dir().parent / "pi-live", pane)
+    return live_session(state_dir() / "pi-live", pane)
 
 
 def pi_live_id(root, pane):
@@ -210,19 +210,32 @@ def shorten_home(path):
     return path
 
 
-def metadata_dir():
+def state_dir():
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return Path(base) / "yolodesk-agent" / "sessions"
+    return Path(base) / "yolodesk-agent"
+
+
+# Each session has its own directory here, named after its ID, with its metadata and worktrees.
+WORKSPACE_ROOT = Path.home() / "yolo"
+METADATA_FILE = "ysession.json"
+# Stands for the ID in the first prompt of an Antigravity session, which has no ID yet.
+SESSION_ID_PLACEHOLDER = "<Conversation ID>"
 
 
 def session_metadata_path(identifier):
     if not isinstance(identifier, str) or not re.fullmatch(UUID, identifier, re.I):
         raise ValueError("Invalid session ID.")
-    return metadata_dir() / f"{identifier.lower()}.json"
+    return WORKSPACE_ROOT / identifier.lower() / METADATA_FILE
 
 
-# Stands for the ID in the first prompt of an Antigravity session, which has no ID yet.
-SESSION_ID_PLACEHOLDER = "<Conversation ID>"
+def remove_session_metadata(identifier):
+    """Remove the metadata file, and the session's directory unless it holds anything else."""
+    path = session_metadata_path(identifier)
+    path.unlink(missing_ok=True)
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass
 
 
 def read_session_metadata(identifier):
@@ -286,18 +299,8 @@ def is_hidden_metadata(metadata):
 
 
 def hidden_session_ids():
-    directory = metadata_dir()
-    try:
-        entries = list(directory.iterdir())
-    except OSError:
-        return set()
-    hidden = set()
-    for path in entries:
-        if path.suffix != ".json" or not re.fullmatch(UUID, path.stem, re.I):
-            continue
-        if is_hidden_metadata(read_session_metadata(path.stem)):
-            hidden.add(path.stem.lower())
-    return hidden
+    identifiers = (path.parent.name for path in WORKSPACE_ROOT.glob(f"*/{METADATA_FILE}"))
+    return {identifier for identifier in identifiers if is_hidden_metadata(read_session_metadata(identifier))}
 
 
 def session_order(id_column, activity_column, title, addresses, *, extra_limit=0):

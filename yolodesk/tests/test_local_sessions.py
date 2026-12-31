@@ -230,7 +230,7 @@ class SessionPaneTests(unittest.TestCase):
         row = {"runtime": "antigravity", "session_id": identifier, "metadata": {}}
         with TemporaryDirectory() as directory:
             with (
-                patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": directory}),
+                patch.object(local_sessions, "WORKSPACE_ROOT", Path(directory) / "yolo"),
                 patch.object(yolodesk_agent, "launched_pane", return_value=result),
                 patch.object(yolodesk_agent.local_sessions, "session_at_pane", return_value=row),
                 patch.object(yolodesk_agent, "request_json") as sent,
@@ -251,23 +251,12 @@ class SessionPaneTests(unittest.TestCase):
                 # The workspace gets the real ID, whether agy saved the file or not.
                 metadata = {"project": "demo", "directories": ["~/git/demo"]}
                 job = {**job, "metadata": metadata}
-                for saved in (None, {**metadata, "workspace": f"{Path.home()}/yolo/demo/<Conversation ID>"}):
+                for saved in (None, {**metadata, "workspace": f"{directory}/yolo/<Conversation ID>"}):
                     path.unlink()
                     if saved:
                         path.write_text(json.dumps(saved))
                     yolodesk_agent.report_launched_session("http://hub", None, job, result)
-                    self.assertEqual(json.loads(path.read_text())["workspace"], f"{Path.home()}/yolo/demo/{identifier}")
-
-    def test_workspace_only_for_projects_with_directories(self):
-        def workspace(project, directories=("~/git/x",)):
-            return yolodesk_agent.add_workspace(
-                {"project": project, "directories": list(directories)}, "ID").get("workspace")
-
-        self.assertEqual(workspace("My app / żółw"), f"{Path.home()}/yolo/My-app-żółw/ID")
-        self.assertEqual(workspace("../.."), f"{Path.home()}/yolo/project/ID")
-        self.assertIsNone(workspace("demo", ()))
-        self.assertIsNone(workspace(" "))
-        self.assertIsNone(workspace(None))
+                    self.assertEqual(json.loads(path.read_text())["workspace"], f"{directory}/yolo/{identifier}")
 
     def test_delete_recent_antigravity_session_sets_hidden_metadata_before_recent_limit(self):
         identifier = "00000000-0000-0000-0000-000000000001"
@@ -285,7 +274,7 @@ class SessionPaneTests(unittest.TestCase):
                     (other, "Older project", "2026-11-26T12:00:00Z"),
                 ])
             job = {"runtime": "antigravity", "session_id": identifier}
-            with (patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": state_home}),
+            with (patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"),
                   patch.object(local_sessions, "session_sources", return_value=((local_sessions.antigravity, root),)),
                   patch.object(local_sessions, "is_running", return_value=False),
                   patch.object(local_sessions, "RECENT_LIMIT", 1)):
@@ -314,7 +303,7 @@ class SessionPaneTests(unittest.TestCase):
             (project / f"{other}.jsonl").write_text(json.dumps({"type": "summary", "summary": "Other", "cwd": "/x"}) + "\n")
             job = {"runtime": "claude", "session_id": identifier}
             sources = patch.object(local_sessions, "session_sources", return_value=((local_sessions.claude, root),))
-            with (patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": state_home}),
+            with (patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"),
                   sources, patch.object(local_sessions, "tmux_panes", return_value={})):
                 # Warm claude_session cache before hiding.
                 self.assertEqual({row["session_id"] for row in local_sessions.claude(root)}, {identifier, other})
@@ -338,7 +327,7 @@ class SessionPaneTests(unittest.TestCase):
         identifier = "00000000-0000-0000-0000-000000000001"
         with TemporaryDirectory() as state_home:
             with (
-                patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": state_home}),
+                patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"),
                 patch.object(local_sessions, "is_running", return_value=False),
                 patch.object(yolodesk_agent.ai_usage, "codex_app_request") as request,
             ):
@@ -356,7 +345,7 @@ class SessionPaneTests(unittest.TestCase):
                     {"runtime": "codex", "session_id": "not-a-uuid"}]
         with TemporaryDirectory() as state_home:
             with (
-                patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": state_home}),
+                patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"),
                 patch.object(local_sessions, "is_running", side_effect=lambda _, i: i == running),
             ):
                 self.assertEqual(yolodesk_agent.delete_recent_sessions({"sessions": sessions}),
@@ -375,7 +364,7 @@ class SessionPaneTests(unittest.TestCase):
                 db.executemany("INSERT INTO threads VALUES (?, '', 'Title', ?, ?, 0, 'cli')", [
                     (hidden_id, "Hidden", 3), (shown_id, "Shown", 2),
                 ])
-            with (patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": state_home}),
+            with (patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"),
                   patch.object(local_sessions, "RECENT_LIMIT", 1)):
                 meta_path = local_sessions.session_metadata_path(hidden_id)
                 meta_path.parent.mkdir(parents=True, exist_ok=True)
@@ -498,7 +487,7 @@ class SessionPaneTests(unittest.TestCase):
                 + json.dumps({"type": "user", "message": {"content": prompt}}) + "\n"
                 + json.dumps({"type": "user", "message": {"content": "Second prompt"}}) + "\n"
             )
-            with (patch.object(local_sessions, "metadata_dir", return_value=root / "meta"),
+            with (patch.object(local_sessions, "WORKSPACE_ROOT", root / "yolo"),
                   patch.object(local_sessions, "tmux_panes", return_value={})):
                 [row] = local_sessions.claude(root)
             self.assertEqual(row["name"], ("Fix the login " + "x" * 200)[:100])
@@ -634,7 +623,7 @@ class CustomDirectoryTests(unittest.TestCase):
             ])
 
             with (
-                patch.dict(yolodesk_agent.os.environ, {"XDG_STATE_HOME": str(state_home)}),
+                patch.object(local_sessions, "WORKSPACE_ROOT", Path(str(state_home)) / "yolo"),
                 patch.object(yolodesk_agent.uuid, "uuid4", side_effect=lambda: next(claude_ids)),
                 patch.object(yolodesk_agent.local_sessions, "collect", return_value=[]),
                 patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/fake"),
@@ -654,11 +643,11 @@ class CustomDirectoryTests(unittest.TestCase):
                 self.assertEqual(result, {"pane": "123:%7", "target": "123:%7"})
                 cwd, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(cwd, str(Path.home()))
-                meta_dir = state_home / "yolodesk-agent" / "sessions"
+                meta_dir = state_home / "yolo"
                 self.assertEqual(argv, [
                     "/usr/bin/fake",
                     f'--prompt-interactive={{"hidden": true, "source": "cron"}}\n\nCheck logs\n\n'
-                    f'Session metadata file: {meta_dir}/<Conversation ID>.json\n'
+                    f'Session metadata file: {meta_dir}/<Conversation ID>/ysession.json\n'
                     "Before responding, save the exact JSON object from the first line above "
                     "to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your "
                     "Conversation ID from user_information. You can also read this file later "
@@ -677,7 +666,7 @@ class CustomDirectoryTests(unittest.TestCase):
                 self.assertEqual(argv, [
                     "/usr/bin/fake",
                     f'--prompt-interactive={{"project_name": "demo"}}\n\n'
-                    f'Session metadata file: {meta_dir}/<Conversation ID>.json\n'
+                    f'Session metadata file: {meta_dir}/<Conversation ID>/ysession.json\n'
                     "Save the exact JSON object from the first line above to this session's "
                     "metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your Conversation ID from "
                     "user_information, then reply briefly that you are ready. You can also read "
@@ -693,7 +682,7 @@ class CustomDirectoryTests(unittest.TestCase):
                     "metadata": {"project_name": "demo"},
                 })
                 first_id = "11111111-1111-4111-8111-111111111111"
-                first_meta_path = state_home / "yolodesk-agent" / "sessions" / f"{first_id}.json"
+                first_meta_path = state_home / "yolo" / first_id / "ysession.json"
                 self.assertEqual(json.loads(first_meta_path.read_text(encoding="utf-8")),
                                  {"project_name": "demo"})
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
@@ -711,7 +700,7 @@ class CustomDirectoryTests(unittest.TestCase):
                     "metadata": {"hidden": True},
                 })
                 second_id = "22222222-2222-4222-8222-222222222222"
-                second_meta_path = state_home / "yolodesk-agent" / "sessions" / f"{second_id}.json"
+                second_meta_path = state_home / "yolo" / second_id / "ysession.json"
                 self.assertEqual(json.loads(second_meta_path.read_text(encoding="utf-8")),
                                  {"hidden": True})
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
@@ -784,8 +773,8 @@ class CustomDirectoryTests(unittest.TestCase):
                 codex_rpc.assert_called_once_with(
                     "thread/start", {"cwd": str(Path.home()), "ephemeral": False},
                 )
-                codex_meta_path = state_home / "yolodesk-agent" / "sessions" / f"{codex_id}.json"
-                workspace = f"{Path.home()}/yolo/lastlook/{codex_id}"
+                codex_meta_path = state_home / "yolo" / codex_id / "ysession.json"
+                workspace = f"{state_home}/yolo/{codex_id}"
                 self.assertEqual(json.loads(codex_meta_path.read_text(encoding="utf-8")),
                                  {**codex_meta, "workspace": workspace})
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
@@ -804,7 +793,7 @@ class CustomDirectoryTests(unittest.TestCase):
                     "prompt": "Check tests", "metadata": codex_meta,
                 })
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
-                self.assertIn(f'"workspace": "{Path.home()}/yolo/lastlook/<Conversation ID>"}}\n\nCheck tests\n\n', argv[-1])
+                self.assertIn(f'"workspace": "{state_home}/yolo/<Conversation ID>"}}\n\nCheck tests\n\n', argv[-1])
 
                 # A closed session's view reopens it with the typed message as its first prompt.
                 for runtime, tail in (
@@ -834,10 +823,11 @@ class CustomDirectoryTests(unittest.TestCase):
                             "metadata": {"project_name": "cleanup"},
                         })
                 third_meta_path = (
-                    state_home / "yolodesk-agent" / "sessions"
-                    / "33333333-3333-4333-8333-333333333333.json"
+                    state_home / "yolo"
+                    / "33333333-3333-4333-8333-333333333333"
                 )
                 self.assertFalse(third_meta_path.exists())
+                self.assertIn("ysession.json", (state_home / "yolo" / "README.md").read_text())
 
                 for bad_meta in (["a"], "str", {"k": "x" * 4000}, {"k": float("nan")}):
                     with self.subTest(bad_meta=bad_meta), self.assertRaises(ValueError):
@@ -852,7 +842,7 @@ class CustomDirectoryTests(unittest.TestCase):
 
     def test_session_metadata_reads_persisted_file_only(self):
         with TemporaryDirectory(prefix="yolodesk-state-") as state_home:
-            with patch.dict(local_sessions.os.environ, {"XDG_STATE_HOME": state_home}):
+            with patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"):
                 plain = local_sessions.session("codex", "~/git/lastlook", "Normal", 100.0)
                 self.assertEqual(plain["metadata"], {})
 

@@ -3157,9 +3157,9 @@ class YolodeskTest(unittest.TestCase):
     def test_builtin_session_metadata_file_rule(self) -> None:
         sid = "11111111-1111-4111-8111-111111111111"
         good_paths = [
-            f"/home/flynn/.local/state/yolodesk-agent/sessions/{sid}.json",
-            f"~/.local/state/yolodesk-agent/sessions/{sid}.json",
-            f"/Users/alice/.local/state/yolodesk-agent/sessions/{sid}.json",
+            f"/home/flynn/yolo/{sid}/ysession.json",
+            f"~/yolo/{sid}/ysession.json",
+            f"/Users/alice/yolo/{sid}/ysession.json",
         ]
         for idx, path in enumerate(good_paths):
             for tool in ("write_file", "edit_file", "read_file"):
@@ -3176,11 +3176,11 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(self.hub.rules.list_rules(), [])
 
         bad_cases = [
-            ("write_file", f"/home/flynn/.local/state/yolodesk-agent/sessions/../{sid}.json"),
-            ("write_file", "/home/flynn/.local/state/yolodesk-agent/sessions/not-a-uuid.json"),
-            ("write_file", f"/home/flynn/.local/state/yolodesk-agent/sessions/{sid}.py"),
-            ("write_file", f"/home/flynn/git/repo/yolodesk-agent/sessions/{sid}.json"),
-            ("run_command", f"/home/flynn/.local/state/yolodesk-agent/sessions/{sid}.json"),
+            ("write_file", f"/home/flynn/yolo/../{sid}/ysession.json"),
+            ("write_file", "/home/flynn/yolo/not-a-uuid/ysession.json"),
+            ("write_file", f"/home/flynn/yolo/{sid}/ysession.py"),
+            ("write_file", f"/home/flynn/git/repo/yolo/{sid}/ysession.json"),
+            ("run_command", f"/home/flynn/yolo/{sid}/ysession.json"),
         ]
         for idx, (tool, path) in enumerate(bad_cases):
             with self.subTest(bad_tool=tool, bad_path=path):
@@ -3196,7 +3196,7 @@ class YolodeskTest(unittest.TestCase):
         # Explicit deny rule still overrides the built-in allow.
         self.hub.rules.add_rule(Rule(
             id="deny-meta", kind="path_prefix", tool="write", action="deny",
-            prefix="/home/flynn/.local/state/yolodesk-agent/sessions/*", mode="rw",
+            prefix="/home/flynn/yolo/*", mode="rw",
             reason="Blocked explicitly",
         ))
         status, body = self._req(

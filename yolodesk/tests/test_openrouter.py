@@ -176,6 +176,9 @@ class LaunchTests(TempDirTestCase):
         super().setUp()
         env = patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.tmp / "pi"),
                                       "XDG_STATE_HOME": str(self.tmp / "state")})
+        workspaces = patch.object(local_sessions, "WORKSPACE_ROOT", self.tmp / "yolo")
+        workspaces.start()
+        self.addCleanup(workspaces.stop)
         env.start()
         self.addCleanup(env.stop)
 

@@ -531,20 +531,28 @@ def save_launch_model(identifier, model):
     )
 
 
-# Each session changes code in its own git worktrees below <root>/<project>/<session ID>;
-# the checkouts in the project's directories are shared by all of them.
-WORKSPACE_ROOT = "~/yolo"
+WORKSPACE_README = """\
+# Yolodesk sessions
+
+Each directory belongs to one agent session and is named after its ID.
+`ysession.json` holds the session's metadata (project, title); the rest is its
+git worktrees and working files. Unmerged work may exist only here, so check
+`git status` and `git log` before deleting anything.
+"""
+
+
+def write_workspace_readme():
+    path = local_sessions.WORKSPACE_ROOT / "README.md"
+    if not path.exists():
+        _write_text_atomic(path, WORKSPACE_README)
 
 
 def add_workspace(metadata, identifier):
-    """Name the session's own directory in its metadata. Only sessions of a project with
-    directories get one; the session creates it when it first changes something."""
-    project = metadata.get("project")
-    if not isinstance(project, str) or not project.strip() or not metadata.get("directories"):
+    """Name the session's own directory in its metadata, if it has project directories to work on:
+    their checkouts are shared, so it changes code in worktrees in its own directory."""
+    if not metadata.get("directories"):
         return metadata
-    name = re.sub(r"[^\w.-]+", "-", project)[:60].strip("-.") or "project"
-    # Absolute, as Yolodesk's path rules and shell parser do not expand ~.
-    return {**metadata, "workspace": f"{os.path.expanduser(WORKSPACE_ROOT)}/{name}/{identifier}"}
+    return {**metadata, "workspace": str(local_sessions.WORKSPACE_ROOT / identifier)}
 
 
 def workspace_instructions(workspace):
@@ -553,11 +561,13 @@ def workspace_instructions(workspace):
         "Other sessions may be working on this project at the same time, so the git checkouts in the "
         "project's directories are shared: read code there, but do not edit files, commit or switch "
         "branches there. Before you first change a repository, create your own worktree of it "
-        "anywhere in the session workspace, starting from its local main branch (use absolute paths, not ~):\n"
+        "in a subdirectory of the session workspace, starting from its local main branch (use absolute "
+        "paths, not ~):\n"
         "cd <checkout> && git worktree add -b <short-topic>-<first 8 characters of the session ID> "
         "<worktree directory> main\n"
         "Edit, test and commit only in that worktree. It has no ignored files, such as .env or "
-        "node_modules. Directories outside git can be edited in place.\n"
+        "node_modules. Directories outside git can be edited in place. Never delete the session "
+        "metadata file.\n"
         "Merge into the shared checkout or push only when the user asks. First rebase your branch onto "
         "the local main branch, resolving conflicts and rerunning tests in the worktree. Then, if the "
         "shared checkout is clean and on its main branch, run only git merge --ff-only or "
@@ -565,34 +575,27 @@ def workspace_instructions(workspace):
     )
 
 
-def format_initial_prompt(prompt, metadata, metadata_path=None, self_save_metadata_dir=None):
+def format_initial_prompt(prompt, metadata, identifier):
+    """Without an identifier (Antigravity), the session is told to save the metadata itself."""
     parsed, encoded = validate_session_metadata(metadata)
     if not parsed:
         return prompt
     parts = [encoded]
     if prompt:
         parts.append(prompt)
-    if metadata_path is not None:
-        parts.append(f"Session metadata file: {metadata_path}")
-    elif self_save_metadata_dir is not None:
-        target = f"{self_save_metadata_dir}/<Conversation ID>.json"
-        if prompt:
-            instruction = (
-                "Before responding, save the exact JSON object from the first line above "
-                "to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your "
-                "Conversation ID from user_information. You can also read this file later "
-                "to check updated session metadata."
-            )
-        else:
-            instruction = (
-                "Save the exact JSON object from the first line above to this session's "
-                "metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your Conversation ID from "
-                "user_information, then reply briefly that you are ready. You can also read "
-                "this file later to check updated session metadata."
-            )
-        parts.append(f"Session metadata file: {target}\n{instruction}")
+    directory = local_sessions.WORKSPACE_ROOT / (identifier or local_sessions.SESSION_ID_PLACEHOLDER)
+    metadata_file = f"Session metadata file: {directory / local_sessions.METADATA_FILE}"
+    if not identifier:
+        metadata_file += (
+            f"\n{'Before responding, save' if prompt else 'Save'} the exact JSON object from the first line "
+            "above to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and "
+            "in the paths, with your Conversation ID from user_information"
+            f"{'' if prompt else ', then reply briefly that you are ready'}. You can also read this file "
+            "later to check updated session metadata."
+        )
+    parts.append(metadata_file)
     # After the metadata file: prompt_title() cuts session names there.
-    if parsed.get("workspace") and (metadata_path is not None or self_save_metadata_dir is not None):
+    if parsed.get("workspace"):
         parts.append(workspace_instructions(parsed["workspace"]))
     return "\n\n".join(parts)
 
@@ -763,7 +766,7 @@ def launch_session(job):
     if not executable:
         raise ValueError(f"{RUNTIME_COMMANDS[runtime]} is unavailable on the agent.")
     sessions = local_sessions.collect()
-    metadata_path = None
+    metadata_id = None
     metadata = None
     if action == "resume":
         identifier = job.get("session_id")
@@ -818,45 +821,36 @@ def launch_session(job):
             # agy saves this JSON itself, so it must carry the model too.
             metadata, _ = validate_session_metadata({**metadata, "model": model})
         cwd = os.path.abspath(os.path.expanduser("~"))
-        claude_session_id = None
-        codex_session_id = None
-        self_save_metadata_dir = None
-        if runtime in ("copilot", "pi"):
-            # Always name the session: its ID on the command line maps the pane before
-            # copilot has opened any file of the session, and pi needs a UUID.
-            claude_session_id = str(uuid.uuid4())
-            if metadata:
-                metadata_path = local_sessions.session_metadata_path(claude_session_id)
-        elif runtime == "claude" and metadata:
-            claude_session_id = str(uuid.uuid4())
-            metadata_path = local_sessions.session_metadata_path(claude_session_id)
+        new_id = None
+        # Always name copilot and pi sessions: the ID on the command line maps the pane before
+        # copilot has opened any file of the session, and pi needs a UUID.
+        if runtime in ("copilot", "pi") or runtime == "claude" and metadata:
+            new_id = str(uuid.uuid4())
         elif runtime == "codex" and metadata:
-            codex_session_id = start_codex_session(cwd)
-            metadata_path = local_sessions.session_metadata_path(codex_session_id)
-        elif runtime == "antigravity" and metadata:
-            self_save_metadata_dir = local_sessions.metadata_dir()
+            new_id = start_codex_session(cwd)
         if metadata:
-            metadata = add_workspace(
-                metadata, claude_session_id or codex_session_id or local_sessions.SESSION_ID_PLACEHOLDER)
-        prompt = format_initial_prompt(
-            prompt, metadata,
-            metadata_path=metadata_path,
-            self_save_metadata_dir=self_save_metadata_dir,
-        )
+            metadata = add_workspace(metadata, new_id or local_sessions.SESSION_ID_PLACEHOLDER)
+            if new_id:
+                metadata_id = new_id
+            try:
+                write_workspace_readme()
+            except OSError as exc:
+                logging.warning("Could not write the workspace README: %s", exc)
+        prompt = format_initial_prompt(prompt, metadata, new_id)
         try:
             trust_session_directory(runtime, cwd)
         except (OSError, ValueError) as exc:
             logging.warning("Could not pre-trust %s for %s: %s", cwd, runtime, exc)
         if runtime == "codex":
-            args = ["resume", "--no-daemon", codex_session_id] if codex_session_id else ["--no-daemon"]
+            args = ["resume", "--no-daemon", new_id] if new_id else ["--no-daemon"]
         elif runtime == "copilot":
             args = copilot_permission_args()
         elif runtime == "pi":
             args = pi_args(model)
         else:
             args = []
-        if claude_session_id is not None:
-            args.extend(["--session-id", claude_session_id])
+        if new_id and runtime != "codex":
+            args.extend(["--session-id", new_id])
         if model is not None and runtime != "pi":
             args.extend(["--model", model])
         if prompt:
@@ -875,9 +869,9 @@ def launch_session(job):
     command = (sys.executable, "-c", LAUNCHER, payload)
     options = ("-d", "-P", "-F", "#{pid}:#{pane_id}",
                "-n", f"{runtime}-{job_id[:8]}")
-    if metadata_path is not None:
+    if metadata_id:
         _write_text_atomic(
-            metadata_path,
+            local_sessions.session_metadata_path(metadata_id),
             json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
         )
     try:
@@ -889,9 +883,9 @@ def launch_session(job):
         if not re.fullmatch(local_sessions.PANE_ADDRESS, pane):
             raise ValueError("tmux did not report the new pane.")
     except BaseException:
-        if metadata_path is not None:
+        if metadata_id:
             try:
-                metadata_path.unlink()
+                local_sessions.remove_session_metadata(metadata_id)
             except OSError:
                 pass
         raise
@@ -1159,7 +1153,7 @@ def cleanup_hidden_sessions():
             copilot_dir = found["copilot"].get(sid)
             if copilot_dir is not None and copilot_dir.is_dir() and not copilot_dir.is_symlink():
                 shutil.rmtree(copilot_dir)
-            local_sessions.session_metadata_path(sid).unlink(missing_ok=True)
+            local_sessions.remove_session_metadata(sid)
             removed += 1
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             logging.warning("Could not clean up hidden session %s: %s", sid, exc)

@@ -44,6 +44,9 @@ class CopilotSessionTests(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.root = Path(self.tmp.name) / "copilot"
         self.state = Path(self.tmp.name) / "state"
+        workspaces = patch.object(local_sessions, "WORKSPACE_ROOT", Path(self.tmp.name) / "yolo")
+        workspaces.start()
+        self.addCleanup(workspaces.stop)
         env = patch.dict(os.environ, {"COPILOT_HOME": str(self.root), "XDG_STATE_HOME": str(self.state)})
         env.start()
         self.addCleanup(env.stop)

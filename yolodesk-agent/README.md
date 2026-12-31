@@ -89,13 +89,13 @@ they are still running.
 
 - **Starting.** CLIs start in the home directory and get the project's
   directories in the first prompt.
-- **Workspaces.** Sessions of a project with directories also get their own
-  `workspace` in the metadata: `~/yolo/<project>/<session ID>`. The first
-  prompt tells them to change code only in git worktrees there, and to use the
-  shared checkouts, such as `~/git/<repo>`, for reading and for integrating
-  finished work when you ask. This is an instruction, not a sandbox. Worktrees
-  are created by the sessions and are not removed automatically; use
-  `git worktree remove`.
+- **Workspaces.** Each session started from Yolodesk has its own directory,
+  `~/yolo/<session ID>`, with its metadata in `ysession.json`. If the project
+  has directories, the first prompt tells the session to change code only in git
+  worktrees there, and to use the shared checkouts, such as `~/git/<repo>`, for
+  reading and for integrating finished work when you ask. This is an
+  instruction, not a sandbox. Deleting a session removes its metadata, but not
+  its worktrees; use `git worktree remove`.
 - **Preview.** While a preview is open, the agent resizes the tmux window to
   100×160. It restores the previous sizing 15 seconds after the last request.
 - **Closing.** Closing a session ends the CLI and discards unsent text. The

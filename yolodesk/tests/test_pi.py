@@ -40,6 +40,9 @@ class PiTestCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.root = self.tmp / "pi"
+        workspaces = patch.object(local_sessions, "WORKSPACE_ROOT", self.tmp / "yolo")
+        workspaces.start()
+        self.addCleanup(workspaces.stop)
         env = patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.root), "XDG_STATE_HOME": str(self.tmp / "state")})
         env.start()
         self.addCleanup(env.stop)

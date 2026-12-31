@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from typing import Any
 import urllib.parse
@@ -85,6 +84,8 @@ READ_PATH_TOOLS = {"read", "glob", "grep", "list_dir"}
 WRITE_PATH_TOOLS = {"edit", "write", "NotebookEdit", "apply_patch"}
 SESSION_METADATA_TOOLS = {"read", "write", "edit"}
 SESSION_METADATA_FILE_REASON = "Built-in rule: session metadata file"
+SESSION_METADATA_FILE_PATTERN = (
+    r"(?:~|/root|/(?:home|Users)/(?!\.\.?/)[^/\s]+)/yolo/" + SESSION_ID_PATTERN + r"/ysession\.json")
 
 
 def _path_tool_level(tool: str) -> str | None:
@@ -109,45 +110,10 @@ def _extract_path_arg(arguments: dict[str, Any]) -> str | None:
 
 def is_session_metadata_file_access(tool: str, arguments: dict[str, Any]) -> bool:
     """Built-in non-materialized allow rule for reading/writing session metadata
-    JSON files in <state_home>/yolodesk-agent/sessions/<uuid>.json."""
-    if canonical_tool(tool) not in SESSION_METADATA_TOOLS:
-        return False
-    path_val = _extract_path_arg(arguments)
-    if not isinstance(path_val, str):
-        return False
-    raw = path_val.strip()
-    if not raw or any(ch in raw for ch in ("\0", "\r", "\n")):
-        return False
-    home_rel = raw.startswith("~/")
-    if home_rel:
-        parts = [p for p in raw[2:].split("/") if p]
-    elif raw.startswith("/"):
-        parts = [p for p in raw.split("/") if p]
-    else:
-        return False
-    if any(p in (".", "..") for p in parts) or len(parts) < 3:
-        return False
-    if parts[-3] != "yolodesk-agent" or parts[-2] != "sessions":
-        return False
-    filename = parts[-1]
-    if not filename.endswith(".json"):
-        return False
-    if not re.fullmatch(SESSION_ID_PATTERN, filename[:-5].lower()):
-        return False
-    prefix = parts[:-3]
-    if home_rel:
-        return prefix == [".local", "state"]
-    if (
-        (len(prefix) == 4 and prefix[0] in {"home", "Users"} and prefix[2:] == [".local", "state"])
-        or prefix == ["root", ".local", "state"]
-    ):
-        return True
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    if xdg_state.startswith("/"):
-        xdg_parts = [p for p in xdg_state.split("/") if p]
-        if xdg_parts and not any(p in (".", "..") for p in xdg_parts) and prefix == xdg_parts:
-            return True
-    return False
+    files, ~/yolo/<session ID>/ysession.json."""
+    path = _extract_path_arg(arguments) or ""
+    return (canonical_tool(tool) in SESSION_METADATA_TOOLS
+            and re.fullmatch(SESSION_METADATA_FILE_PATTERN, path) is not None)
 
 
 _DOMAIN_HOST = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")

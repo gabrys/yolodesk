@@ -20,8 +20,8 @@ class CleanupHiddenSessionsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.meta_dir = self.root / "state" / "yolodesk-agent" / "sessions"
-        self.meta_dir.mkdir(parents=True)
+        self.meta_dir = self.root / "yolo"
+        self.meta_dir.mkdir()
         self.codex_dir = self.root / "codex"
         self.claude_dir = self.root / "claude"
         self.gemini_dir = self.root / "gemini"
@@ -36,8 +36,8 @@ class CleanupHiddenSessionsTests(unittest.TestCase):
         self.visible_id = "55555555-5555-5555-5555-555555555555"
 
         for sid in (self.agy_id, self.codex_id, self.claude_id, self.running_id):
-            (self.meta_dir / f"{sid}.json").write_text(json.dumps({"hidden": True}))
-        (self.meta_dir / f"{self.visible_id}.json").write_text(json.dumps({"project": "keep"}))
+            self.write_metadata(sid, json.dumps({"hidden": True}))
+        self.write_metadata(self.visible_id, json.dumps({"project": "keep"}))
 
         agy_db = self.gemini_dir / "antigravity-cli" / "conversation_summaries.db"
         with closing(sqlite3.connect(agy_db)) as db:
@@ -60,6 +60,10 @@ class CleanupHiddenSessionsTests(unittest.TestCase):
         self.claude_sidecar.mkdir()
         (self.claude_sidecar / "tool.txt").write_text("x")
 
+    def write_metadata(self, sid, text):
+        (self.meta_dir / sid).mkdir()
+        (self.meta_dir / sid / "ysession.json").write_text(text)
+
     def tearDown(self):
         self.tmp.cleanup()
 
@@ -72,12 +76,14 @@ class CleanupHiddenSessionsTests(unittest.TestCase):
 
     def test_cleanup_deletes_hidden_sessions_skips_running_and_preserves_visible(self):
         commands = []
+        worktree = self.meta_dir / self.claude_id / "repo"
+        worktree.mkdir()
 
         def fake_run(cmd, *, stdin=None, capture_output=None, text=None, timeout=None, check=False):
             commands.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-        with patch.object(local_sessions, "metadata_dir", return_value=self.meta_dir), \
+        with patch.object(local_sessions, "WORKSPACE_ROOT", self.meta_dir), \
              patch.object(local_sessions, "session_sources", side_effect=self._sources), \
              patch.object(local_sessions, "is_running", side_effect=lambda rt, sid: sid == self.running_id), \
              patch.object(yolodesk_agent.review_python, "_find_bin", side_effect=lambda name: f"/usr/bin/{name}"), \
@@ -88,26 +94,28 @@ class CleanupHiddenSessionsTests(unittest.TestCase):
         self.assertIn(["/usr/bin/codex", "delete", "--force", self.codex_id], commands)
         self.assertFalse(self.claude_jsonl.exists())
         self.assertFalse(self.claude_sidecar.exists())
-        self.assertFalse((self.meta_dir / f"{self.agy_id}.json").exists())
-        self.assertFalse((self.meta_dir / f"{self.codex_id}.json").exists())
-        self.assertFalse((self.meta_dir / f"{self.claude_id}.json").exists())
-        self.assertTrue((self.meta_dir / f"{self.running_id}.json").exists())
-        self.assertTrue((self.meta_dir / f"{self.visible_id}.json").exists())
+        self.assertTrue(worktree.exists())
+        self.assertFalse((self.meta_dir / self.agy_id).exists())
+        self.assertFalse((self.meta_dir / self.agy_id / "ysession.json").exists())
+        self.assertFalse((self.meta_dir / self.codex_id / "ysession.json").exists())
+        self.assertFalse((self.meta_dir / self.claude_id / "ysession.json").exists())
+        self.assertTrue((self.meta_dir / self.running_id / "ysession.json").exists())
+        self.assertTrue((self.meta_dir / self.visible_id / "ysession.json").exists())
 
     def test_failed_delete_keeps_metadata_file(self):
         def fake_run(cmd, *, stdin=None, capture_output=None, text=None, timeout=None, check=False):
             raise subprocess.CalledProcessError(1, cmd, stderr="db locked")
 
-        with patch.object(local_sessions, "metadata_dir", return_value=self.meta_dir), \
+        with patch.object(local_sessions, "WORKSPACE_ROOT", self.meta_dir), \
              patch.object(local_sessions, "session_sources", side_effect=self._sources), \
              patch.object(local_sessions, "is_running", return_value=False), \
              patch.object(yolodesk_agent.review_python, "_find_bin", side_effect=lambda name: f"/usr/bin/{name}"), \
              patch.object(yolodesk_agent.subprocess, "run", side_effect=fake_run):
             yolodesk_agent.cleanup_hidden_sessions()
 
-        self.assertTrue((self.meta_dir / f"{self.agy_id}.json").exists())
-        self.assertTrue((self.meta_dir / f"{self.codex_id}.json").exists())
-        self.assertFalse((self.meta_dir / f"{self.claude_id}.json").exists())
+        self.assertTrue((self.meta_dir / self.agy_id / "ysession.json").exists())
+        self.assertTrue((self.meta_dir / self.codex_id / "ysession.json").exists())
+        self.assertFalse((self.meta_dir / self.claude_id / "ysession.json").exists())
 
 
 if __name__ == "__main__":
