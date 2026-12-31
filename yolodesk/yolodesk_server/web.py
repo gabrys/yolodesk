@@ -68,8 +68,8 @@ class WebUi(ApiHandler):
 
     @route("POST", "/api/ui/reset-all")
     def _reset_all(self) -> None:
-        if self._read_json().get("confirm") != "RESET":
-            raise ValueError("The reset was not confirmed.")
+        self._read_json()
+        self._require_json_content()  # which a form on another site cannot send
         if self.request_reset is None:
             raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "This server cannot be reset.")
         if self.vm_manager is not None and self.vm_manager.get().status()["state"] == "building":

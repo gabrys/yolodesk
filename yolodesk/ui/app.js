@@ -6650,13 +6650,10 @@ function openResetAll() {
       <li>your rules, the log and the AI usage history</li>
     </ul>
     <p class="meta">The downloaded VM base image is kept. Access already granted to agents is not revoked at GitHub or the AI providers.</p>
-    <p><label for="reset-all-confirm">Type RESET to confirm</label></p>
-    <input id="reset-all-confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
-      oninput="document.getElementById('reset-all-btn').disabled = this.value.trim() !== 'RESET'">
     <p id="reset-all-msg" class="dialog-error" role="alert"></p>
     <div class="vm-actions">
-      <button id="reset-all-btn" type="button" class="deny" onclick="resetAll()" disabled>Delete everything</button>
-      <button type="button" class="ghost" onclick="document.getElementById('reset-all-dialog').close()">Cancel</button>
+      <button id="reset-all-btn" type="button" class="deny" onclick="resetAll()">Delete everything</button>
+      <button type="button" class="ghost" autofocus onclick="document.getElementById('reset-all-dialog').close()">Cancel</button>
     </div>`;
   dialog.showModal();
 }
@@ -6669,7 +6666,7 @@ async function resetAll() {
     const res = await fetch('/api/ui/reset-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirm: 'RESET' }),
+      body: '{}',
     });
     if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
   } catch (e) {

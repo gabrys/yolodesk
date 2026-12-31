@@ -67,11 +67,10 @@ class ResetServerTest(unittest.TestCase):
             path.write_text("[]")
 
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self.request("POST", "/api/ui/reset-all", {})
+            urllib.request.urlopen(urllib.request.Request(
+                self.url + "/api/ui/reset-all", data=b"{}", headers={"Content-Type": "text/plain"}), timeout=5)
         self.assertEqual(ctx.exception.code, 400)
-        self.assertEqual([p["name"] for p in self.state()["projects"]], ["Old"])
-
-        self.request("POST", "/api/ui/reset-all", {"confirm": "RESET"})
+        self.request("POST", "/api/ui/reset-all", {})
         # Not 0, or systemd would leave it stopped (Restart=on-failure).
         self.assertEqual(server.wait(15), 75)
         left = {str(p.relative_to(self.data)) for p in self.data.rglob("*") if p.is_file()}

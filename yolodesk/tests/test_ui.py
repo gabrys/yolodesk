@@ -333,7 +333,7 @@ class UiTest(unittest.TestCase):
                 wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
                          == message, timeout=10, what="the message")
 
-    def test_reset_all_data_needs_typing_and_opens_the_setup(self) -> None:
+    def test_reset_all_data_asks_first_and_opens_the_setup(self) -> None:
         status = {"state": "ready", "onboarding_state": "complete", "logs": [], "settings": {},
                   "system_disk_exists": True, "data_disk_exists": True}
         vm_manager = mock.Mock()
@@ -355,17 +355,11 @@ class UiTest(unittest.TestCase):
             timeout=15, what="the reset button")
         self.browser.evaluate("sessionStorage.setItem(\"vmSetupAccountsDone\", \"true\")")
 
-        def type_and_check(text: str) -> bool:
-            return self.browser.evaluate(f"""(() => {{
-                const input = document.getElementById("reset-all-confirm");
-                input.value = {json.dumps(text)};
-                input.dispatchEvent(new Event("input"));
-                return !document.getElementById("reset-all-btn").disabled;
-            }})()""")
-
         self.browser.click("button.deny", "Reset all data")
-        self.assertFalse(type_and_check("yes"))
-        self.assertTrue(type_and_check("RESET"))
+        self.assertEqual(self.browser.evaluate("document.activeElement.textContent"), "Cancel")
+        self.browser.click("#reset-all-dialog button", "Cancel")
+        self.assertFalse(self.browser.evaluate("document.getElementById(\"reset-all-dialog\").open"))
+        self.browser.click("button.deny", "Reset all data")
         status["state"] = "building"
         self.browser.click("#reset-all-dialog button", "Delete everything")
         wait_for(lambda: "being built" in self.browser.evaluate(
