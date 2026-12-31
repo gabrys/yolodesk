@@ -121,6 +121,62 @@ class UiTest(unittest.TestCase):
         self.assertEqual(saved, {"cpus": 6, "ram_gb": 12, "system_disk_gb": 100, "data_disk_gb": 200,
                                  "install_agents": ["codex", "openrouter", "nope"]})
 
+    def test_vm_log_closes_on_entering_the_tab_after_an_operation(self) -> None:
+        self.browser.open(f"{self.url}/vm")
+        wait_for(lambda: self.browser.evaluate("Boolean(document.getElementById('vm-logs-wrap'))"),
+                 timeout=10, what="the VM tab")
+        self.browser.evaluate("""(async () => {
+            let current = "ready";
+            // Other polls never finish, so they cannot replace the state below.
+            window.fetch = url => url === "/api/ui/vm"
+                ? Promise.resolve(new Response(JSON.stringify({
+                    state: current, onboarding_state: "complete", logs: ["line"], settings: {},
+                })))
+                : new Promise(() => {});
+            const open = () => {
+                const shown = !document.getElementById("vm-logs-wrap").hidden;
+                const pressed = document.querySelector(".vm-pane-toggle button").getAttribute("aria-pressed");
+                return pressed === String(shown) ? shown : "button differs";
+            };
+            const poll = async state => { current = state; await fetchVmStatus(); return open(); };
+            const enter = async state => {
+                current = state;
+                setTab("usage");
+                setTab("vm");
+                return poll(state);
+            };
+            const result = {};
+            vmPane = null;
+            vmPrevActiveOp = vmLogsAuto = false;
+            await enter("ready");
+            result.watched = [await poll("booting"), await poll("ready"), await poll("ready")];
+            result.enteredLater = await enter("ready");
+            // The last status before leaving the tab was booting.
+            await poll("booting");
+            result.endedElsewhere = await enter("ready");
+            await poll("booting");
+            result.enteredDuring = [await enter("provisioning"), await poll("ready")];
+            await enter("ready");
+            toggleVmPane("log");
+            result.openedByUser = [await poll("booting"), await enter("ready")];
+            toggleVmPane("log");
+            await poll("booting");
+            toggleVmPane("log");
+            result.closedByUser = [await poll("provisioning"), await poll("ready")];
+            result.error = await enter("error");
+            window.logStates = JSON.stringify(result);
+        })().catch(e => { window.logStates = JSON.stringify(String(e.stack)); }); null""")
+        view = wait_for(lambda: self.browser.evaluate("window.logStates"), timeout=10, what="the log states")
+        self.assertEqual(json.loads(view), {
+            "watched": [True, True, True],
+            "enteredLater": False,
+            "endedElsewhere": False,
+            "enteredDuring": [True, True],
+            "openedByUser": [True, True],
+            "closedByUser": [False, False],
+            "error": True,
+        })
+
     def test_project_form_adds_only_repositories(self) -> None:
         # you/new is not cloned yet.
         repos = [{"repo": "me/old", "cloned": True, "state": "cloned", "error": ""}]

@@ -5302,6 +5302,10 @@ let vmReposMsg = '';
 let vmReposMsgError = false;
 let vmPane = null; // 'log' | 'terminal' | null
 let vmPrevActiveOp = false;
+// The log was opened by an operation, not the user. It stays open while the VM tab is shown, and
+// entering the tab after the operation closes it.
+let vmLogsAuto = false;
+let vmTabEntered = false; // Until the first status after entering the VM tab.
 let vmLogsExpanded = false;
 let vmSettingsDirty = false;
 let vmSettingsSignature = '';
@@ -6574,6 +6578,7 @@ async function fetchVmStatus() {
   if (activeTab === 'vm') {
     updateVmView();
     updateVmAuthCard();
+    if (vmStatus.state) vmTabEntered = false;
   }
   else if (activeTab === 'setup') updateVmOnboarding();
 }
@@ -6637,8 +6642,15 @@ async function saveVmSettings() {
   }
 }
 
+function openVmLogsForOperation() {
+  if (vmPane === 'log') return;
+  vmPane = 'log';
+  vmLogsAuto = true;
+}
+
 function toggleVmLogs(forceOpen = null) {
   const open = forceOpen !== null ? Boolean(forceOpen) : vmPane !== 'log';
+  vmLogsAuto = false;
   if (open) vmPane = 'log';
   else if (vmPane === 'log') vmPane = null;
   if (vmPane !== 'log') vmLogsExpanded = false;
@@ -6665,6 +6677,7 @@ function toggleVmPane(pane) {
 
 function toggleVmLogsExpand() {
   vmLogsExpanded = !vmLogsExpanded;
+  vmLogsAuto = false;
   if (vmLogsExpanded) vmPane = 'log';
   if (activeTab === 'vm') updateVmView();
 }
@@ -6681,7 +6694,7 @@ async function runVmAction(action) {
   const isPower = action === 'start' || action === 'stop';
   const clickedAt = Date.now();
   if (isPower) vmPowerPending = action;
-  vmPane = 'log';
+  openVmLogsForOperation();
   vmMessage = '';
   vmMessageError = false;
   updateActiveVmUi();
@@ -6830,6 +6843,14 @@ function updateVmView() {
     return;
   }
   const st = s.state || 'stopped';
+  const activeOp = st === 'building' || st === 'booting' || st === 'provisioning' || st === 'stopping' || st === 'error';
+  if (activeOp && !vmPrevActiveOp) {
+    openVmLogsForOperation();
+  } else if (!activeOp && vmLogsAuto && vmTabEntered && !vmBusy && !vmPowerPending) {
+    if (vmPane === 'log') vmPane = null;
+    vmLogsAuto = false;
+  }
+  vmPrevActiveOp = activeOp;
   const canBuild = (st === 'stopped' || st === 'error') && Boolean(s.kvm_available) && !vmBusy;
   const canStart = (st === 'stopped' || st === 'error') && Boolean(s.kvm_available) && Boolean(s.base_exists) && !vmBusy;
   const canStop = (st === 'booting' || st === 'provisioning' || st === 'ready') && !vmBusy;
@@ -6922,16 +6943,6 @@ function updateVmView() {
   }
   const logsWrap = document.getElementById('vm-logs-wrap');
   const expandBtn = document.getElementById('vm-logs-expand-btn');
-  const activeOp = st === 'building' || st === 'booting' || st === 'provisioning' || st === 'stopping' || st === 'error';
-  if (activeOp && !vmPrevActiveOp && vmPane !== 'log') {
-    vmPane = 'log';
-    const pb = statusEl.querySelectorAll('.vm-pane-toggle button');
-    pb.forEach((b, i) => {
-      b.classList.toggle('active', i === 0);
-      b.setAttribute('aria-pressed', String(i === 0));
-    });
-  }
-  vmPrevActiveOp = activeOp;
   const showLogs = vmPane === 'log';
   const termHost = document.getElementById('vm-term-host');
   if (termHost) {
@@ -7064,6 +7075,7 @@ function renderSetupView(app) {
 function renderVmView(app) {
   let root = document.getElementById('vm-view');
   if (!root || root.parentElement !== app) {
+    vmTabEntered = true;
     vmSettingsDirty = false;
     vmSettingsSignature = '';
     vmGitDirty = false;
