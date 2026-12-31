@@ -2765,6 +2765,9 @@ class YolodeskTest(unittest.TestCase):
             ("docker compose up -d", "allow"),
             ("cd /x", "allow"), ("ps aux", "allow"), ("free -h", "allow"), ("lscpu", "allow"), ("lspci -nn", "allow"),
             ("nvidia-smi", "allow"), ("sha256sum x", "allow"),
+            # The wrapped command is a separate part, so `timeout *` does not approve it.
+            ("timeout 5", "allow"), ("timeout 5 rm x", None),
+            ("node --version", "allow"), ("gh pr --help", "allow"), ("node --version x", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(action(command), expected)
@@ -2779,6 +2782,7 @@ class YolodeskTest(unittest.TestCase):
             ("Write", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
             ("Write", {"file_path": "/home/flynn/github/x"}, None),
             ("Read", {"file_path": "/home/flynn/.ssh/id_rsa"}, None),
+            ("Write", {"file_path": "/tmp/x"}, "bundled-path-tmp"),
             ("TaskOutput", {"task_id": "x"}, "bundled-tool-manage-task"),
             ("ToolSearch", {"query": "x"}, "bundled-tool-toolsearch"),
         ):
@@ -2791,6 +2795,10 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /w/r grep x", "allow"), ("git -C /g grep x", "allow"), ("git -C /other grep x", "ask"),
             ("git -C /g merge --ff-only x", "allow"), ("git -C /g merge x", "ask"),
             ("git -C /other merge --ff-only x", "ask"),
+            ("git -C /w/r commit -m x", "allow"), ("git -C /g commit -m x", "ask"),
+            ("git -C /w/r rebase main", "allow"), ("git -C /g rebase main", "ask"),
+            ("git -C /w/r rebase -x id main", "ask"), ("git -C /w/r rebase --exec=id main", "ask"),
+            ("git -C /w/r grep -Oid x", "ask"), ("git -C /g grep --open-files-in-pager=id x", "ask"),
         ):
             with self.subTest(command=command):
                 rule = store.match("Bash", {"command": command}, directories=directories)
