@@ -130,6 +130,9 @@ model server runs on the agent's host. A managed VM installs it when
 Maple is checked in the first-use setup or the VM tab; see [docs/maple.md](docs/maple.md).
 Update the server before the agent.
 
+The `minicpm` preset does the same with MiniCPM5, which is smarter, about three times
+slower and needs a VM with 16 GB of memory; see [docs/minicpm.md](docs/minicpm.md).
+
 The `nope` preset is for testing Yolodesk itself: a fake model in Pi that needs no
 account and answers every prompt with a refusal. Turn it on in the first-use
 setup or the VM tab.

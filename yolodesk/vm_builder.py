@@ -90,6 +90,23 @@ for b in node npm npx; do ln -sfn "/opt/yolodesk/tools/node/bin/$b" "/opt/yolode
     },
 ]
 
+# Shared by the steps of the local models.
+LLAMA_CPP_INSTALL = """\
+set -euo pipefail
+cd /opt/yolodesk/tools
+if [ ! -x llama-b13735/llama-server ]; then
+  curl -fsSL -o llama.tar.gz https://github.com/ggml-org/llama.cpp/releases/download/b13735/llama-b13735-bin-ubuntu-x64.tar.gz
+  echo "225f8bc8050b5a897390e2d686dff5c61603c1f830351d2c2563855ad09f9dd5  llama.tar.gz" | sha256sum -c
+  tar -xzf llama.tar.gz --no-same-owner
+  rm llama.tar.gz
+fi
+"""
+LLAMA_CPP_THREADS = """\
+# From six CPUs on, one left free makes the model faster.
+threads=$(nproc)
+if [ "$threads" -gt 4 ]; then threads=$((threads - 1)); fi
+"""
+
 # Run on every start of a VM: Pi always, the others when their agent is chosen in the settings.
 # "remove" runs instead for an agent that is not chosen. It uninstalls only what "run" installed,
 # and keeps the logins, settings and sessions, so that the agent works again once it is chosen.
@@ -163,19 +180,9 @@ ln -sfn /opt/yolodesk/tools/node/bin/pi /opt/yolodesk/bin/pi
     {
         "name": "maple",
         "order": 1,
-        "run": """\
-set -euo pipefail
-cd /opt/yolodesk/tools
-if [ ! -x llama-b13735/llama-server ]; then
-  curl -fsSL -o llama.tar.gz https://github.com/ggml-org/llama.cpp/releases/download/b13735/llama-b13735-bin-ubuntu-x64.tar.gz
-  echo "225f8bc8050b5a897390e2d686dff5c61603c1f830351d2c2563855ad09f9dd5  llama.tar.gz" | sha256sum -c
-  tar -xzf llama.tar.gz --no-same-owner
-  rm llama.tar.gz
-fi
+        "run": LLAMA_CPP_INSTALL + """\
 install -d -o flynn -g flynn /persist/yolodesk/maple
-# From six CPUs on, one left free makes the model faster.
-threads=$(nproc)
-if [ "$threads" -gt 4 ]; then threads=$((threads - 1)); fi
+""" + LLAMA_CPP_THREADS + """\
 cat > /etc/systemd/system/yolodesk-maple.service <<EOF
 [Unit]
 Description=Maple model server
@@ -188,6 +195,48 @@ RestartSec=30
 EOF
 systemctl daemon-reload
 systemctl restart yolodesk-maple
+""",
+    },
+    # Smarter but slower local model for the "minicpm" agent preset: a 9.1 GB download, 10 GB of RAM.
+    # Runs after the "maple" step: both install llama.cpp, and the wait below looks for Maple's
+    # service. Without "-lm none" the model would be in memory twice, as the file and repacked.
+    {
+        "name": "minicpm",
+        "order": 2,
+        "run": LLAMA_CPP_INSTALL + """\
+install -d -o flynn -g flynn /persist/yolodesk/minicpm
+cat > minicpm-wait-for-ram <<'EOF'
+#!/bin/sh
+# Waits for 10.5 GB of free memory, and 6.5 GB more while Maple is loading or awake.
+while :; do
+  need=11010048
+  if systemctl is-active -q yolodesk-maple &&
+      ! curl -fs --max-time 2 http://127.0.0.1:8036/props | grep -q '"is_sleeping":true'; then
+    need=17825792
+  fi
+  available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+  if [ "$available" -ge "$need" ]; then exit 0; fi
+  sleep 10
+done
+EOF
+chmod 755 minicpm-wait-for-ram
+""" + LLAMA_CPP_THREADS + """\
+cat > /etc/systemd/system/yolodesk-minicpm.service <<EOF
+[Unit]
+Description=MiniCPM5 model server
+
+[Service]
+User=flynn
+ExecStartPre=/opt/yolodesk/tools/minicpm-wait-for-ram
+TimeoutStartSec=infinity
+ExecStart=/opt/yolodesk/tools/llama-b13735/llama-server -m /persist/yolodesk/minicpm/minicpm.gguf -mu https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/b88a7997e986940c7c55bb6f584ff73d2322ae66/MiniCPM5-15B-A2.5B-Q4_K_M.gguf --alias minicpm -lm none -t $threads -c 32768 -np 1 --jinja --min-p 0 -cram 0 -ctxcp 4 --sleep-idle-seconds 600 --host 127.0.0.1 --port 8037
+Restart=on-failure
+RestartSec=30
+# When memory runs out, stop this server rather than an agent.
+OOMScoreAdjust=500
+EOF
+systemctl daemon-reload
+systemctl restart --no-block yolodesk-minicpm
 """,
     },
     # Turns on the "nope" agent preset, a fake model for testing Yolodesk itself, until the next

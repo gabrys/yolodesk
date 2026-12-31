@@ -202,7 +202,7 @@ class LaunchTests(TempDirTestCase):
             patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/pi"),
             patch.object(yolodesk_agent.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
             patch.object(yolodesk_agent, "preview_tmux", side_effect=fake_tmux),
-            patch.object(yolodesk_agent, "maple_props", return_value=None),
+            patch.object(yolodesk_agent, "server_props", return_value=None),
             patch.object(yolodesk_agent, "list_openrouter_models", return_value=list(models)),
         ):
             yolodesk_agent.launch_session({"id": "a" * 32, "runtime": "pi", **job})

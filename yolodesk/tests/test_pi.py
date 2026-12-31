@@ -124,7 +124,7 @@ class PiLaunchTests(PiTestCase):
             patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/pi"),
             patch.object(yolodesk_agent.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
             patch.object(yolodesk_agent, "preview_tmux", side_effect=fake_tmux),
-            patch.object(yolodesk_agent, "maple_props", return_value=props),
+            patch.object(yolodesk_agent, "server_props", return_value=props),
             patch.object(yolodesk_agent, "available_ram_gb", return_value=3.0),
             patch.object(yolodesk_agent.uuid, "uuid4", return_value=uuid.UUID(NEW_ID)),
         ):
@@ -162,6 +162,15 @@ class PiLaunchTests(PiTestCase):
         with self.assertRaisesRegex(ValueError, "needs 6.5 GB of free memory, but only 3.0 GB"):
             self.launch(props={"is_sleeping": True}, action="start", prompt="")
 
+    def test_minicpm_starts_and_resumes_on_its_own_server(self):
+        for job in ({"action": "start", "prompt": "Hi", "model": "minicpm", "metadata": {"project": "demo"}},
+                    {"action": "resume", "session_id": NEW_ID}):
+            with patch.object(sys.modules[__name__], "SESSION_ID", NEW_ID):
+                _, argv = self.launch(**job)
+            self.assertEqual(argv[argv.index("--model") + 1], "yolodesk-minicpm/minicpm")
+        with self.assertRaisesRegex(ValueError, "MiniCPM5 needs 10.5 GB"):
+            self.launch(props={"is_sleeping": True}, action="start", prompt="", model="minicpm")
+
     def test_nope_needs_only_its_marker(self):
         marker = self.tmp / "nope"
         metadata = {"project": "demo"}
@@ -188,10 +197,11 @@ class LocalModelAvailabilityTests(PiTestCase):
         ):
             with (patch.object(yolodesk_agent.shutil, "which", return_value=pi),
                   patch.object(yolodesk_agent, "NOPE_MARKER", nope),
-                  patch.object(yolodesk_agent, "maple_props", return_value=props)):
+                  patch.object(yolodesk_agent, "server_props",
+                               side_effect=lambda model: props if model == "maple" else None)):
                 self.assertEqual(yolodesk_agent.local_models(), models)
-        with patch.object(yolodesk_agent, "MAPLE_URL", "http://127.0.0.1:1"):
-            self.assertIsNone(yolodesk_agent.maple_props())
+        with patch.dict(yolodesk_agent.LOCAL_SERVERS, {"maple": ("Maple", "http://127.0.0.1:1", 6.5)}):
+            self.assertIsNone(yolodesk_agent.server_props("maple"))
 
     def test_server_passes_on_models_of_active_hosts(self):
         now = [1000.0]

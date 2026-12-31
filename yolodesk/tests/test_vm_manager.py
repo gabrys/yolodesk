@@ -347,9 +347,21 @@ class FirstUseSetupTests(unittest.TestCase):
             subprocess.run(["bash", "-n"], input=step["run"] + step.get("remove", ""), text=True, check=True)
         self.assertIn("--host 127.0.0.1 --port 8036", steps["maple"])
         agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
-        self.assertIn("MAPLE_URL = \"http://127.0.0.1:8036\"", agent)
+        self.assertIn('"maple": ("Maple", "http://127.0.0.1:8036"', agent)
         marker = steps["nope"].removeprefix("touch ")
         self.assertIn(f"NOPE_MARKER = Path(\"{marker}\")", agent)
+
+    def test_minicpm_starts_after_maple_where_the_agent_looks(self):
+        self.save(ram_gb=16, install_agents=["minicpm", "maple"])
+        steps = {step["name"]: step for step in self.boot_steps()}
+        self.assertGreater(steps["minicpm"]["order"], steps["maple"]["order"])
+        self.assertIn("--host 127.0.0.1 --port 8037", steps["minicpm"]["run"])
+        agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
+        self.assertIn('"minicpm": ("MiniCPM5", "http://127.0.0.1:8037"', agent)
+        # The UI greys the models out below the same limits.
+        ui = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        for model, (label, ram_gb) in vm_manager.LOCAL_MODEL_MIN_RAM_GB.items():
+            self.assertRegex(ui, rf"id: '{model}', label: '{label}', .*minRamGb: {ram_gb} }}")
 
     def test_openrouter_is_turned_off_where_the_agent_looks_unless_chosen(self):
         self.assertFalse(self.vm.status()["setup_openrouter"])
@@ -394,7 +406,7 @@ class FirstUseSetupTests(unittest.TestCase):
         for changes in (
             {"ram_gb": 0}, {"ram_gb": 257}, {"ram_gb": True}, {"cpus": 0}, {"system_disk_gb": 79},
             {"data_disk_gb": 5000}, {"install_agents": ["unknown"]}, {"install_agents": ["copilot", "copilot"]},
-            {"ram_gb": 7, "install_agents": ["maple"]}, {"other": 1},
+            {"ram_gb": 7, "install_agents": ["maple"]}, {"ram_gb": 15, "install_agents": ["minicpm"]}, {"other": 1},
         ):
             with self.subTest(changes), self.assertRaises(ValueError):
                 self.save(**changes)

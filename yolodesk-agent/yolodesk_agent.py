@@ -487,7 +487,7 @@ def validate_session_metadata(metadata):
 def launch_model(job):
     """Model chosen for a new session, or None."""
     model = job.get("model") if job.get("action") == "start" else None
-    models = {"antigravity": ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"), "pi": ("maple", "nope")}
+    models = {"antigravity": ("gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"), "pi": (*LOCAL_SERVERS, "nope")}
     if job.get("runtime") == "pi" and is_openrouter_model(model):
         return model
     if model is not None and model not in models.get(job.get("runtime"), ()):
@@ -630,16 +630,19 @@ def copilot_permission_args():
 PI_EXTENSION = Path(__file__).resolve().with_name("pi_yolodesk_extension.js")
 
 
-# llama-server with Maple; pi_yolodesk_extension.js uses the same address.
-MAPLE_URL = "http://127.0.0.1:8036"
-MAPLE_RAM_GB = 6.5
+# Local models with a llama-server each: label, address and the free memory (GB) to load it.
+# pi_yolodesk_extension.js uses the same addresses.
+LOCAL_SERVERS = {
+    "maple": ("Maple", "http://127.0.0.1:8036", 6.5),
+    "minicpm": ("MiniCPM5", "http://127.0.0.1:8037", 10.5),
+}
 
 
-def maple_props():
+def server_props(model):
     """The model server's properties, or None when it is down or still downloading or loading
     the model (HTTP 503). Asking does not wake a sleeping server."""
     try:
-        with build_opener(ProxyHandler({})).open(MAPLE_URL + "/props", timeout=2) as response:
+        with build_opener(ProxyHandler({})).open(LOCAL_SERVERS[model][1] + "/props", timeout=2) as response:
             data = json.load(response)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError) as exc:
@@ -656,7 +659,8 @@ def local_models():
     """Local models a session can use now; Yolodesk offers their agent presets."""
     if not shutil.which("pi") or not PI_EXTENSION.is_file():
         return []
-    ready = {"maple": maple_props() is not None, "nope": NOPE_MARKER.exists()}
+    ready = {model: server_props(model) is not None for model in LOCAL_SERVERS}
+    ready["nope"] = NOPE_MARKER.exists()
     return [model for model in ready if ready[model]]
 
 
@@ -665,13 +669,14 @@ def available_ram_gb():
     return int(match[1]) / 2**20
 
 
-def check_maple():
-    props = maple_props()
+def check_local_server(model):
+    label, _, ram_gb = LOCAL_SERVERS[model]
+    props = server_props(model)
     if props is None:
-        raise ValueError("Maple is not ready: its server is down, or still downloading or loading the model.")
+        raise ValueError(f"{label} is not ready: its server is down, or still downloading or loading the model.")
     # An idle server gives its memory back and loads the model again for the next prompt.
-    if props.get("is_sleeping") and available_ram_gb() < MAPLE_RAM_GB:
-        raise ValueError(f"Maple needs {MAPLE_RAM_GB:g} GB of free memory, but only "
+    if props.get("is_sleeping") and available_ram_gb() < ram_gb:
+        raise ValueError(f"{label} needs {ram_gb:g} GB of free memory, but only "
                          f"{available_ram_gb():.1f} GB is available. Close other programs or give the VM more RAM.")
 
 
@@ -744,8 +749,9 @@ def pi_args(model=None, *, resume=False):
             raise ValueError("The self-test model is not installed on the agent.")
         selected = ["--model", "yolodesk-nope/nope"]
     elif not is_openrouter_model(model):
-        check_maple()
-        selected = ["--model", "yolodesk/maple"]
+        model = model if model in LOCAL_SERVERS else "maple"
+        check_local_server(model)
+        selected = ["--model", "yolodesk-minicpm/minicpm" if model == "minicpm" else "yolodesk/maple"]
     elif ai_usage.OPENROUTER_OFF_MARKER.exists():
         raise ValueError("OpenRouter is turned off. Choose it in the VM settings and restart the VM.")
     elif resume:

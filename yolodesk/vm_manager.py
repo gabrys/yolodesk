@@ -39,7 +39,8 @@ from yolodesk_server.common import normalize_repo_name, normalize_repo_names
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
 # Agents chosen in the settings, each with a boot step of its name. Every VM gets Pi.
 AGENT_CHOICES = {step["name"] for step in BOOT_STEPS} - {"pi"}
-MAPLE_MIN_RAM_GB = 8
+# Local models: label and the least VM memory; ui/app.js has the same limits.
+LOCAL_MODEL_MIN_RAM_GB = {"maple": ("Maple", 8), "minicpm": ("MiniCPM5", 16)}
 # Saved in settings.json when they are first changed.
 DEFAULT_SETTINGS: dict[str, Any] = {
     "cpus": 4,
@@ -1144,8 +1145,9 @@ class ManagedVM:
             raise ValueError("install_agents must contain only supported agent names")
         if len(set(agents)) != len(agents):
             raise ValueError("install_agents must not contain duplicates")
-        if "maple" in agents and settings["ram_gb"] < MAPLE_MIN_RAM_GB:
-            raise ValueError(f"Maple needs at least {MAPLE_MIN_RAM_GB} GB of VM memory")
+        for agent, (label, ram_gb) in LOCAL_MODEL_MIN_RAM_GB.items():
+            if agent in agents and settings["ram_gb"] < ram_gb:
+                raise ValueError(f"{label} needs at least {ram_gb} GB of VM memory")
         _atomic_write(self.settings_path, json.dumps(settings, indent=2) + "\n")
         self._write_state({"openrouter_choice_saved": True})
         self.log(f"Saved VM settings: {json.dumps(settings)}")
