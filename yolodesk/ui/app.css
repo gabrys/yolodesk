@@ -825,7 +825,6 @@
   .py-script, .queue-content pre.py-script, .call-cmd, .queue-content pre.call-cmd { max-height: calc(7.25em + 22px); overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
   .py-script { border-left: 3px solid rgba(55, 118, 171, 0.7); }
   .call-cmd a { color: #79c0ff; }
-  .call-cmd .known-dir { color: #7ee787; }
   .copy-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 8px; }
   .copy-meta { margin-left: auto; }
   /* Log tiles: compact, with the same space above the head as below the copy bar. */

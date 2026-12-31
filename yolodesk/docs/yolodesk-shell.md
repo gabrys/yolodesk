@@ -78,8 +78,7 @@ Two more tokens stand for directories, in command and path rules:
 - `<gitdir>` is the clone in `~/git` of any repository configured for the session's project.
 
 So `git -C <workdir>/* commit *` lets every session commit, but only in its own directory.
-Request cards offer the tokens in place of these paths and highlight the paths in the
-command. In the arguments of a command, a path below the session directory is offered as
+Request cards offer the tokens in place of these paths. In the arguments of a command, a path below the session directory is offered as
 `<workdir>/*`, so that a rule for `git -C <workdir>/my-worktree commit` also covers other
 worktrees. Free-form suggests the same; type the path there to name it exactly. A rule with a token matches nothing when the directory
 is not known, as in sessions without a workspace. The project comes from the session's metadata file, which

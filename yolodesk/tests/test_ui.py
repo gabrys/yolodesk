@@ -664,7 +664,7 @@ class UiTest(unittest.TestCase):
         self.assertEqual(self._saved_rules(), [])
         self.assertEqual(self.hub.get_request(request["id"])["status"], "pending")
 
-    def test_known_directories_are_marked_and_offered_as_tokens(self) -> None:
+    def test_known_directories_are_offered_as_tokens(self) -> None:
         session = "a" * 8 + "-0000-0000-0000-000000000000"
         workspace = f"/home/u/yolo/{session}"
         with mock.patch.object(self.hub, "_session_metadata", return_value={"workspace": workspace}):
@@ -672,9 +672,6 @@ class UiTest(unittest.TestCase):
         with self._rules_page():
             self._wait_for_queue("the tokens", tokens=[
                 "zed", "<workdir>/*", "--out=<workdir>", "/home", "/u", "/yolo", f"/{session}-other"])
-            self.assertEqual(self.browser.evaluate(
-                "[...document.querySelectorAll('#queue-content .call-cmd .known-dir')].map(e => e.textContent)"),
-                [workspace, workspace])
             self.browser.click("#queue-content .token-btn", "<workdir>/*")
             self._wait_until_approved(request)
         self.assertEqual([r["prefix"] for r in self.hub.rules.list_rules()], ["zed <workdir>/* *"])
