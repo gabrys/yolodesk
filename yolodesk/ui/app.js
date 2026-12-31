@@ -5568,6 +5568,7 @@ function updateVmOnboarding() {
     && ghReady && vmSetupAccountsDone && !state.initial && !state.projects?.length;
   const accountsCard = document.getElementById('vm-auth-card');
   if (accountsCard) accountsCard.hidden = !accountsStep;
+  placeVmLoginBox();
   updateSetupProjectCard(projectStep);
   const renderCard = content => {
     if (vmSetupRenderSignature === content) return;
@@ -5880,6 +5881,24 @@ async function copyVmText(text, btn) {
   showButtonDone(btn, 'Copied');
 }
 
+// Puts the login box under the account being signed in, or in its default place when that account
+// is not listed. Moves it only when needed: moving takes the focus away from the code input.
+function placeVmLoginBox() {
+  const box = document.getElementById('vm-login-box');
+  const card = document.getElementById('vm-auth-card');
+  if (!box || !card) return;
+  const item = card.hidden ? null
+    : [...card.querySelectorAll('.vm-auth-item')].find(el => el.dataset.id === vmLogin?.provider);
+  const setup = activeTab === 'setup';
+  const parent = item || (setup ? card.parentElement : card);
+  if (box.parentElement !== parent) {
+    if (!item && setup) card.after(box);
+    else parent.append(box);
+  }
+  box.classList.toggle('inline', Boolean(item));
+  box.classList.toggle('card', setup && !item);
+}
+
 function updateVmLoginBox() {
   const box = document.getElementById('vm-login-box');
   if (!box) return;
@@ -5892,6 +5911,7 @@ function updateVmLoginBox() {
     return;
   }
   box.hidden = false;
+  placeVmLoginBox();
   const headEl = document.getElementById('vm-login-head');
   const actionsEl = document.getElementById('vm-login-actions');
   const inputRow = document.getElementById('vm-login-input-row');
@@ -6173,6 +6193,40 @@ async function saveVmGitConfig(btn) {
   updateVmAuthCard();
 }
 
+function vmAuthEntryHtml(id, label, info, note, open) {
+  const detail = info?.detail || '';
+  if (!info?.authenticated) {
+    const ghSavedForVm = id === 'gh' && Boolean(vmStatus?.github_auth_saved);
+    const state = ghSavedForVm
+      ? 'Saved for VM'
+      : detail.startsWith('Check failed') ? 'Check failed' : 'Signed out';
+    const statusTitle = ghSavedForVm
+      ? 'GitHub credentials are saved and will be restored to the VM.'
+      : detail;
+    return `
+      <div class="vm-auth-row" title="${esc(statusTitle)}">
+        <span class="vm-auth-dot ${ghSavedForVm ? 'idle' : 'off'}" aria-hidden="true"></span>
+        <strong>${esc(label)}</strong>
+        <span class="vm-auth-state ${ghSavedForVm ? '' : 'off'}">${esc(state)}</span>
+        <button type="button" class="approve" onclick="startVmLogin('${esc(id)}')">Authorize</button>
+      </div>`;
+  }
+  const account = (info.login || detail).replace(/^Logged in using (an )?/, '');
+  const shown = ['', 'OK', 'Credentials found', 'Logged in'].includes(account) ? 'Signed in' : account;
+  const main = `
+    <span class="vm-auth-dot ok" aria-hidden="true"></span>
+    <strong>${esc(label)}</strong>
+    <span class="vm-auth-account" title="${esc(shown)}">${esc(shown)}</span>`;
+  return `
+    <details data-id="${esc(id)}" ${open ? 'open' : ''}>
+      <summary class="vm-auth-row">${main}</summary>
+      <div class="vm-auth-more">
+        ${note ? `<span class="meta">${esc(note)}</span>` : ''}
+        <button type="button" class="ghost" onclick="startVmLogin('${esc(id)}')">Sign in again</button>
+      </div>
+    </details>`;
+}
+
 function updateVmAuthCard() {
   updateOpenrouterCard();
   const listEl = document.getElementById('vm-auth-list');
@@ -6195,39 +6249,20 @@ function updateVmAuthCard() {
     { id: 'codex', label: 'Codex', info: a.codex },
   ].filter(({ info }) => info?.installed !== false);
   const open = new Set([...listEl.querySelectorAll('details[open]')].map(el => el.dataset.id));
-  listEl.innerHTML = items.map(({ id, label, info, note }) => {
-    const detail = info?.detail || '';
-    if (!info?.authenticated) {
-      const ghSavedForVm = id === 'gh' && Boolean(vmStatus?.github_auth_saved);
-      const state = ghSavedForVm
-        ? 'Saved for VM'
-        : detail.startsWith('Check failed') ? 'Check failed' : 'Signed out';
-      const statusTitle = ghSavedForVm
-        ? 'GitHub credentials are saved and will be restored to the VM.'
-        : detail;
-      return `
-        <div class="vm-auth-row" title="${esc(statusTitle)}">
-          <span class="vm-auth-dot ${ghSavedForVm ? 'idle' : 'off'}" aria-hidden="true"></span>
-          <strong>${esc(label)}</strong>
-          <span class="vm-auth-state ${ghSavedForVm ? '' : 'off'}">${esc(state)}</span>
-          <button type="button" class="approve" onclick="startVmLogin('${esc(id)}')">Authorize</button>
-        </div>`;
-    }
-    const account = (info.login || detail).replace(/^Logged in using (an )?/, '');
-    const shown = ['', 'OK', 'Credentials found', 'Logged in'].includes(account) ? 'Signed in' : account;
-    const main = `
-      <span class="vm-auth-dot ok" aria-hidden="true"></span>
-      <strong>${esc(label)}</strong>
-      <span class="vm-auth-account" title="${esc(shown)}">${esc(shown)}</span>`;
-    return `
-      <details data-id="${esc(id)}" ${open.has(id) ? 'open' : ''}>
-        <summary class="vm-auth-row">${main}</summary>
-        <div class="vm-auth-more">
-          ${note ? `<span class="meta">${esc(note)}</span>` : ''}
-          <button type="button" class="ghost" onclick="startVmLogin('${esc(id)}')">Sign in again</button>
-        </div>
-      </details>`;
-  }).join('');
+  // The items stay in the page while the same accounts are listed: one may hold the login box.
+  const ids = items.map(({ id }) => id).join(' ');
+  if (listEl.dataset.ids !== ids) {
+    const box = listEl.querySelector('#vm-login-box');
+    if (box) listEl.after(box);
+    listEl.innerHTML = items.map(({ id }) =>
+      `<div class="vm-auth-item" data-id="${esc(id)}"><div class="vm-auth-entry"></div></div>`).join('');
+    listEl.dataset.ids = ids;
+  }
+  const entries = listEl.querySelectorAll('.vm-auth-entry');
+  items.forEach(({ id, label, info, note }, i) => {
+    entries[i].innerHTML = vmAuthEntryHtml(id, label, info, note, open.has(id));
+  });
+  placeVmLoginBox();
   const gitDot = document.getElementById('vm-git-dot');
   const gitText = document.getElementById('vm-git-current');
   const gitSet = Boolean(a.git?.name && a.git?.email);

@@ -276,6 +276,53 @@ class UiTest(unittest.TestCase):
             "projectHost": "vm:default",
         })
 
+    def test_login_box_opens_under_its_account(self) -> None:
+        self.browser.open(f"{self.url}/vm")
+        wait_for(
+            lambda: self.browser.evaluate("Boolean(document.getElementById('vm-login-box'))"),
+            timeout=10, what="the login box",
+        )
+        view = self.browser.evaluate("""(() => {
+            window.fetch = () => new Promise(() => {});
+            vmStatus = { state: "ready", hostname: "vm:default" };
+            vmAuth = {
+                vm_ready: true, git: {},
+                gh: { authenticated: true, login: "me" },
+                claude: { authenticated: false },
+                codex: { authenticated: false },
+            };
+            updateVmAuthCard();
+            const box = document.getElementById("vm-login-box");
+            const input = document.getElementById("vm-login-input");
+            const place = () => box.closest(".vm-auth-item")?.dataset.id ?? box.parentElement.id;
+            const login = provider => {
+                vmLogin = { active: true, state: "waiting_user", provider };
+                updateVmLoginBox();
+                return place();
+            };
+            const result = { gh: login("gh"), claude: login("claude") };
+            input.value = "abc";
+            input.focus();
+            vmAuth.codex.authenticated = true;
+            updateVmAuthCard();  // a refresh keeps what is being typed
+            result.kept = [place(), input.value, document.activeElement === input];
+            const row = box.previousElementSibling.getBoundingClientRect();
+            result.gap = box.getBoundingClientRect().top - row.bottom;
+            const summary = box.querySelector(".vm-login-log summary");
+            const chevron = () => getComputedStyle(summary, "::after").transform;
+            const closed = chevron();
+            summary.click();
+            result.chevronTurns = closed !== "none" && chevron() !== closed;
+            vmStatus.state = "stopped";
+            updateVmAuthCard();
+            result.unlisted = [place(), box.isConnected];
+            return result;
+        })()""")
+        self.assertEqual(view, {
+            "gh": "gh", "claude": "claude", "kept": ["claude", "abc", True], "gap": 0,
+            "chevronTurns": True, "unlisted": ["vm-auth-card", True],
+        })
+
     def test_account_buttons_confirm_on_their_labels(self) -> None:
         self.browser.open(f"{self.url}/setup")
         wait_for(
