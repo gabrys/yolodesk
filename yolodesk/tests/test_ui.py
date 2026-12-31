@@ -255,6 +255,43 @@ class UiTest(unittest.TestCase):
             "projectHost": "vm:default",
         })
 
+    def test_account_buttons_confirm_on_their_labels(self) -> None:
+        self.browser.open(f"{self.url}/setup")
+        wait_for(
+            lambda: self.browser.evaluate("Boolean(document.getElementById('vm-login-box'))"),
+            timeout=10, what="the login box",
+        )
+        self.browser.evaluate("""(async () => {
+            const copied = [];
+            writeClipboard = async text => { copied.push(text); };
+            // Background polls never finish, so they cannot replace the state below.
+            window.fetch = url => url === "/api/ui/vm/git"
+                ? Promise.resolve(new Response(JSON.stringify({ git: { name: "Me", email: "me@example.com" } })))
+                : new Promise(() => {});
+            vmStatus = { state: "ready", hostname: "vm:default" };
+            vmAuth = { vm_ready: true, git: {} };
+            vmLogin = { active: true, state: "running", provider: "gh", code: "AB-12", url: "https://example.com/" };
+            updateVmLoginBox();
+            const buttons = [...document.querySelectorAll("#vm-login-actions button")];
+            for (const button of buttons) button.click();
+            const save = document.querySelector("#vm-git-details button");
+            await saveVmGitConfig(save);
+            updateVmLoginBox();
+            const labels = () => [...document.querySelectorAll("#vm-login-actions button"), save].map(el => el.textContent);
+            const done = labels();
+            await new Promise(resolve => setTimeout(resolve, 1400));
+            window.buttonLabels = JSON.stringify({
+                copied, done, after: labels(), message: document.getElementById("vm-auth-msg").textContent,
+            });
+        })(); null""")
+        view = wait_for(lambda: self.browser.evaluate("window.buttonLabels"), timeout=10, what="the button labels")
+        self.assertEqual(json.loads(view), {
+            "copied": ["AB-12", "https://example.com/"],
+            "done": ["Copied", "Copied", "Saved"],
+            "after": ["Copy code", "Copy URL", "Save"],
+            "message": "",
+        })
+
     def test_push_from_the_repositories_section(self) -> None:
         head = "a" * 40
         checkout = {"supported": True, "target": "main", "head": head, "ahead": 2, "behind": 0, "changed": 1}

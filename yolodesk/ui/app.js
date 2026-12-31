@@ -809,8 +809,13 @@ function copyBtn(key, label, text) {
 
 async function copyText(key, btn) {
   await writeClipboard(copyTexts.get(key) || '');
+  showButtonDone(btn, 'Copied');
+}
+
+// Confirms an action on its own button for a moment.
+function showButtonDone(btn, doneLabel) {
   const label = btn.textContent;
-  btn.textContent = 'Copied';
+  btn.textContent = doneLabel;
   btn.disabled = true;
   setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1200);
 }
@@ -3260,9 +3265,7 @@ async function copySessionCopy(btn) {
   if (!field) return;
   const { selectionStart: start, selectionEnd: end, value } = field;
   await writeClipboard(start !== end ? value.slice(start, end) : value);
-  btn.textContent = 'Copied';
-  btn.disabled = true;
-  setTimeout(() => { btn.textContent = 'Copy'; btn.disabled = false; }, 1200);
+  showButtonDone(btn, 'Copied');
 }
 
 function renderSessionFrame(selection, frame, scrollToBottom = false) {
@@ -5821,8 +5824,9 @@ async function cancelVmLogin() {
   } catch (e) { /* ignore */ }
 }
 
-function copyVmText(text) {
-  if (text) navigator.clipboard?.writeText(text);
+async function copyVmText(text, btn) {
+  await writeClipboard(text);
+  showButtonDone(btn, 'Copied');
 }
 
 function updateVmLoginBox() {
@@ -5857,15 +5861,20 @@ function updateVmLoginBox() {
     const parts = [];
     if (l.active && l.code) {
       parts.push(`<span class="vm-login-code">${esc(l.code)}</span>`);
-      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.code))})">Copy code</button>`);
+      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.code))}, this)">Copy code</button>`);
     }
     if (l.active && l.url) {
       parts.push(`<a class="vm-login-link" href="${esc(l.url)}" target="_blank" rel="noopener">Open Login Page ↗</a>`);
-      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.url))})">Copy URL</button>`);
+      parts.push(`<button type="button" class="ghost" onclick="copyVmText(${esc(JSON.stringify(l.url))}, this)">Copy URL</button>`);
     } else if (l.active) {
       parts.push('<span class="meta">Waiting for login URL from CLI…</span>');
     }
-    actionsEl.innerHTML = parts.join('');
+    // Polling must not replace a button that shows "Copied".
+    const markup = parts.join('');
+    if (actionsEl.renderedMarkup !== markup) {
+      actionsEl.innerHTML = markup;
+      actionsEl.renderedMarkup = markup;
+    }
   }
   if (inputRow) {
     const needsCodeInput = l.provider === 'agy' || l.provider === 'claude';
@@ -6086,7 +6095,7 @@ function updateOpenrouterCard() {
   msg.className = 'vm-msg' + (openrouterMsgError ? ' err' : '');
 }
 
-async function saveVmGitConfig() {
+async function saveVmGitConfig(btn) {
   const nameEl = document.getElementById('vm-git-name');
   const emailEl = document.getElementById('vm-git-email');
   vmAuthMessage = '';
@@ -6104,8 +6113,7 @@ async function saveVmGitConfig() {
     } else {
       vmGitDirty = false;
       if (vmAuth) vmAuth.git = data.git;
-      vmAuthMessage = 'Git config saved.';
-      vmAuthMessageError = false;
+      showButtonDone(btn, 'Saved');
     }
   } catch (e) {
     vmAuthMessage = String(e);
@@ -6919,7 +6927,7 @@ function vmAuthCardContentHtml(setup = false) {
       <div class="vm-auth-more vm-row">
         <input id="vm-git-name" type="text" aria-label="Git user.name" placeholder="Git user.name" oninput="vmGitDirty = true">
         <input id="vm-git-email" type="email" aria-label="Git user.email" placeholder="Git user.email" oninput="vmGitDirty = true">
-        <button type="button" class="approve" onclick="saveVmGitConfig()">Save</button>
+        <button type="button" class="approve" onclick="saveVmGitConfig(this)">Save</button>
       </div>
     </details>
     <p id="vm-auth-msg" class="vm-msg" role="status"></p>
