@@ -2268,6 +2268,19 @@ class ManagedVM:
         if worker is not None and worker.is_alive():
             worker.join(timeout=100)
 
+    def kill(self) -> None:
+        """Stop QEMU at once, for a VM whose disks are about to be deleted."""
+        self._stop_event.set()
+        self.cancel_login()
+        worker = self._worker
+        deadline = time.monotonic() + 30
+        while worker is not None and worker.is_alive() and time.monotonic() < deadline:
+            with self._lock:
+                proc = self._proc
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+            worker.join(timeout=0.2)
+
     def restart(self) -> None:
         self.stop()
         self.start()
@@ -2375,6 +2388,12 @@ class VMManager:
                 vm.start()
             except ValueError as exc:
                 vm.log(f"Auto-start skipped: {exc}")
+
+    def kill_all(self) -> None:
+        with self._lock:
+            vms = list(self._vms.values())
+        for vm in vms:
+            vm.kill()
 
     def shutdown_all(self) -> None:
         with self._lock:

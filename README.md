@@ -11,6 +11,8 @@ matches.
   Docker, Node.js, uv, Chromium and the coding agents you choose. Guided setup
   covers memory, agents, the GitHub login and your first project. Resetting the
   system disk keeps the home directory, which is on a separate data disk.
+  **Reset all data** in the VM tab deletes the VM and everything else Yolodesk
+  has saved, and starts the setup again.
 - **Projects.** A project groups GitHub repositories, which Yolodesk clones into
   `~/git/<owner>/<repo>` in the VM. The Projects tab shows how many commits each
   clone is ahead of GitHub, pulls, and pushes to the default branch once you have

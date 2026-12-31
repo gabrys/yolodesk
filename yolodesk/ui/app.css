@@ -988,7 +988,8 @@
   }
   .app-dialog::backdrop { background: #010409b3; }
   .app-dialog h2 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
-  .app-dialog p { margin: 8px 0; font-size: 13px; }
+  .app-dialog p, .app-dialog ul { margin: 8px 0; font-size: 13px; }
+  .app-dialog ul:not([class]) { padding-left: 20px; }
   .rules-export-groups label { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 13px; cursor: pointer; }
   .rules-export-groups label .meta { margin-left: auto; font-variant-numeric: tabular-nums; }
   .repo-push-commits { list-style: none; margin: 10px 0; padding: 0 10px; max-height: 40dvh; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
@@ -997,7 +998,7 @@
   .repo-push-commits code { color: #79c0ff; font-size: 12px; }
   .repo-push-commits span { min-width: 0; overflow-wrap: anywhere; }
   .repo-push-commits small { display: block; color: var(--muted); }
-  .app-dialog .repo-push-error { color: #ffa198; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .app-dialog .dialog-error { color: #ffa198; white-space: pre-wrap; overflow-wrap: anywhere; }
   .project-card-dirs-empty { margin-top: 12px; font-size: 12px; color: var(--muted); }
   body.setup-onboarding header { justify-content: center; }
   body.setup-onboarding header .tabs,

@@ -6,9 +6,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 import queue
-from typing import Any
+from typing import Any, Callable
 
-from yolodesk_server.api import ApiHandler, route
+from yolodesk_server.api import ApiError, ApiHandler, route
 from yolodesk_server.api_approvals import ApprovalsApi
 from yolodesk_server.api_sessions import SessionJobs, SessionsApi
 from yolodesk_server.api_usage import UsageApi
@@ -66,6 +66,19 @@ class WebUi(ApiHandler):
     def _get_status(self) -> None:
         self._send_json(HTTPStatus.OK, {"status": "OK"})
 
+    @route("POST", "/api/ui/reset-all")
+    def _reset_all(self) -> None:
+        if self._read_json().get("confirm") != "RESET":
+            raise ValueError("The reset was not confirmed.")
+        if self.request_reset is None:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "This server cannot be reset.")
+        if self.vm_manager is not None and self.vm_manager.get().status()["state"] == "building":
+            raise ApiError(HTTPStatus.CONFLICT, "The base image is being built. Try again when it is done.")
+        type(self).resetting = True
+        self.close_connection = True
+        self._send_json(HTTPStatus.ACCEPTED, {"ok": True})
+        self.request_reset()
+
     @route("GET", "/api/ui/state")
     def _get_state(self) -> None:
         self._send_json(HTTPStatus.OK, self.hub.ui_state())
@@ -103,6 +116,7 @@ def make_handler(
     hub: ApprovalHub,
     usage: UsageCache | None = None,
     vm_manager: Any = None,
+    request_reset: Callable[[], None] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     class Handler(WebUi, ApprovalsApi, SessionsApi, UsageApi, VmApi):
         pass
@@ -110,5 +124,6 @@ def make_handler(
     Handler.hub = hub
     Handler.usage = usage or UsageCache()
     Handler.vm_manager = vm_manager
+    Handler.request_reset = staticmethod(request_reset) if request_reset else None
     Handler.jobs = SessionJobs()
     return Handler

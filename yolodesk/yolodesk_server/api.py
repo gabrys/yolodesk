@@ -42,6 +42,9 @@ class ApiHandler(BaseHTTPRequestHandler):
     hub: ApprovalHub
     usage: UsageCache
     vm_manager: Any
+    request_reset: Callable[[], None] | None = None
+    # Set once a reset has begun: open connections must not save anything any more.
+    resetting = False
     routes: list[tuple[str, re.Pattern[str], Any]] = []
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -56,6 +59,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         pass
 
     def _dispatch(self) -> None:
+        if self.resetting:
+            self.close_connection = True
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Yolodesk is being reset."})
+            return
         url = urllib.parse.urlparse(self.path)
         self.query = {name: values[0] for name, values in urllib.parse.parse_qs(url.query).items()}
         if not self._check_guest_access(url.path):

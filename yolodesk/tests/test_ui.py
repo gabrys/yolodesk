@@ -333,6 +333,58 @@ class UiTest(unittest.TestCase):
                 wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
                          == message, timeout=10, what="the message")
 
+    def test_reset_all_data_needs_typing_and_opens_the_setup(self) -> None:
+        status = {"state": "ready", "onboarding_state": "complete", "logs": [], "settings": {},
+                  "system_disk_exists": True, "data_disk_exists": True}
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.status.side_effect = lambda: dict(status)
+        vm.auth_status.return_value = {}
+        vm.login_status.return_value = {}
+        vm.list_github_repos.return_value = []
+        vm.repos_status.return_value = {"vm_ready": True, "repos": []}
+        reset = threading.Event()
+        handler = make_handler(self.hub, vm_manager=vm_manager, request_reset=reset.set)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/vm")
+        wait_for(lambda: self.browser.evaluate(
+            "[...document.querySelectorAll(\"button.deny\")].some(b => b.textContent === \"Reset all data\")"),
+            timeout=15, what="the reset button")
+        self.browser.evaluate("sessionStorage.setItem(\"vmSetupAccountsDone\", \"true\")")
+
+        def type_and_check(text: str) -> bool:
+            return self.browser.evaluate(f"""(() => {{
+                const input = document.getElementById("reset-all-confirm");
+                input.value = {json.dumps(text)};
+                input.dispatchEvent(new Event("input"));
+                return !document.getElementById("reset-all-btn").disabled;
+            }})()""")
+
+        self.browser.click("button.deny", "Reset all data")
+        self.assertFalse(type_and_check("yes"))
+        self.assertTrue(type_and_check("RESET"))
+        status["state"] = "building"
+        self.browser.click("#reset-all-dialog button", "Delete everything")
+        wait_for(lambda: "being built" in self.browser.evaluate(
+            "document.getElementById(\"reset-all-msg\").textContent"), timeout=10, what="the refusal")
+        self.assertFalse(reset.is_set())
+
+        status["state"] = "ready"
+        self.browser.click("#reset-all-dialog button", "Delete everything")
+        self.assertTrue(reset.wait(10))
+        wait_for(lambda: "Resetting" in self.browser.evaluate(
+            "document.getElementById(\"reset-all-dialog\").textContent"), timeout=10, what="the progress")
+        # The server is back, without a VM.
+        status.update(state="stopped", onboarding_state="", system_disk_exists=False, data_disk_exists=False)
+        handler.resetting = False
+        wait_for(lambda: self.browser.evaluate(
+            "location.pathname === \"/setup\" && !document.querySelector(\"dialog[open]\")"
+            " && sessionStorage.length === 0 && Boolean(document.querySelector(\"#setup-onboarding h2\"))"),
+            timeout=15, what="the setup")
+
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))

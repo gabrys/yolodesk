@@ -11,12 +11,15 @@ import threading
 from typing import Any
 
 from yolodesk_server.approvals import ApprovalHub
+from yolodesk_server.reset import delete_all_data
 from yolodesk_server.rules import BUNDLED_RULES_PATH, RuleStore
 from yolodesk_server.usage import UsageCache, UsageHistory
 from yolodesk_server.web import make_handler
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
+# Not 0, as systemd restarts the service only on failure.
+RESET_EXIT_CODE = 75
 DEFAULT_RULES_PATH = Path.home() / ".config" / "yolodesk" / "rules.json"
 
 
@@ -35,7 +38,13 @@ def serve(host: str, port: int, rules_path: Path, *, internal_port: int = 0) -> 
     except ImportError:
         vm_manager = None
 
-    handler = make_handler(hub, usage=usage, vm_manager=vm_manager)
+    reset = threading.Event()
+
+    def _request_reset() -> None:
+        reset.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    handler = make_handler(hub, usage=usage, vm_manager=vm_manager, request_reset=_request_reset)
 
     class YolodeskServer(ThreadingHTTPServer):
         def service_actions(self) -> None:
@@ -68,8 +77,15 @@ def serve(host: str, port: int, rules_path: Path, *, internal_port: int = 0) -> 
             internal_server.shutdown()
             internal_server.server_close()
         if vm_manager is not None:
-            vm_manager.shutdown_all()
+            if reset.is_set():
+                vm_manager.kill_all()
+            else:
+                vm_manager.shutdown_all()
         server.server_close()
+    if reset.is_set():
+        delete_all_data(rules_path)
+        print("All data deleted; exiting for Docker or systemd to start Yolodesk again.", flush=True)
+        raise SystemExit(RESET_EXIT_CODE)
 
 
 def main(argv: list[str] | None = None) -> int:

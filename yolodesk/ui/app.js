@@ -6385,14 +6385,14 @@ function renderRepoPush() {
         </ul>` : '<p>There are no commits to push.</p>')
       + (ahead > commits.length ? `<p class="meta">and ${ahead - commits.length} older</p>` : '')
       + (changed ? `<p class="meta">${countOf(changed, 'uncommitted file')} will not be pushed.</p>` : '')
-      + (behind ? `<p class="repo-push-error">origin/${esc(target)} has ${countOf(behind, 'commit')} that this checkout lacks. Rebase or merge first.</p>` : '');
+      + (behind ? `<p class="dialog-error">origin/${esc(target)} has ${countOf(behind, 'commit')} that this checkout lacks. Rebase or merge first.</p>` : '');
   }
   if (busy === 'review') body = '<p class="meta" role="status">Fetching from GitHub…</p>';
   const canPush = review?.ahead && !review.behind && !busy && !error;
   dialog.innerHTML = `
     <h2 id="repo-push-title">Push ${esc(repo)}</h2>
     ${body}
-    ${error ? `<p class="repo-push-error" role="alert">${esc(error)}</p>` : ''}
+    ${error ? `<p class="dialog-error" role="alert">${esc(error)}</p>` : ''}
     <div class="vm-actions">
       ${review && !error ? `<button type="button" class="approve" onclick="pushRepo()" ${canPush ? '' : 'disabled'}>${busy === 'push' ? 'Pushing…' : `Push to ${esc(review.target)}`}</button>` : ''}
       ${error || review?.behind ? '<button type="button" class="ghost" onclick="reviewRepoPush()">Check again</button>' : ''}
@@ -6634,6 +6634,66 @@ async function runVmAction(action) {
     }
     updateActiveVmUi();
   }
+}
+
+let resettingAll = false;
+
+function openResetAll() {
+  const dialog = document.getElementById('reset-all-dialog');
+  dialog.innerHTML = `
+    <h2 id="reset-all-title">Reset all data?</h2>
+    <p>This cannot be undone. It deletes:</p>
+    <ul>
+      <li>the VM with all its files, including <strong>commits that are not pushed</strong></li>
+      <li>projects, sessions and VM settings</li>
+      <li>saved logins, keys and the Git identity</li>
+      <li>your rules, the log and the AI usage history</li>
+    </ul>
+    <p class="meta">The downloaded VM base image is kept. Access already granted to agents is not revoked at GitHub or the AI providers.</p>
+    <p><label for="reset-all-confirm">Type RESET to confirm</label></p>
+    <input id="reset-all-confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+      oninput="document.getElementById('reset-all-btn').disabled = this.value.trim() !== 'RESET'">
+    <p id="reset-all-msg" class="dialog-error" role="alert"></p>
+    <div class="vm-actions">
+      <button id="reset-all-btn" type="button" class="deny" onclick="resetAll()" disabled>Delete everything</button>
+      <button type="button" class="ghost" onclick="document.getElementById('reset-all-dialog').close()">Cancel</button>
+    </div>`;
+  dialog.showModal();
+}
+
+async function resetAll() {
+  if (resettingAll) return;
+  resettingAll = true;
+  document.getElementById('reset-all-btn').disabled = true;
+  try {
+    const res = await fetch('/api/ui/reset-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: 'RESET' }),
+    });
+    if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
+  } catch (e) {
+    resettingAll = false;
+    document.getElementById('reset-all-msg').textContent = e.message;
+    document.getElementById('reset-all-btn').disabled = false;
+    return;
+  }
+  document.getElementById('reset-all-dialog').innerHTML = `
+    <h2 id="reset-all-title">Resetting…</h2>
+    <p role="status">Yolodesk is deleting its data and restarting. The setup opens when it is done.</p>
+    <p class="meta">If you run the server by hand rather than with Docker or systemd, start it again now.</p>`;
+  // Until it has restarted, the server answers 503 or not at all.
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    try {
+      if ((await fetch('/api/status', { cache: 'no-store' })).ok) break;
+    } catch (e) { /* not back yet */ }
+  }
+  try {
+    localStorage.clear();
+    sessionStorage.clear();
+  } catch (e) { /* storage is off */ }
+  location.replace('/setup');
 }
 
 async function toggleVmAutostart(enabled) {
@@ -6956,6 +7016,11 @@ function renderVmView(app) {
           <div class="vm-head"><strong>VM settings</strong></div>
           <div id="vm-settings"></div>
           <p id="vm-msg" class="vm-msg" role="status"></p>
+        </div>
+        <div class="card">
+          <div class="vm-head"><strong>Start over</strong></div>
+          <p class="meta">Deletes the VM and everything saved in Yolodesk, then opens the first-use setup.</p>
+          <div class="vm-actions"><button type="button" class="deny" onclick="openResetAll()">Reset all data</button></div>
         </div>
         ${IN_APP ? '' : '<p class="app-download"><a href="/download/yolodesk.apk">Download the Android app</a></p>'}
       </div>`;
