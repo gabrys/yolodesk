@@ -4648,7 +4648,7 @@ function matchProjectRepos(rawValue) {
     for (const repo of vmGithubRepos) {
       if (known.has(repo.toLowerCase())) continue;
       known.add(repo.toLowerCase());
-      items.push({ repo, hint: (onVm ? 'clone to ' : '') + repoDirectory(repo) });
+      items.push({ repo, hint: onVm ? '' : repoDirectory(repo) });
     }
   }
   const found = items
