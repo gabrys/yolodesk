@@ -17,7 +17,8 @@
   {"id": "bundled-python-unittest", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -m unittest *"},
 
   {"id": "bundled-tool-grep", "kind": "tool", "tool": "grep", "action": "allow"},
-  {"id": "bundled-path-git", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/git/*", "mode": "rw"},
+  {"id": "bundled-path-git", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/git/*", "mode": "ro"},
+  {"id": "bundled-path-yolo", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/yolo/*", "mode": "rw"},
 
   {"id": "bundled-rg", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rg *"},
   {"id": "bundled-rg-pre", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "rg * --pre* *", "reason": "rg --pre runs another program on every file. Search without it."},
@@ -45,6 +46,11 @@
   {"id": "bundled-git-branch-show-current", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git branch --show-current"},
   {"id": "bundled-git-remote-v", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git remote -v"},
   {"id": "bundled-git-stash-list", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git stash list"},
+  {"id": "bundled-git-worktree-list", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git worktree list *"},
+  {"id": "bundled-git-worktree-add", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git worktree add *"},
+  {"id": "bundled-git-worktree-add-reset", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git worktree add * -B* *", "reason": "git worktree add -B resets an existing branch. Create a new branch with -b instead."},
+  {"id": "bundled-git-worktree-add-f", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git worktree add * -f *", "reason": "git worktree add -f can check out a branch that another worktree uses. Create a new branch with -b instead."},
+  {"id": "bundled-git-worktree-add-force", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git worktree add * --force *", "reason": "git worktree add --force can check out a branch that another worktree uses. Create a new branch with -b instead."},
 
   {"id": "bundled-gh-pr-view", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "gh pr view *"},
   {"id": "bundled-gh-pr-list", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "gh pr list *"},

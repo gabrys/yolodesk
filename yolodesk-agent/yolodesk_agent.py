@@ -531,6 +531,40 @@ def save_launch_model(identifier, model):
     )
 
 
+# Each session changes code in its own git worktrees below <root>/<project>/<session ID>/git;
+# the checkouts in the project's directories are shared by all of them.
+WORKSPACE_ROOT = "~/yolo"
+
+
+def add_workspace(metadata, identifier):
+    """Name the session's own directory in its metadata. Only sessions of a project with
+    directories get one; the session creates it when it first changes something."""
+    project = metadata.get("project")
+    if not isinstance(project, str) or not project.strip() or not metadata.get("directories"):
+        return metadata
+    name = re.sub(r"[^\w.-]+", "-", project)[:60].strip("-.") or "project"
+    # Absolute, as Yolodesk's path rules and shell parser do not expand ~.
+    return {**metadata, "workspace": f"{os.path.expanduser(WORKSPACE_ROOT)}/{name}/{identifier}/git"}
+
+
+def workspace_instructions(workspace):
+    return (
+        f"Session workspace: {workspace}\n"
+        "Other sessions may be working on this project at the same time, so the git checkouts in the "
+        "project's directories are shared: read code there, but do not edit files, commit or switch "
+        "branches there. Before you first change a repository, create your own worktree of it, "
+        "starting from its local main branch (use absolute paths, not ~):\n"
+        f"cd <checkout> && git worktree add -b <short-topic>-<first 8 characters of the session ID> "
+        f"{workspace}/<repository> main\n"
+        "Edit, test and commit only in that worktree. It has no ignored files, such as .env or "
+        "node_modules. Directories outside git can be edited in place.\n"
+        "Merge into the shared checkout or push only when the user asks. First rebase your branch onto "
+        "the local main branch, resolving conflicts and rerunning tests in the worktree. Then, if the "
+        "shared checkout is clean and on its main branch, run only git merge --ff-only or "
+        "git cherry-pick there. If main has moved in the meantime, rebase again."
+    )
+
+
 def format_initial_prompt(prompt, metadata, metadata_path=None, self_save_metadata_dir=None):
     parsed, encoded = validate_session_metadata(metadata)
     if not parsed:
@@ -557,6 +591,9 @@ def format_initial_prompt(prompt, metadata, metadata_path=None, self_save_metada
                 "this file later to check updated session metadata."
             )
         parts.append(f"Session metadata file: {target}\n{instruction}")
+    # After the metadata file: prompt_title() cuts session names there.
+    if parsed.get("workspace") and (metadata_path is not None or self_save_metadata_dir is not None):
+        parts.append(workspace_instructions(parsed["workspace"]))
     return "\n\n".join(parts)
 
 
@@ -798,6 +835,9 @@ def launch_session(job):
             metadata_path = local_sessions.session_metadata_path(codex_session_id)
         elif runtime == "antigravity" and metadata:
             self_save_metadata_dir = local_sessions.metadata_dir()
+        if metadata:
+            metadata = add_workspace(
+                metadata, claude_session_id or codex_session_id or local_sessions.SESSION_ID_PLACEHOLDER)
         prompt = format_initial_prompt(
             prompt, metadata,
             metadata_path=metadata_path,
@@ -904,6 +944,7 @@ def report_launched_session(endpoint, credentials, job, result):
                 if job.get("action") == "start" and (metadata or model) and identifier:
                     meta_path = local_sessions.session_metadata_path(identifier)
                     if metadata and not meta_path.exists():
+                        metadata = add_workspace(metadata, identifier)
                         _write_text_atomic(
                             meta_path,
                             json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",

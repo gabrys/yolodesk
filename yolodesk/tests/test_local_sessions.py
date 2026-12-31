@@ -248,6 +248,26 @@ class SessionPaneTests(unittest.TestCase):
                 yolodesk_agent.report_launched_session("http://hub", None, job, result)
                 self.assertEqual(json.loads(path.read_text()),
                                  {"model": "gemini-4-hydrogen-medium", "project": "demo"})
+                # The workspace gets the real ID, whether agy saved the file or not.
+                metadata = {"project": "demo", "directories": ["~/git/demo"]}
+                job = {**job, "metadata": metadata}
+                for saved in (None, {**metadata, "workspace": f"{Path.home()}/yolo/demo/<Conversation ID>/git"}):
+                    path.unlink()
+                    if saved:
+                        path.write_text(json.dumps(saved))
+                    yolodesk_agent.report_launched_session("http://hub", None, job, result)
+                    self.assertEqual(json.loads(path.read_text())["workspace"], f"{Path.home()}/yolo/demo/{identifier}/git")
+
+    def test_workspace_only_for_projects_with_directories(self):
+        def workspace(project, directories=("~/git/x",)):
+            return yolodesk_agent.add_workspace(
+                {"project": project, "directories": list(directories)}, "ID").get("workspace")
+
+        self.assertEqual(workspace("My app / żółw"), f"{Path.home()}/yolo/My-app-żółw/ID/git")
+        self.assertEqual(workspace("../.."), f"{Path.home()}/yolo/project/ID/git")
+        self.assertIsNone(workspace("demo", ()))
+        self.assertIsNone(workspace(" "))
+        self.assertIsNone(workspace(None))
 
     def test_delete_recent_antigravity_session_sets_hidden_metadata_before_recent_limit(self):
         identifier = "00000000-0000-0000-0000-000000000001"
@@ -765,13 +785,26 @@ class CustomDirectoryTests(unittest.TestCase):
                     "thread/start", {"cwd": str(Path.home()), "ephemeral": False},
                 )
                 codex_meta_path = state_home / "yolodesk-agent" / "sessions" / f"{codex_id}.json"
-                self.assertEqual(json.loads(codex_meta_path.read_text(encoding="utf-8")), codex_meta)
+                workspace = f"{Path.home()}/yolo/lastlook/{codex_id}/git"
+                self.assertEqual(json.loads(codex_meta_path.read_text(encoding="utf-8")),
+                                 {**codex_meta, "workspace": workspace})
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(argv, [
                     "/usr/bin/fake", "resume", "--no-daemon", codex_id, "--",
-                    f'{{"directories": ["~/git/lastlook"], "project": "lastlook"}}\n\n'
-                    f'Check tests\n\nSession metadata file: {codex_meta_path}',
+                    f'{{"directories": ["~/git/lastlook"], "project": "lastlook", "workspace": "{workspace}"}}\n\n'
+                    f'Check tests\n\nSession metadata file: {codex_meta_path}\n\n'
+                    + yolodesk_agent.workspace_instructions(workspace),
                 ])
+                self.assertIn(f"{workspace}/<repository> main\n", argv[-1])
+                self.assertEqual(local_sessions.prompt_title(argv[-1]), "Check tests")
+
+                # agy learns its ID only after the start, so it fills in the path itself.
+                yolodesk_agent.launch_session({
+                    "id": "7" * 32, "action": "start", "runtime": "antigravity",
+                    "prompt": "Check tests", "metadata": codex_meta,
+                })
+                _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
+                self.assertIn(f'"workspace": "{Path.home()}/yolo/lastlook/<Conversation ID>/git"}}\n\nCheck tests\n\n', argv[-1])
 
                 # A closed session's view reopens it with the typed message as its first prompt.
                 for runtime, tail in (

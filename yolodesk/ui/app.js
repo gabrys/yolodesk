@@ -3662,6 +3662,9 @@ function buildContinueSessionPrefix(meta) {
     `Continue the work from the ${runtimeLabel} session "${title}" (ID: ${id}).`,
     '',
     'Locate and read its local session transcript to recover full context, decisions, and current state.',
+    ...(meta.workspace ? [
+      `Its git worktrees, if it made any, are in ${meta.workspace}. Do not work in them: if you need its unmerged commits, start your own branch from its branch. Uncommitted changes exist only there.`,
+    ] : []),
   ].join('\n');
 }
 
@@ -3693,6 +3696,7 @@ function startContinueOrForkSession(session, mode) {
     fork_mode: mode,
     forked_at: forkedAt,
     ...(logTimestamp ? { log_timestamp: logTimestamp } : {}),
+    ...(typeof session.metadata?.workspace === 'string' ? { workspace: session.metadata.workspace } : {}),
   };
   const targetKey = normalizeProjectKey(targetProject.name);
   if (activeSessionProjectFilter() !== targetKey) {

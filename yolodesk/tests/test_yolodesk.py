@@ -2652,6 +2652,9 @@ class YolodeskTest(unittest.TestCase):
             ("git branch --show-current", "allow"), ("git branch -D x", None),
             ("git remote -v", "allow"), ("git remote add x y", None),
             ("git stash list", "allow"), ("git stash drop", None),
+            ("git worktree list", "allow"), ("git worktree add -b x /home/flynn/yolo/p/id/git/r main", "allow"),
+            ("git worktree add -B x /y main", "ask"), ("git worktree add -f /y x", "ask"),
+            ("git worktree add --force /y x", "ask"), ("git worktree remove /y", None),
             ("gh pr view 1", "allow"), ("gh pr list", "allow"), ("gh pr diff 1", "allow"), ("gh pr checks 1", "allow"),
             ("gh pr merge 1", None), ("gh run view 1 --log", "allow"), ("gh run list", "allow"), ("gh run rerun 1", None),
             ("gh issue view 1", "allow"), ("gh issue list", "allow"), ("gh api -X DELETE x", None),
@@ -2664,8 +2667,11 @@ class YolodeskTest(unittest.TestCase):
         for tool, arguments, expected in (
             ("rg", {"pattern": "x", "path": "/etc"}, "bundled-tool-grep"),
             ("Read", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
-            ("Edit", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
-            ("Write", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
+            ("Edit", {"file_path": "/home/flynn/git/repo/x"}, None),
+            ("Write", {"file_path": "/home/flynn/git/repo/x"}, None),
+            ("Read", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
+            ("Edit", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
+            ("Write", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
             ("Write", {"file_path": "/home/flynn/github/x"}, None),
             ("Read", {"file_path": "/home/flynn/.ssh/id_rsa"}, None),
         ):

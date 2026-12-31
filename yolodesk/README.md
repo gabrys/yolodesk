@@ -35,7 +35,9 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   another one. If nobody responds, the countdown denies such calls.
 - **Bundled rules.** Default rules ship in `bundled_rules.json`. Most cover common
   read-only commands, but some are broad: `docker *`, `sed *`,
-  `python3 -m unittest *` and read/write access to `/home/flynn/git`.
+  `python3 -m unittest *`, `git worktree add *` and read/write access to
+  `/home/flynn/yolo`, where sessions keep their worktrees. File tools can only
+  read the shared checkouts in `/home/flynn/git`; editing them there needs approval.
   Yolodesk never writes to that file; only updates change it.
   The Rules tab marks them as "bundled". Copy and edit one to add your own rule;
   the usual precedence applies.
