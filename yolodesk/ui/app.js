@@ -1658,9 +1658,9 @@ function trackHeaderHeight() {
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', trackHeaderHeight);
 else trackHeaderHeight();
 
-function renderRulesNav(sections, extra = '', ariaLabel = 'Rule sections') {
-  if (sections.length < 2 && !extra) return '';
-  return `<nav class="rules-nav" aria-label="${esc(ariaLabel)}">` +
+function renderRulesNav(sections, extra = '', ariaLabel = 'Rule sections', lead = '') {
+  if (sections.length < 2 && !extra && !lead) return '';
+  return `<nav class="rules-nav" aria-label="${esc(ariaLabel)}">` + lead +
     sections.map(([id, label]) =>
       `<button type="button" class="rules-nav-link" onclick="jumpToRuleSection('${id}')">${esc(label)}</button>`
     ).join('') + extra + `</nav>`;
@@ -1795,7 +1795,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), renderRulesExport() + scopeFilter);
+  ].filter(([, , n]) => n), renderRulesExport(), undefined, scopeFilter);
   return nav + html;
 }
 
