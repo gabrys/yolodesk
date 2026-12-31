@@ -223,9 +223,13 @@ class UiTest(unittest.TestCase):
             updateVmOnboarding();
             updateVmAuthCard();
             const accounts = document.getElementById("vm-auth-card");
+            const [refresh, done] = [...accounts.querySelectorAll(".setup-actions button")]
+                .map(button => button.getBoundingClientRect());
             const result = {
                 title: document.querySelector("#setup-onboarding h2")?.textContent,
                 visible: !accounts.hidden,
+                doneRightOfRefresh: done.left > refresh.right && done.top === refresh.top
+                    && done.height === refresh.height,
                 providers: [...accounts.querySelectorAll("#vm-auth-list strong")].map(el => el.textContent),
                 openrouter: Boolean(accounts.querySelector("#vm-or-details")),
                 git: Boolean(accounts.querySelector("#vm-git-details")),
@@ -234,7 +238,7 @@ class UiTest(unittest.TestCase):
                     "#vm-login-box .vm-login-log #vm-login-send-enter"
                 )),
             };
-            accounts.querySelector(".setup-actions button").click();
+            accounts.querySelector(".setup-actions .approve").click();
             result.nextTitle = document.querySelector("#setup-onboarding h2")?.textContent;
             result.hiddenAfterDone = accounts.hidden;
             result.projectForm = Boolean(document.getElementById("project-form"));
@@ -244,6 +248,7 @@ class UiTest(unittest.TestCase):
         self.assertEqual(view, {
             "title": "Configure accounts",
             "visible": True,
+            "doneRightOfRefresh": True,
             "providers": ["GitHub", "Claude Code", "Codex"],
             "openrouter": True,
             "git": True,

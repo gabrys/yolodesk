@@ -6888,7 +6888,10 @@ function vmAuthCardContentHtml(setup = false) {
   return `
     <div class="vm-head">
       <strong>Accounts</strong>
-      <button type="button" class="ghost" onclick="fetchVmAuth()">Refresh</button>
+      <div class="setup-actions">
+        <button type="button" class="ghost" onclick="fetchVmAuth()">Refresh</button>
+        ${setup ? '<button type="button" class="approve" onclick="finishVmSetupAccounts()">Done</button>' : ''}
+      </div>
     </div>
     <div id="vm-auth-list" class="vm-auth-list"></div>
     <details id="vm-or-details" class="vm-auth-list" ontoggle="if (this.open) fetchOpenrouter()">
@@ -6940,8 +6943,7 @@ function vmAuthCardContentHtml(setup = false) {
         <button type="button" class="approve" onclick="saveVmGitConfig(this)">Save</button>
       </div>
     </details>
-    <p id="vm-auth-msg" class="vm-msg" role="status"></p>
-    ${setup ? '<div class="setup-actions"><button type="button" class="approve" onclick="finishVmSetupAccounts()">Done</button></div>' : ''}`;
+    <p id="vm-auth-msg" class="vm-msg" role="status"></p>`;
 }
 
 function renderSetupView(app) {

@@ -560,7 +560,7 @@ class QemuOnboardingTests(unittest.TestCase):
         self._wait_for_title(browser, "Configure accounts")
         self.assertTrue(server.vm_status()["github_auth_saved"])
         self.assertTrue(browser.evaluate("document.getElementById('vm-login-box').hidden"))
-        browser.click("#vm-auth-card .setup-actions button", "Done")
+        browser.click("#vm-auth-card .setup-actions .approve", "Done")
         self._wait_for_title(browser, "Create your first project")
         self.assertEqual(
             server.guest("git config --global user.name; git config --global user.email"),
