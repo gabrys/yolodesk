@@ -789,8 +789,9 @@ function renderCallBody(req, target, key, meta = '') {
   // Inline code is part of the command; the code of a submitted script is not, so show both.
   const python = isPython(target);
   const body = (!python || target.script_id ? command : '') + (python ? renderPythonScript(target.python_script) : '');
-  const buttons = [copyBtn(key + '-cmd', info.copyLabel, info.copyText)];
-  if (python) buttons.push(copyBtn(key + '-py', 'Copy script', target.python_script));
+  const buttons = [python
+    ? copyBtn(key + '-py', 'Copy script', target.python_script)
+    : copyBtn(key + '-cmd', info.copyLabel, info.copyText)];
   if (target !== req) buttons.push(copyBtn(key + '-full', 'Copy full command', formatArgs(req)));
   return body + `<div class="copy-bar">${buttons.join('')}${meta ? `<div class="meta copy-meta">${meta}</div>` : ''}</div>`;
 }
