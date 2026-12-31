@@ -531,7 +531,8 @@ class QemuOnboardingTests(unittest.TestCase):
         exported = [{key: value for key, value in rule.items() if key != "recent_hits"} for rule in state["rules"]
                     if not rule.get("bundled")]
         self.assertTrue(exported)
-        self.assertCountEqual(json.loads(browser.evaluate("window.copiedText")), exported)
+        copied = [json.loads(line) for line in browser.evaluate("window.copiedText").splitlines()]
+        self.assertCountEqual(copied, exported)
         browser.click("#rules-export-dialog button", "Close")
         script, = state["scripts"]  # accepted earlier, and not part of the export
 

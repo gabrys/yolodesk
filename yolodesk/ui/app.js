@@ -1707,7 +1707,7 @@ function exportableRules() {
 
 function renderRulesExportButton() {
   if (!exportableRules().length) return '';
-  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="openRulesExport()" title="Choose rules to copy as JSON">Export rules</button>`;
+  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="openRulesExport()" title="Choose rules to copy as JSONL">Export rules</button>`;
 }
 
 // Offers the rules the scope filter shows, 12h ones included, except bundled ones.
@@ -1745,8 +1745,8 @@ function updateRulesExport() {
 }
 
 async function copyRulesExport() {
-  // Hit timestamps are of no use elsewhere.
-  await writeClipboard(JSON.stringify(selectedExportRules().map(({ recent_hits, ...rule }) => rule), null, 2));
+  // JSONL, one rule per line. Hit timestamps are of no use elsewhere.
+  await writeClipboard(selectedExportRules().map(({ recent_hits, ...rule }) => JSON.stringify(rule) + '\n').join(''));
   const button = document.querySelector('#rules-export-dialog .approve');
   button.textContent = 'Copied';
   button.disabled = true;

@@ -771,9 +771,12 @@ class UiTest(unittest.TestCase):
             groups = self.browser.evaluate(
                 "[...document.querySelectorAll('#rules-export-dialog label')].map(l => l.innerText.split(/\\s+/).join(' ').trim())")
             self.assertEqual(groups, ["Domains 1", "Commands 1"])
+            self.browser.click("#rules-export-dialog button", "Copy 2 rules")
+            lines = self.browser.evaluate("window.copiedText").splitlines()
+            self.assertEqual([json.loads(line)["id"] for line in lines], ["r3", "r1"])
             self.browser.evaluate("document.querySelector('#rules-export-dialog input').click()")
             self.browser.click("#rules-export-dialog button", "Copy 1 rule")
-            copied, = json.loads(self.browser.evaluate("window.copiedText"))
+            copied = json.loads(self.browser.evaluate("window.copiedText"))
             self.assertEqual(copied["id"], "r1")
             self.assertNotIn("recent_hits", copied)
             wait_for(lambda: self.browser.evaluate(
