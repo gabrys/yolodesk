@@ -1671,12 +1671,12 @@ async function revokeScript(id) {
   await fetchState();
 }
 
-// All rules, bundled and 12h ones included, for analysis elsewhere. Accepted
-// scripts are not rules and stay out.
-function renderRulesExport() {
-  if (!state.rules.length) return '';
-  copyTexts.set('rules-export', JSON.stringify(state.rules, null, 2));
-  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="copyText('rules-export', this)" title="Copy all rules as JSON, without accepted scripts">Copy JSON</button>`;
+// The rules the scope filter shows, bundled and 12h ones included, for analysis
+// elsewhere. Hit timestamps and accepted scripts stay out.
+function renderRulesExport(rules) {
+  if (!rules.length) return '';
+  copyTexts.set('rules-export', JSON.stringify(rules.map(({ recent_hits, ...rule }) => rule), null, 2));
+  return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="copyText('rules-export', this)" title="Copy ${ruleScopeFilter ? 'the filtered' : 'all'} rules as JSON, without accepted scripts">Copy JSON</button>`;
 }
 
 function renderAcceptedScripts(scripts) {
@@ -1795,7 +1795,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), renderRulesExport(), undefined, scopeFilter);
+  ].filter(([, , n]) => n), renderRulesExport(rules), undefined, scopeFilter);
   return nav + html;
 }
 

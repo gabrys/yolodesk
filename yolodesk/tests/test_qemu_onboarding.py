@@ -526,7 +526,8 @@ class QemuOnboardingTests(unittest.TestCase):
         browser.evaluate("writeClipboard = async text => { window.copiedText = text; }; null")
         browser.click(".rules-nav button", "Copy JSON")
         state = server.get("/api/ui/state")
-        self.assertEqual(json.loads(browser.evaluate("window.copiedText")), state["rules"])
+        exported = [{key: value for key, value in rule.items() if key != "recent_hits"} for rule in state["rules"]]
+        self.assertEqual(json.loads(browser.evaluate("window.copiedText")), exported)
         script, = state["scripts"]  # accepted earlier, and not part of the export
 
         # The script in a command links to its code here.
