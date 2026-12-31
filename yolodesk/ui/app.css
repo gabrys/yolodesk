@@ -308,13 +308,13 @@
   }
   .session-continue-pill button:hover { color: #ffa198; }
   .session-new-prompt-wrap { position: relative; }
-  /* In the prompt's bottom left corner, beside its last line. */
+  /* In the prompt's bottom right corner, beside its last line. */
   .session-file-btn {
-    position: absolute; left: 5px; bottom: 5px; width: 28px; height: 28px; padding: 0;
+    position: absolute; right: 5px; bottom: 5px; width: 28px; height: 28px; padding: 0;
     display: inline-flex; align-items: center; justify-content: center;
     border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .session-input .session-file-btn { left: 11px; bottom: 11px; }
+  .session-input .session-file-btn { right: 11px; bottom: 11px; }
   .session-file-btn:hover:enabled { background: #30363d; color: var(--text); }
   .session-file-btn:disabled, .session-prompt:disabled ~ .session-file-btn { opacity: 0.4; cursor: not-allowed; }
   .session-prompt:disabled ~ .session-file-btn { pointer-events: none; }
@@ -325,7 +325,7 @@
   .session-file-btn.uploading svg { animation: file-uploading 1s ease-in-out infinite alternate; }
   @keyframes file-uploading { to { opacity: 0.25; } }
   .session-create-btn {
-    position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
+    position: absolute; top: 50%; right: 38px; transform: translateY(-50%);
     display: none; align-items: center; justify-content: center;
     height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 5px;
     background: #21262d; color: var(--text); font-size: 12px; line-height: 1; cursor: pointer;
@@ -335,7 +335,7 @@
     display: inline-flex;
   }
   .session-launch-form.has-continue .session-new-prompt-wrap .session-prompt:placeholder-shown:enabled {
-    padding-right: 76px;
+    padding-right: 108px;
   }
   .session-overflow { position: relative; display: none; }
   .session-overflow[hidden] { display: none; }
@@ -723,7 +723,9 @@
   /* Terminal keys for touch devices; they only make sense, and only fit, while the prompt is empty. */
   .session-keys { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); display: none; gap: 4px; }
   .session-input .session-prompt:placeholder-shown:enabled ~ .session-keys { display: flex; }
-  .session-input .session-prompt:placeholder-shown:enabled { padding-right: 240px; }
+  .session-input .session-prompt:placeholder-shown:enabled { padding-right: 260px; }
+  /* The file button makes room for the keys while they are shown. */
+  .session-input .session-prompt:placeholder-shown:enabled ~ .session-file-btn { right: 232px; }
   /* Phones lack room for the hint beside the keys; the placeholder stays so :placeholder-shown works. */
   @media (max-width: 640px) { #session-input::placeholder { color: transparent; } }
   .session-keys button {
@@ -749,9 +751,10 @@
   }
   .session-reopen-key:hover { background: #30363d; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled ~ .session-reopen-key { display: block; }
-  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled { padding-right: 90px; }
+  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled { padding-right: 116px; }
+  #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:enabled ~ .session-file-btn { right: 88px; }
   .session-prompt {
-    display: block; width: 100%; padding: 8px 8px 8px 38px; border: 1px solid var(--border); border-radius: 6px;
+    display: block; width: 100%; padding: 8px 38px 8px 8px; border: 1px solid var(--border); border-radius: 6px;
     max-height: min(calc(10lh + 18px), 30dvh); overflow-y: auto; resize: none;
     background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 20px;
   }

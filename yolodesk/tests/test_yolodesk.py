@@ -3185,7 +3185,7 @@ class YolodeskTest(unittest.TestCase):
             )
             # Terminal-key padding applies only to the terminal input, not New session's prompt.
             self.assertIn(
-                ".session-input .session-prompt:placeholder-shown:enabled { padding-right: 240px; }",
+                ".session-input .session-prompt:placeholder-shown:enabled { padding-right: 260px; }",
                 page_html,
             )
             self.assertIn(
