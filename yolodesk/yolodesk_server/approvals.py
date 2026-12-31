@@ -268,7 +268,7 @@ class ApprovalHub:
                 or web_domain_error(tool, arguments)
             )
             subcommands: list[dict[str, Any]] = []
-            ask_rule_id: str | None = None  # the "ask" rule that queued this call
+            ask_rule_id: str | None = None  # the "ask" or "ask-allow" rule that queued this call
             if pre_deny:
                 status = "denied"
                 decision = {"status": status, "decided_at": now, "reason": pre_deny}

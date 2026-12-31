@@ -98,7 +98,9 @@ class Rule:
     id: str
     kind: str  # "tool" | "command_prefix" | "path_prefix" | "domain" | "exact"
     tool: str
-    action: str = "allow"  # "allow" | "deny" | "ask" (queue it, as if no rule matched)
+    # "allow" | "deny" | "ask" | "ask-allow". Both ask actions queue the call; if nobody
+    # responds, the UI denies it for "ask" and treats it as if no rule matched for "ask-allow".
+    action: str = "allow"
     prefix: str = ""
     mode: str = ""  # "ro" | "rw" for path_prefix rules
     arguments: dict[str, Any] | None = None
@@ -107,7 +109,7 @@ class Rule:
     hits: int = 0
     recent_hits: list[int] = field(default_factory=list)
     # deny rules: told to the agent instead of "Matched rule (...)";
-    # ask rules: the reason when the call is denied without another one.
+    # ask and ask-allow rules: the reason when the call is denied without another one.
     reason: str = ""
     # Where the rule applies: one project (by name), one session (by ID), or
     # everywhere when both are empty.
@@ -229,7 +231,7 @@ class Rule:
 
 
 # Which action wins between equally specific rules (highest first).
-_ACTION_PRIORITY = {"deny": 2, "allow": 1, "ask": 0}
+_ACTION_PRIORITY = {"deny": 3, "allow": 2, "ask": 1, "ask-allow": 0}
 
 BUILTIN_COMMAND_RULES = (
     Rule(
@@ -358,7 +360,7 @@ class RuleStore:
     ) -> Rule | None:
         """The most specific matching rule wins; on equal specificity a session
         rule beats a project rule, which beats one for everywhere, then deny
-        beats allow, allow beats ask, then the newest rule wins. So [deny `git *`]
+        beats allow, allow beats ask, ask beats ask-allow, then the newest rule wins. So [deny `git *`]
         + [allow `git status *`] allows `git status` but no other git command,
         and [allow `find *`] + [ask `find * -delete *`] queues only deletions."""
         builtin = _match_builtin_command_rule(tool, arguments)

@@ -2606,6 +2606,15 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(self._monitor("ask4", {"command": "qfind . -delete"})["status"], "approved")
         self.assertEqual(self._monitor("ask5", {"command": "qfind /etc -delete"})["status"], "pending")
 
+        # An ask-allow rule queues calls too; at equal specificity, ask wins over it.
+        _, updated = self._req("PUT", f"/api/ui/rules/{ask_id}", {"action": "ask-allow"})
+        self.assertEqual(updated["action"], "ask-allow")
+        r = self._monitor("ask6", {"command": "qfind /usr -delete"})
+        self.assertEqual((r["status"], r["ask_rule_id"]), ("pending", ask_id))
+        strict_id = add("qfind * -delete", "ask")
+        r = self._monitor("ask7", {"command": "qfind /opt -delete"})
+        self.assertEqual((r["status"], r["ask_rule_id"]), ("pending", strict_id))
+
     def test_bundled_rules(self) -> None:
         path = Path(self.tmp.name) / "with-bundled.json"
         before = BUNDLED_RULES_PATH.read_bytes()

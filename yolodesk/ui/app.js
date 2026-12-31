@@ -1070,8 +1070,8 @@ function renderReviewBox(review, autoHtml = '') {
 // next request takes its place, that one gets its own countdown, so a long
 // queue is decided one request at a time. Python scripts are auto-decided
 // only after a review (its verdict is applied); requests queued by an ask rule
-// are denied with that rule's reason; other requests are accepted for 12h
-// (exact call). Typing a reason cancels the shown request's
+// are denied with that rule's reason; other requests, including those queued by
+// an ask-allow rule, are accepted for 12h (exact call). Typing a reason cancels the shown request's
 // auto-decision for good.
 // The Android app (User-Agent token "yolodesk-app/<version>") defaults
 // auto-decide to off: its WebView may run in the background, unseen.
@@ -1167,8 +1167,9 @@ document.addEventListener('keydown', e => {
 function autoAction(req, target, subIndex) {
   if (!autoDecideEnabled || req.status !== 'pending') return null;
   const base = req.id + '#' + (subIndex === null ? '' : subIndex);
-  // An ask rule wants a person's consent: without one, the call is denied.
-  if (target.ask_rule_id) {
+  // An ask rule wants a person's consent: without one, the call is denied. So is a call
+  // whose rule is gone; only an ask-allow rule leaves it to the defaults below.
+  if (target.ask_rule_id && askRule(target)?.action !== 'ask-allow') {
     return { key: base + '@ask', reqId: req.id, subIndex, review: null,
              decision: 'denied', allowAlways: null, verb: 'Auto-deny' };
   }
@@ -1315,7 +1316,7 @@ async function startReview(id, subIndex = null) {
 function renderAskRule(target) {
   const rule = askRule(target);
   if (!rule) return '';
-  return `<div class="ask-rule">${actionBadge('ask')} Asking because of rule <a href="#rule-${esc(rule.id)}" class="rule-jump-link" onclick="jumpToRule('${esc(rule.id)}');return false;" title="Jump to rule">${esc(ruleDisplayLabel(rule))}</a></div>`;
+  return `<div class="ask-rule">${actionBadge(rule.action)} Asking because of rule <a href="#rule-${esc(rule.id)}" class="rule-jump-link" onclick="jumpToRule('${esc(rule.id)}');return false;" title="Jump to rule">${esc(ruleDisplayLabel(rule))}</a></div>`;
 }
 
 // One entry per decision the user has to make: {key, inputId, html}.
@@ -1451,8 +1452,9 @@ function actionBadge(action) {
   if (action === 'deny') {
     return `<span class="action-icon" title="deny" style="display:inline-flex;align-items:center;justify-content:center;font-size:13px">⛔</span>`;
   }
-  if (action === 'ask') {
-    return `<span class="action-icon" title="ask" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#d29922" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6a3 3 0 1 1 4.2 2.7C8.3 9.1 8 9.6 8 10.5M8 13.5v.01"/></svg></span>`;
+  if (action === 'ask' || action === 'ask-allow') {
+    const [title, color] = action === 'ask' ? ['ask, deny by default', '#d29922'] : ['ask, allow by default', '#3fb950'];
+    return `<span class="action-icon" title="${title}" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6a3 3 0 1 1 4.2 2.7C8.3 9.1 8 9.6 8 10.5M8 13.5v.01"/></svg></span>`;
   }
   return `<span class="action-icon" title="allow" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#3fb950" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg></span>`;
 }
@@ -1515,7 +1517,8 @@ function renderRuleCard(r, editable = false) {
         <div class="actions" style="margin-top:0">
           <select class="action-sel" id="edit-action-${esc(r.id)}" onchange="document.getElementById('edit-reason-${esc(r.id)}').hidden = this.value === 'allow'">
             <option value="allow" ${r.action === 'allow' ? 'selected' : ''}>allow</option>
-            <option value="ask" ${r.action === 'ask' ? 'selected' : ''}>ask</option>
+            <option value="ask" ${r.action === 'ask' ? 'selected' : ''}>ask, deny by default</option>
+            <option value="ask-allow" ${r.action === 'ask-allow' ? 'selected' : ''}>ask, allow by default</option>
             <option value="deny" ${r.action === 'deny' ? 'selected' : ''}>deny</option>
           </select>
           ${modeSel}

@@ -561,6 +561,31 @@ class UiTest(unittest.TestCase):
         self.assertEqual(self._saved_rules(), [])
         self.assertEqual(self.hub.get_request(request["id"])["status"], "pending")
 
+    def test_countdown_follows_the_ask_rule(self) -> None:
+        for action, verb, status in (("ask", "Auto-deny", "denied"), ("ask-allow", "Auto-accept", "approved")):
+            with self.subTest(action=action):
+                rule = self.hub.rules.add_rule(
+                    Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow"))
+                with self._rules_page():
+                    wait_for(lambda: self.browser.evaluate(
+                        "Boolean(document.querySelector('#rule-r1 button[aria-label=Edit]')?.checkVisibility())"),
+                        timeout=15, what="the rule", interval=0.05)
+                    self.browser.evaluate("document.querySelector('#rule-r1 button[aria-label=Edit]').click()")
+                    self.browser.evaluate(f"document.getElementById('edit-action-r1').value = {json.dumps(action)}")
+                    self.browser.click("button.approve", "Save")
+                    wait_for(lambda: self.hub.rules.list_rules()[0]["action"] == action,
+                             timeout=15, what="the action", interval=0.05)
+                    request = self._request(f"zed {action}")
+                    self.assertEqual((request["status"], request["ask_rule_id"]), ("pending", rule.id))
+                    self._wait_for_queue("the request")
+                    self.assertEqual(self.browser.evaluate("autoCurrent.verb"), verb)
+                    # Skip the wait for an idle operator and the countdown.
+                    self.browser.evaluate("autoCurrent.deadline = Date.now(), undefined")
+                    wait_for(lambda: self.hub.get_request(request["id"])["status"] == status,
+                             timeout=15, what=f"the request to be {status}", interval=0.05)
+                self.assertEqual(self.hub.get_request(request["id"])["decision"]["labels"][0], "lazy")
+                self.hub.rules.delete_rule(rule.id)
+
     def test_edit_rule_scope(self) -> None:
         self.hub.rules.add_rule(
             Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow", project="Alpha"))
