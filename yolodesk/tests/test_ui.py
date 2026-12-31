@@ -257,7 +257,7 @@ class UiTest(unittest.TestCase):
 
     def test_push_from_the_repositories_section(self) -> None:
         head = "a" * 40
-        checkout = {"branch": "main", "target": "main", "head": head, "ahead": 2, "behind": 0, "changed": 1}
+        checkout = {"supported": True, "target": "main", "head": head, "ahead": 2, "behind": 0, "changed": 1}
         vm_manager = mock.Mock()
         vm = vm_manager.get.return_value
         vm.hostname = "vm:default"
@@ -270,6 +270,8 @@ class UiTest(unittest.TestCase):
         vm.list_github_repos.return_value = []
         vm.repos_status.side_effect = lambda: {"vm_ready": True, "repos": [
             {"repo": "me/demo", "cloned": True, "state": "cloned", "error": "", "checkout": dict(checkout)},
+            {"repo": "me/other", "cloned": True, "state": "cloned", "error": "",
+             "checkout": {"target": "main", "supported": False}},
             {"repo": "me/late", "cloned": False, "state": "failed", "error": "No access", "checkout": None},
         ]}
         commits = [{"sha": sha, "author": "Me", "date": "2026-01-02T03:04:05Z", "subject": subject}
@@ -292,11 +294,12 @@ class UiTest(unittest.TestCase):
                 "(d => d?.open ? d.innerText : \"\")(document.getElementById(\"repo-push-dialog\"))"
             )) and text in now and now, timeout=10, what=f"the dialog with {text!r}")
 
-        shown = ["me/demo 2 commits ahead · 1 uncommitted Push… ×", "me/late clone failed↻ ×"]
+        shown = ["me/demo 2 commits ahead · 1 uncommitted Pull Push… ×", "me/late clone failed↻ ×",
+                 "me/other not on main ×"]
         wait_for(lambda: rows() == shown, timeout=15, what="the repositories")
         self.browser.click(".repo-row button", "Push…")
         text = dialog("Push to main")
-        for part in ("main → origin/main", "Add <b>push</b>", "Move the section", "1 uncommitted file will not"):
+        for part in ("Add <b>push</b>", "Move the section", "1 uncommitted file will not"):
             self.assertIn(part, text)
         self.browser.click("#repo-push-dialog button", "Push to main")
         dialog("remote: Protected branch")
@@ -308,9 +311,9 @@ class UiTest(unittest.TestCase):
         dialog("origin/main has 3 commits that this checkout lacks")
         self.assertTrue(self.browser.evaluate("document.querySelector(\"#repo-push-dialog .approve\").disabled"))
 
-        checkout["behind"] = 0
+        vm.pull_repo.side_effect = lambda repo: checkout.update(behind=0) or {"pulled": 3, "rebased": 2}
         vm.push_repo.side_effect = lambda *args: checkout.update(ahead=0)
-        self.browser.click("#repo-push-dialog button", "Check again")
+        self.browser.click("#repo-push-dialog button", "Pull")
         wait_for(lambda: self.browser.evaluate(
             "document.querySelector(\"#repo-push-dialog .approve\")?.disabled === false"),
             timeout=10, what="the second review")
@@ -318,7 +321,18 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
                  == "Pushed 2 commits of me/demo to main.", timeout=10, what="the message")
         self.assertFalse(self.browser.evaluate("document.getElementById(\"repo-push-dialog\").open"))
-        self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted ×")
+        self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted Pull ×")
+
+        for result, message in (
+            ({"pulled": 0, "rebased": 0}, "me/demo is already up to date."),
+            ({"pulled": 1, "rebased": 2}, "Pulled 1 commit into me/demo and rebased 2 local commits."),
+            (ValueError("No network"), "Could not pull me/demo: No network"),
+        ):
+            with self.subTest(message=message):
+                vm.pull_repo.side_effect = [result]
+                self.browser.click(".repo-row button", "Pull")
+                wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
+                         == message, timeout=10, what="the message")
 
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()

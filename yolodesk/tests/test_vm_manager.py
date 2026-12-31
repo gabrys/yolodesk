@@ -164,7 +164,7 @@ class CreateRepoTests(unittest.TestCase):
         self.commit(clone, "Second")
         head = self.commit(clone, "Third | with \"quotes\"")
         (clone / "new.txt").write_text("x")
-        expected = {"branch": "trunk", "target": "trunk", "head": head, "ahead": 2, "behind": 0, "changed": 1}
+        expected = {"supported": True, "target": "trunk", "head": head, "ahead": 2, "behind": 0, "changed": 1}
         self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"], expected)
         review = self.vm.review_repo("me/demo")
         self.assertEqual([c["subject"] for c in review.pop("commits")], ["Third | with \"quotes\"", "Second"])
@@ -187,6 +187,51 @@ class CreateRepoTests(unittest.TestCase):
         self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"]["behind"], 0)
         review = self.vm.review_repo("me/demo")
         self.assertEqual((review["ahead"], review["behind"]), (1, 1))
+
+    def test_pull_fast_forwards_or_rebases(self):
+        remote, clone, seed = self.clone_of_a_remote()
+        self.assertEqual(self.vm.pull_repo("me/demo"), {"pulled": 0, "rebased": 0})
+        (clone / "untracked.txt").write_text("x")
+        theirs = self.commit(seed, "Theirs")
+        self.git(seed, "push", "-q", str(remote), "trunk")
+        self.assertEqual(self.vm.pull_repo("me/demo"), {"pulled": 1, "rebased": 0})
+        self.assertEqual(self.git(clone, "rev-parse", "trunk"), theirs)
+
+        self.git(clone, "config", "user.name", "Me")
+        self.git(clone, "config", "user.email", "me@example.com")
+        (clone / "mine.txt").write_text("mine")
+        self.git(clone, "add", "mine.txt")
+        self.commit(clone, "Mine")
+        self.commit(seed, "Theirs again")
+        self.git(seed, "push", "-q", str(remote), "trunk")
+        (clone / "mine.txt").write_text("edited")
+        with self.assertRaisesRegex(ValueError, "uncommitted changes"):
+            self.vm.pull_repo("me/demo")
+        self.git(clone, "checkout", "-q", "mine.txt")
+        self.assertEqual(self.vm.pull_repo("me/demo"), {"pulled": 1, "rebased": 1})
+        self.assertEqual(self.git(clone, "log", "--format=%s"), "Mine\nTheirs again\nTheirs\nFirst")
+
+        # A conflict leaves the checkout as it was.
+        (seed / "mine.txt").write_text("theirs")
+        self.git(seed, "add", "mine.txt")
+        self.commit(seed, "Conflict")
+        self.git(seed, "push", "-q", str(remote), "trunk")
+        head = self.git(clone, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(ValueError, "nothing was changed"):
+            self.vm.pull_repo("me/demo")
+        self.assertEqual(self.git(clone, "symbolic-ref", "--short", "HEAD"), "trunk")
+        self.assertEqual(self.git(clone, "rev-parse", "HEAD"), head)
+        self.assertEqual((clone / "mine.txt").read_text(), "mine")
+
+    def test_other_branches_are_not_supported(self):
+        _, clone, _ = self.clone_of_a_remote()
+        self.git(clone, "checkout", "-q", "-b", "feature")
+        head = self.commit(clone, "On a branch")
+        self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"], {"target": "trunk", "supported": False})
+        for call in (lambda: self.vm.review_repo("me/demo"), lambda: self.vm.pull_repo("me/demo"),
+                     lambda: self.vm.push_repo("me/demo", head, "trunk")):
+            with self.assertRaisesRegex(ValueError, "not on trunk"):
+                call()
 
     def test_push_needs_the_reviewed_state(self):
         remote, clone, _ = self.clone_of_a_remote()

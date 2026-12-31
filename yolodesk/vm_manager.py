@@ -214,7 +214,8 @@ _AUTH_CREDENTIAL_FILES = (
 
 # Runs in the VM with a JSON request on stdin and prints a JSON answer. "status" describes
 # clones in ~/git without network access. "review" fetches one clone and lists the commits to
-# push. "push" sends the reviewed commit to the default branch, never by force.
+# push. "push" sends the reviewed commit to the default branch, never by force. "pull" fetches
+# and fast-forwards, or rebases local commits. Only clones on their default branch are supported.
 _REPO_SCRIPT = r"""
 import json, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -264,10 +265,11 @@ def checkout(path):
     head = output(path, "rev-parse", "--verify", "--quiet", "HEAD")
     if not target or not head:
         return None
+    if output(path, "symbolic-ref", "--quiet", "HEAD") != "refs/heads/" + target:
+        return {"target": target, "supported": False}
     ahead, behind = output(path, "rev-list", "--left-right", "--count", f"{head}...{TRACKING}{target}").split()
     return {
-        "branch": output(path, "symbolic-ref", "--quiet", "--short", "HEAD"), "target": target, "head": head,
-        "ahead": int(ahead), "behind": int(behind),
+        "target": target, "supported": True, "head": head, "ahead": int(ahead), "behind": int(behind),
         "changed": len(output(path, "status", "--porcelain").splitlines()),
     }
 
@@ -285,11 +287,18 @@ def status(repo):
     return found
 
 
-def review(path):
-    network(path, "fetch", "--quiet", "origin", timeout=60)
+def supported_checkout(path):
     found = checkout(path)
     if not found:
         sys.exit("The clone has no commits, or GitHub has no default branch for it.")
+    if not found["supported"]:
+        sys.exit(f"The checkout is not on {found['target']}.")
+    return found
+
+
+def review(path):
+    network(path, "fetch", "--quiet", "origin", timeout=60)
+    found = supported_checkout(path)
     log = output(path, "log", f"--max-count={MAX_COMMITS}", "--format=%h%x1f%an%x1f%cI%x1f%s",
                  f"{TRACKING}{found['target']}..{found['head']}")
     found["commits"] = [dict(zip(("sha", "author", "date", "subject"), line.split("\x1f", 3)))
@@ -297,8 +306,31 @@ def review(path):
     return found
 
 
+def pull(path):
+    supported_checkout(path)
+    network(path, "fetch", "--quiet", "origin", timeout=60)
+    found = supported_checkout(path)
+    upstream = TRACKING + found["target"]
+    if found["behind"] and not found["ahead"]:
+        network(path, "merge", "--quiet", "--ff-only", upstream, timeout=60)
+    elif found["behind"]:
+        if output(path, "status", "--porcelain", "--untracked-files=no"):
+            sys.exit("Local commits have to be rebased, but the checkout has uncommitted changes.")
+        try:
+            proc = git(path, "rebase", "--quiet", "--rebase-merges", upstream, timeout=60)
+            failed = proc.returncode != 0
+        except subprocess.TimeoutExpired:
+            failed = True
+        if failed:
+            # HEAD was on the branch before, so this rebase is the one started here.
+            git(path, "rebase", "--abort", timeout=30)
+            sys.exit(f"Could not rebase the local commits onto origin/{found['target']}, so nothing was changed. "
+                     "Rebase them by hand.")
+    return {"pulled": found["behind"], "rebased": found["ahead"] if found["behind"] else 0}
+
+
 def push(path, head, target):
-    if default_branch(path) != target:
+    if supported_checkout(path)["target"] != target:
         sys.exit("The default branch has changed. Check the commits again.")
     if git(path, "merge-base", "--is-ancestor", head, "HEAD").returncode:
         sys.exit("The checkout no longer has these commits. Check them again.")
@@ -319,6 +351,8 @@ else:
             sys.exit(f"~/git/{repo} is not a clone of {repo}.")
         if request["action"] == "review":
             answer = review(path)
+        elif request["action"] == "pull":
+            answer = pull(path)
         else:
             answer = push(path, request["head"], request["target"])
     except subprocess.TimeoutExpired:
@@ -1629,7 +1663,7 @@ class ManagedVM:
         return json.loads(proc.stdout.decode("utf-8", errors="replace"))
 
     def _run_repo_action(self, request: dict[str, Any], timeout: int) -> dict[str, Any]:
-        """Review or push one listed clone; a failure raises ValueError with git's message."""
+        """Review, pull or push one listed clone; a failure raises ValueError with git's message."""
         if self._state != "ready" or self._ssh_port is None:
             raise ValueError("VM must be running.")
         if request["repo"] not in self.get_repos():
@@ -1645,6 +1679,12 @@ class ManagedVM:
     def review_repo(self, repo: Any) -> dict[str, Any]:
         """Fetch a clone and return its checkout status, with the commits its default branch lacks."""
         return self._run_repo_action({"action": "review", "repo": repo}, timeout=100)
+
+    def pull_repo(self, repo: Any) -> dict[str, int]:
+        """Update a clone from GitHub; returns how many commits were pulled, and rebased onto them."""
+        result = self._run_repo_action({"action": "pull", "repo": repo}, timeout=200)
+        self.log(f"[repos] pulled {result['pulled']} commit(s) into {repo}")
+        return result
 
     def push_repo(self, repo: Any, head: Any, target: Any) -> None:
         """Push the reviewed commit `head` to the default branch `target`, without force."""

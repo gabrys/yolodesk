@@ -6249,9 +6249,9 @@ function countOf(n, noun) {
 // How the checkout of a clone differs from the default branch on GitHub.
 function renderRepoCheckout(checkout) {
   if (!checkout) return '';
-  const { ahead, behind, changed, branch, target } = checkout;
+  const { ahead, behind, changed, target, supported } = checkout;
+  if (!supported) return `not on ${esc(target)}`;
   const parts = [];
-  if (branch !== target) parts.push(`<span>${branch ? 'on ' + esc(branch) : 'detached HEAD'}</span>`);
   if (ahead) parts.push(`<span class="repo-ahead">${countOf(ahead, 'commit')} ahead</span>`);
   if (behind) parts.push(`<span title="As of the last fetch">${behind} behind</span>`);
   if (!ahead && !behind) parts.push('<span title="As of the last fetch">up to date</span>');
@@ -6277,6 +6277,7 @@ function updateVmReposCard() {
         <span class="repo-row-name">${esc(item.repo)}</span>
         <span class="repo-row-status">${renderVmRepoState(item) || renderRepoCheckout(item.checkout)}</span>
       </div>
+      ${item.checkout?.supported ? `<button type="button" class="ghost" onclick="pullRepo(${name})" aria-label="Pull ${esc(item.repo)}" ${reposPulling.has(item.repo) ? 'disabled' : ''}>${reposPulling.has(item.repo) ? 'Pulling…' : 'Pull'}</button>` : ''}
       ${item.checkout?.ahead ? `<button type="button" class="ghost" onclick="openRepoPush(${name})" aria-label="Push ${esc(item.repo)}">Push…</button>` : ''}
       <button type="button" class="repo-row-remove" onclick="removeVmRepo(${name})" title="Remove from the list; ~/git/${esc(item.repo)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
     </div>`;
@@ -6293,7 +6294,33 @@ function updateVmReposCard() {
   note.hidden = !note.textContent;
 }
 
-// The open push dialog: { repo, review, error, busy }, where busy is 'review', 'push' or ''.
+// Repositories being pulled from the list.
+const reposPulling = new Set();
+
+function pullResultMessage(repo, { pulled, rebased }) {
+  if (!pulled) return `${repo} is already up to date.`;
+  return `Pulled ${countOf(pulled, 'commit')} into ${repo}`
+    + (rebased ? ` and rebased ${countOf(rebased, 'local commit')}.` : '.');
+}
+
+async function pullRepo(repo) {
+  reposPulling.add(repo);
+  vmReposMsg = '';
+  updateVmReposCard();
+  try {
+    const data = await postRepoAction('pull', { repo });
+    vmReposMsg = pullResultMessage(repo, data);
+    vmReposMsgError = false;
+    applyVmRepos(data);
+  } catch (e) {
+    vmReposMsg = `Could not pull ${repo}: ${e.message}`;
+    vmReposMsgError = true;
+  }
+  reposPulling.delete(repo);
+  updateVmReposCard();
+}
+
+// The open push dialog: { repo, review, error, busy }, where busy is 'review', 'pull', 'push' or ''.
 let repoPush = null;
 
 function renderRepoPush() {
@@ -6305,14 +6332,13 @@ function renderRepoPush() {
   const { repo, review, error, busy } = repoPush;
   let body = '';
   if (review) {
-    const { ahead, behind, changed, branch, target, commits } = review;
-    body = `<p class="meta">${esc(branch || 'detached HEAD')} → origin/${esc(target)}</p>`
-      + (ahead ? `<ul class="repo-push-commits">${commits.map(c => `
+    const { ahead, behind, changed, target, commits } = review;
+    body = (ahead ? `<ul class="repo-push-commits">${commits.map(c => `
           <li><code>${esc(c.sha)}</code><span>${esc(c.subject)}<small>${esc(c.author)}, ${esc(fmtHumanTime(c.date))}</small></span></li>`).join('')}
         </ul>` : '<p>There are no commits to push.</p>')
       + (ahead > commits.length ? `<p class="meta">and ${ahead - commits.length} older</p>` : '')
       + (changed ? `<p class="meta">${countOf(changed, 'uncommitted file')} will not be pushed.</p>` : '')
-      + (behind ? `<p class="repo-push-error">origin/${esc(target)} has ${countOf(behind, 'commit')} that this checkout lacks. Rebase or merge first.</p>` : '');
+      + (behind ? `<p class="repo-push-error">origin/${esc(target)} has ${countOf(behind, 'commit')} that this checkout lacks. Pull first.</p>` : '');
   }
   if (busy === 'review') body = '<p class="meta" role="status">Fetching from GitHub…</p>';
   const canPush = review?.ahead && !review.behind && !busy && !error;
@@ -6322,8 +6348,9 @@ function renderRepoPush() {
     ${error ? `<p class="repo-push-error" role="alert">${esc(error)}</p>` : ''}
     <div class="vm-actions">
       ${review && !error ? `<button type="button" class="approve" onclick="pushRepo()" ${canPush ? '' : 'disabled'}>${busy === 'push' ? 'Pushing…' : `Push to ${esc(review.target)}`}</button>` : ''}
-      ${error || review?.behind ? `<button type="button" class="ghost" onclick="reviewRepoPush()" ${busy ? 'disabled' : ''}>Check again</button>` : ''}
-      <button type="button" class="ghost" onclick="closeRepoPush()">${busy === 'push' ? 'Close' : 'Cancel'}</button>
+      ${review?.behind && !error ? `<button type="button" class="ghost" onclick="pullRepoPush()" ${busy ? 'disabled' : ''}>${busy === 'pull' ? 'Pulling…' : 'Pull'}</button>` : ''}
+      ${error ? '<button type="button" class="ghost" onclick="reviewRepoPush()">Check again</button>' : ''}
+      <button type="button" class="ghost" onclick="closeRepoPush()">${busy === 'push' || busy === 'pull' ? 'Close' : 'Cancel'}</button>
     </div>`;
   if (!dialog.open) dialog.showModal();
 }
@@ -6364,6 +6391,27 @@ async function reviewRepoPush() {
   current.busy = '';
   if (repoPush === current) renderRepoPush();
   fetchVmRepos();
+}
+
+// Pulls from the dialog, then lists the commits again, as a rebase changes them.
+async function pullRepoPush() {
+  const current = repoPush;
+  current.busy = 'pull';
+  renderRepoPush();
+  try {
+    applyVmRepos(await postRepoAction('pull', { repo: current.repo }));
+  } catch (e) {
+    current.error = e.message;
+  }
+  current.busy = '';
+  if (repoPush !== current) {
+    if (current.error) {
+      vmReposMsg = `Could not pull ${current.repo}: ${current.error}`;
+      vmReposMsgError = true;
+      updateVmReposCard();
+    }
+  } else if (current.error) renderRepoPush();
+  else reviewRepoPush();
 }
 
 async function pushRepo() {

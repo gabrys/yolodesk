@@ -13,8 +13,8 @@ matches.
   system disk keeps the home directory, which is on a separate data disk.
 - **Projects.** A project groups GitHub repositories, which Yolodesk clones into
   `~/git/<owner>/<repo>` in the VM. The Projects tab shows how many commits each
-  clone is ahead of GitHub, and pushes them to the default branch once you have
-  seen the list.
+  clone is ahead of GitHub, pulls, and pushes to the default branch once you have
+  seen the commits. Clones must be on their default branch.
 - **Sessions.** Start, watch, type into, close and reopen agent sessions. They
   run in tmux, so they don't depend on an open browser tab.
 - **Approvals.** Agent hooks send tool calls to Yolodesk over AAP (Agent
