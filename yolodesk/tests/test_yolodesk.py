@@ -2763,6 +2763,8 @@ class YolodeskTest(unittest.TestCase):
             ("gh issue view 1", "allow"), ("gh issue list", "allow"), ("gh api -X DELETE x", None),
             ("docker ps -a", "allow"), ("docker images", "allow"), ("docker logs x", "allow"),
             ("docker compose up -d", "allow"),
+            ("cd /x", "allow"), ("ps aux", "allow"), ("free -h", "allow"), ("lscpu", "allow"), ("lspci -nn", "allow"),
+            ("nvidia-smi", "allow"), ("sha256sum x", "allow"),
         ):
             with self.subTest(command=command):
                 self.assertEqual(action(command), expected)
@@ -2777,10 +2779,22 @@ class YolodeskTest(unittest.TestCase):
             ("Write", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
             ("Write", {"file_path": "/home/flynn/github/x"}, None),
             ("Read", {"file_path": "/home/flynn/.ssh/id_rsa"}, None),
+            ("TaskOutput", {"task_id": "x"}, "bundled-tool-manage-task"),
+            ("ToolSearch", {"query": "x"}, "bundled-tool-toolsearch"),
         ):
             with self.subTest(tool=tool, arguments=arguments):
                 rule = store.match(tool, arguments)
                 self.assertEqual(rule and rule.id, expected)
+
+        directories = {"<workdir>": ["/w"], "<gitdir>": ["/g"]}
+        for command, expected in (
+            ("git -C /w/r grep x", "allow"), ("git -C /g grep x", "allow"), ("git -C /other grep x", "ask"),
+            ("git -C /g merge --ff-only x", "allow"), ("git -C /g merge x", "ask"),
+            ("git -C /other merge --ff-only x", "ask"),
+        ):
+            with self.subTest(command=command):
+                rule = store.match("Bash", {"command": command}, directories=directories)
+                self.assertEqual(rule and rule.action, expected)
 
         rules = store.list_rules()
         self.assertTrue(rules and all(r["bundled"] for r in rules))

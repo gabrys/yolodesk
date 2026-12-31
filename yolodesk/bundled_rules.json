@@ -15,8 +15,17 @@
   {"id": "bundled-sleep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sleep *"},
   {"id": "bundled-sed", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sed *"},
   {"id": "bundled-python-unittest", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -m unittest *"},
+  {"id": "bundled-cd", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "cd *"},
+  {"id": "bundled-ps", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ps *"},
+  {"id": "bundled-free", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "free *"},
+  {"id": "bundled-lscpu", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "lscpu *"},
+  {"id": "bundled-lspci", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "lspci *"},
+  {"id": "bundled-nvidia-smi", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "nvidia-smi *"},
+  {"id": "bundled-sha256sum", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sha256sum *"},
 
   {"id": "bundled-tool-grep", "kind": "tool", "tool": "grep", "action": "allow"},
+  {"id": "bundled-tool-manage-task", "kind": "tool", "tool": "manage_task", "action": "allow"},
+  {"id": "bundled-tool-toolsearch", "kind": "tool", "tool": "ToolSearch", "action": "allow"},
   {"id": "bundled-path-git", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/git/*", "mode": "ro"},
   {"id": "bundled-path-yolo", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/yolo/*", "mode": "rw"},
 
@@ -63,6 +72,9 @@
   {"id": "bundled-git-worktree-add-reset", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git -C /* worktree add * -B* *", "reason": "git worktree add -B resets an existing branch. Create a new branch with -b instead."},
   {"id": "bundled-git-worktree-add-f", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git -C /* worktree add * -f *", "reason": "git worktree add -f can check out a branch that another worktree uses. Create a new branch with -b instead."},
   {"id": "bundled-git-worktree-add-force", "kind": "command_prefix", "tool": "run", "action": "ask", "prefix": "git -C /* worktree add * --force *", "reason": "git worktree add --force can check out a branch that another worktree uses. Create a new branch with -b instead."},
+  {"id": "bundled-git-workdir-grep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <workdir>/* grep *"},
+  {"id": "bundled-git-gitdir-grep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <gitdir> grep *"},
+  {"id": "bundled-git-gitdir-merge-ff-only", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <gitdir> merge --ff-only *"},
 
   {"id": "bundled-gh-pr-view", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "gh pr view *"},
   {"id": "bundled-gh-pr-list", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "gh pr list *"},
