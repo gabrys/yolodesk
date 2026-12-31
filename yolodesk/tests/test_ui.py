@@ -865,6 +865,33 @@ class UiTest(unittest.TestCase):
                     wait_for(lambda: self._saved_rules() == [("zed *", project, "")],
                              timeout=15, what=f"the scope {label!r}", interval=0.05)
 
+    def test_hide_bundled_rules(self) -> None:
+        bundled = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bundled.json"
+        bundled.write_text(json.dumps([
+            {"id": "b1", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ls *"}]))
+        self.hub.rules = RuleStore(self.hub.rules.path, bundled)
+        self.hub.rules.add_rule(
+            Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow", project="Alpha"))
+        shown = "[...document.querySelectorAll(\".rule-card\")].map(c => c.id).sort()"
+        toggle = "document.getElementById(\"show-bundled-rules\")"
+        with self._rules_page():
+            wait_for(lambda: self.browser.evaluate(shown) == ["rule-b1", "rule-r1"], timeout=15, what="all rules")
+            self.assertTrue(self.browser.evaluate(f"{toggle}.checked"))
+            self.browser.evaluate(f"{toggle}.click()")
+            self.assertEqual(self.browser.evaluate(shown), ["rule-r1"])
+            # Bundled rules apply everywhere, so nothing is left there.
+            self.browser.evaluate("setRuleScopeFilter(\"all\")")
+            self.assertEqual(self.browser.evaluate(shown), [])
+            self.assertIn("No rules match", self.browser.evaluate("document.querySelector(\".empty\").textContent"))
+        with self._rules_page():  # the choice is kept
+            wait_for(lambda: self.browser.evaluate(shown) == ["rule-r1"], timeout=15, what="only the own rule")
+            # A link to a hidden bundled rule shows it.
+            self.browser.evaluate("jumpToRule(\"b1\")")
+            self.assertEqual(self.browser.evaluate(shown), ["rule-b1", "rule-r1"])
+            self.browser.evaluate(f"{toggle}.click()")
+            self.browser.evaluate(f"{toggle}.click()")
+            self.assertEqual(self.browser.evaluate(shown), ["rule-b1", "rule-r1"])
+
     def test_export_rules_dialog(self) -> None:
         bundled = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bundled.json"
         bundled.write_text(json.dumps([

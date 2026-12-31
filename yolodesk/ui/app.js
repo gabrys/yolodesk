@@ -557,6 +557,7 @@ function clearHistoryFilter() {
 function jumpToRule(ruleId) {
   historyRuleFilter = null;
   ruleScopeFilter = '';
+  if (state.rules.some(r => r.id === ruleId && r.bundled)) showBundledRules = true;
   highlightedRuleId = ruleId;
   setTab('live');
   const el = document.getElementById('rule-' + ruleId);
@@ -1779,8 +1780,22 @@ function renderRuleScopeFilter() {
     `<option value="${esc(value)}" ${value === ruleScopeFilter ? 'selected' : ''}>${esc(label)}</option>`).join('') + `</select>`;
 }
 
+const SHOW_BUNDLED_RULES_KEY = 'yolodesk:show-bundled-rules';
+let showBundledRules = prefGet(SHOW_BUNDLED_RULES_KEY) !== '0';
+
+function setShowBundledRules(show) {
+  showBundledRules = show;
+  prefSet(SHOW_BUNDLED_RULES_KEY, show ? '1' : '0');
+  render();
+}
+
+function renderBundledRulesToggle() {
+  if (!state.rules.some(r => r.bundled)) return '';
+  return `<label class="auto-toggle" title="Show the rules shipped with Yolodesk"><input type="checkbox" id="show-bundled-rules" onchange="setShowBundledRules(this.checked)" ${showBundledRules ? 'checked' : ''}>Bundled</label>`;
+}
+
 function filteredRules() {
-  return state.rules.filter(r => !ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter);
+  return state.rules.filter(r => (showBundledRules || !r.bundled) && (!ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter));
 }
 
 // The sections of the Rules tab.
@@ -1858,6 +1873,7 @@ function renderRules() {
     }).join('') + `</section>`;
   }
   if (scripts.length) html += renderAcceptedScripts(scripts);
+  if (!html) html = '<div class="empty">No rules match the filters.</div>';
   const nav = renderRulesNav([
     ['rules-tools', 'Tools', toolPills.length],
     ['rules-paths', 'Paths', pathRules.length],
@@ -1865,7 +1881,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), undefined, undefined, scopeFilter + renderRulesExportButton());
+  ].filter(([, , n]) => n), undefined, undefined, scopeFilter + renderBundledRulesToggle() + renderRulesExportButton());
   return nav + html;
 }
 

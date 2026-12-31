@@ -47,7 +47,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   `git -C` commands are allowed and the rest ask, as do commands that need no
   repository, such as `git clone` and `git config --global`.
   Yolodesk never writes to that file; only updates change it.
-  The Rules tab marks them as "bundled". Copy and edit one to add your own rule;
+  The Rules tab marks them as "bundled" and can hide them. Copy and edit one to add your own rule;
   the usual precedence applies.
 - **A safe shell subset.** Commands are parsed but never evaluated. Chains,
   pipelines and `2>&1` are supported. Loops, substitutions, heredocs, file
