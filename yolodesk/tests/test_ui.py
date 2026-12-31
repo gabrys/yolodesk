@@ -541,6 +541,41 @@ class UiTest(unittest.TestCase):
             " && sessionStorage.length === 0 && Boolean(document.querySelector(\"#setup-onboarding h2\"))"),
             timeout=15, what="the setup")
 
+    def test_new_sessions_come_first_in_the_preview(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        orders = self.browser.evaluate("""(() => {
+            window.fetch = () => new Promise(() => {});  // no poll replaces the state below
+            stopSessionsGrid();
+            const grid = document.createElement("div");
+            grid.innerHTML = "<div class='session-grid-body'></div>";
+            document.body.append(grid);
+            const now = Date.now();
+            const live = (name, age) => ({ runtime: "claude", session_id: name, name, cwd: "~/x", metadata: {},
+                status: "", hostname: "vm", tmux_pane: "%" + name, activity: "working", updated_at: now / 1000 - age });
+            const starting = name => ({ id: name, action: "start", runtime: "claude", name, cwd: "~/x", metadata: {},
+                session_id: null, tmux_pane: null, created_at: now, pending: true });
+            const orders = [];
+            const show = (pending, sessions) => {
+                pendingSessions = pending;
+                sessionReport = { reported_at: now / 1000, sessions };
+                renderSessionsGrid(grid);
+                const byElement = new Map([...sessionGridState.tiles.values()].map(t => [t.el, t.session.name]));
+                orders.push([...grid.querySelectorAll(".session-grid-tile")].map(el => byElement.get(el)).join(" "));
+            };
+            show([], [live("a", 10), live("b", 20)]);
+            show([starting("c")], [live("a", 10), live("b", 20)]);
+            // Reported now, and less recently active than the others: it keeps its place.
+            show([], [live("a", 10), live("b", 5), { ...live("c", 30), launch_id: "c" }]);
+            show([starting("e"), starting("d")], [live("a", 10), live("b", 5), live("c", 30)]);
+            show([starting("e")], [live("a", 10), live("c", 30)]);
+            stopSessionsGrid();
+            grid.remove();
+            return orders;
+        })()""")
+        self.assertEqual(orders, ["a b", "c a b", "c a b", "e d c a b", "e c a"])
+
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))

@@ -2970,11 +2970,11 @@ function renderSessionsGrid(gridEl) {
     tile.statusEl.textContent = 'Loading preview…';
     added = true;
   }
-  // Keep existing tiles in place so they don't jump while watching; append new ones.
-  const nextOrder = gridState.order.filter(key => byKey.has(key));
-  for (const key of byKey.keys()) {
-    if (!nextOrder.includes(key)) nextOrder.push(key);
-  }
+  // Put new tiles first, like the session list; existing ones keep their relative order while watching.
+  const nextOrder = [
+    ...[...byKey.keys()].filter(key => !gridState.order.includes(key)),
+    ...gridState.order.filter(key => byKey.has(key)),
+  ];
   for (const [key, tile] of [...gridState.tiles.entries()]) {
     if (!byKey.has(key)) {
       tile.resizeObserver?.disconnect();
@@ -2998,7 +2998,7 @@ function renderSessionsGrid(gridEl) {
   }
   emptyEl?.remove();
   body.dataset.count = String(nextOrder.length);
-  for (const key of nextOrder) {
+  for (const [index, key] of nextOrder.entries()) {
     const session = byKey.get(key);
     let tile = gridState.tiles.get(key);
     if (!tile) {
@@ -3029,7 +3029,7 @@ function renderSessionsGrid(gridEl) {
         headMarkup: '',
       };
       gridState.tiles.set(key, tile);
-      body.appendChild(article);
+      body.insertBefore(article, body.children[index] || null);
     }
     tile.session = session;
     updateGridTileHeader(tile, session);
