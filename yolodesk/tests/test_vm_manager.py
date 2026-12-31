@@ -188,40 +188,22 @@ class CreateRepoTests(unittest.TestCase):
         review = self.vm.review_repo("me/demo")
         self.assertEqual((review["ahead"], review["behind"]), (1, 1))
 
-    def test_pull_fast_forwards_or_rebases(self):
+    def test_pull_only_fast_forwards(self):
         remote, clone, seed = self.clone_of_a_remote()
-        self.assertEqual(self.vm.pull_repo("me/demo"), {"pulled": 0, "rebased": 0})
-        (clone / "untracked.txt").write_text("x")
+        self.vm.pull_repo("me/demo")
         theirs = self.commit(seed, "Theirs")
         self.git(seed, "push", "-q", str(remote), "trunk")
-        self.assertEqual(self.vm.pull_repo("me/demo"), {"pulled": 1, "rebased": 0})
+        self.vm.pull_repo("me/demo")
         self.assertEqual(self.git(clone, "rev-parse", "trunk"), theirs)
 
-        self.git(clone, "config", "user.name", "Me")
-        self.git(clone, "config", "user.email", "me@example.com")
-        (clone / "mine.txt").write_text("mine")
-        self.git(clone, "add", "mine.txt")
-        self.commit(clone, "Mine")
+        # Even where git is configured to rebase, local commits are left alone.
+        self.git(clone, "config", "pull.rebase", "true")
+        mine = self.commit(clone, "Mine")
         self.commit(seed, "Theirs again")
         self.git(seed, "push", "-q", str(remote), "trunk")
-        (clone / "mine.txt").write_text("edited")
-        with self.assertRaisesRegex(ValueError, "uncommitted changes"):
+        with self.assertRaisesRegex(ValueError, "fast-forward"):
             self.vm.pull_repo("me/demo")
-        self.git(clone, "checkout", "-q", "mine.txt")
-        self.assertEqual(self.vm.pull_repo("me/demo"), {"pulled": 1, "rebased": 1})
-        self.assertEqual(self.git(clone, "log", "--format=%s"), "Mine\nTheirs again\nTheirs\nFirst")
-
-        # A conflict leaves the checkout as it was.
-        (seed / "mine.txt").write_text("theirs")
-        self.git(seed, "add", "mine.txt")
-        self.commit(seed, "Conflict")
-        self.git(seed, "push", "-q", str(remote), "trunk")
-        head = self.git(clone, "rev-parse", "HEAD")
-        with self.assertRaisesRegex(ValueError, "nothing was changed"):
-            self.vm.pull_repo("me/demo")
-        self.assertEqual(self.git(clone, "symbolic-ref", "--short", "HEAD"), "trunk")
-        self.assertEqual(self.git(clone, "rev-parse", "HEAD"), head)
-        self.assertEqual((clone / "mine.txt").read_text(), "mine")
+        self.assertEqual(self.git(clone, "rev-parse", "trunk"), mine)
 
     def test_other_branches_are_not_supported(self):
         _, clone, _ = self.clone_of_a_remote()

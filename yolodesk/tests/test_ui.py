@@ -311,9 +311,9 @@ class UiTest(unittest.TestCase):
         dialog("origin/main has 3 commits that this checkout lacks")
         self.assertTrue(self.browser.evaluate("document.querySelector(\"#repo-push-dialog .approve\").disabled"))
 
-        vm.pull_repo.side_effect = lambda repo: checkout.update(behind=0) or {"pulled": 3, "rebased": 2}
+        checkout["behind"] = 0
         vm.push_repo.side_effect = lambda *args: checkout.update(ahead=0)
-        self.browser.click("#repo-push-dialog button", "Pull")
+        self.browser.click("#repo-push-dialog button", "Check again")
         wait_for(lambda: self.browser.evaluate(
             "document.querySelector(\"#repo-push-dialog .approve\")?.disabled === false"),
             timeout=10, what="the second review")
@@ -324,8 +324,7 @@ class UiTest(unittest.TestCase):
         self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted Pull ×")
 
         for result, message in (
-            ({"pulled": 0, "rebased": 0}, "me/demo is already up to date."),
-            ({"pulled": 1, "rebased": 2}, "Pulled 1 commit into me/demo and rebased 2 local commits."),
+            (None, "Pulled me/demo."),
             (ValueError("No network"), "Could not pull me/demo: No network"),
         ):
             with self.subTest(message=message):

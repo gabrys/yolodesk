@@ -214,8 +214,8 @@ _AUTH_CREDENTIAL_FILES = (
 
 # Runs in the VM with a JSON request on stdin and prints a JSON answer. "status" describes
 # clones in ~/git without network access. "review" fetches one clone and lists the commits to
-# push. "push" sends the reviewed commit to the default branch, never by force. "pull" fetches
-# and fast-forwards, or rebases local commits. Only clones on their default branch are supported.
+# push. "push" sends the reviewed commit to the default branch, never by force. "pull" only
+# fast-forwards. Only clones on their default branch are supported.
 _REPO_SCRIPT = r"""
 import json, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -307,26 +307,9 @@ def review(path):
 
 
 def pull(path):
-    supported_checkout(path)
-    network(path, "fetch", "--quiet", "origin", timeout=60)
-    found = supported_checkout(path)
-    upstream = TRACKING + found["target"]
-    if found["behind"] and not found["ahead"]:
-        network(path, "merge", "--quiet", "--ff-only", upstream, timeout=60)
-    elif found["behind"]:
-        if output(path, "status", "--porcelain", "--untracked-files=no"):
-            sys.exit("Local commits have to be rebased, but the checkout has uncommitted changes.")
-        try:
-            proc = git(path, "rebase", "--quiet", "--rebase-merges", upstream, timeout=60)
-            failed = proc.returncode != 0
-        except subprocess.TimeoutExpired:
-            failed = True
-        if failed:
-            # HEAD was on the branch before, so this rebase is the one started here.
-            git(path, "rebase", "--abort", timeout=30)
-            sys.exit(f"Could not rebase the local commits onto origin/{found['target']}, so nothing was changed. "
-                     "Rebase them by hand.")
-    return {"pulled": found["behind"], "rebased": found["ahead"] if found["behind"] else 0}
+    target = supported_checkout(path)["target"]
+    network(path, "pull", "--quiet", "--ff-only", "origin", target, timeout=90)
+    return {}
 
 
 def push(path, head, target):
@@ -1680,11 +1663,10 @@ class ManagedVM:
         """Fetch a clone and return its checkout status, with the commits its default branch lacks."""
         return self._run_repo_action({"action": "review", "repo": repo}, timeout=100)
 
-    def pull_repo(self, repo: Any) -> dict[str, int]:
-        """Update a clone from GitHub; returns how many commits were pulled, and rebased onto them."""
-        result = self._run_repo_action({"action": "pull", "repo": repo}, timeout=200)
-        self.log(f"[repos] pulled {result['pulled']} commit(s) into {repo}")
-        return result
+    def pull_repo(self, repo: Any) -> None:
+        """Fast-forward a clone to its default branch on GitHub."""
+        self._run_repo_action({"action": "pull", "repo": repo}, timeout=130)
+        self.log(f"[repos] pulled {repo}")
 
     def push_repo(self, repo: Any, head: Any, target: Any) -> None:
         """Push the reviewed commit `head` to the default branch `target`, without force."""
