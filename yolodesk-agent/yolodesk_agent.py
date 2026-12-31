@@ -579,14 +579,14 @@ def format_initial_prompt(prompt, metadata, metadata_path=None, self_save_metada
         if prompt:
             instruction = (
                 "Before responding, save the exact JSON object from the first line above "
-                "to this session's metadata file, replacing <Conversation ID> with your "
+                "to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your "
                 "Conversation ID from user_information. You can also read this file later "
                 "to check updated session metadata."
             )
         else:
             instruction = (
                 "Save the exact JSON object from the first line above to this session's "
-                "metadata file, replacing <Conversation ID> with your Conversation ID from "
+                "metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your Conversation ID from "
                 "user_information, then reply briefly that you are ready. You can also read "
                 "this file later to check updated session metadata."
             )

@@ -660,7 +660,7 @@ class CustomDirectoryTests(unittest.TestCase):
                     f'--prompt-interactive={{"hidden": true, "source": "cron"}}\n\nCheck logs\n\n'
                     f'Session metadata file: {meta_dir}/<Conversation ID>.json\n'
                     "Before responding, save the exact JSON object from the first line above "
-                    "to this session's metadata file, replacing <Conversation ID> with your "
+                    "to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your "
                     "Conversation ID from user_information. You can also read this file later "
                     "to check updated session metadata.",
                 ])
@@ -679,7 +679,7 @@ class CustomDirectoryTests(unittest.TestCase):
                     f'--prompt-interactive={{"project_name": "demo"}}\n\n'
                     f'Session metadata file: {meta_dir}/<Conversation ID>.json\n'
                     "Save the exact JSON object from the first line above to this session's "
-                    "metadata file, replacing <Conversation ID> with your Conversation ID from "
+                    "metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your Conversation ID from "
                     "user_information, then reply briefly that you are ready. You can also read "
                     "this file later to check updated session metadata.",
                 ])
