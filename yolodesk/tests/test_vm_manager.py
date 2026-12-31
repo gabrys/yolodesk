@@ -122,13 +122,89 @@ class CreateRepoTests(unittest.TestCase):
         self.vm.save_repos(["me/a", "me/b", "me/c", "me/d", "me/e"])
         origins = {"me/a": "https://github.com/Me/a.git", "me/b": "git@github.com:me/b.git",
                    "me/c": "https://github.com/you/c", "me/d": ""}
-        with patch.object(self.vm, "_remote", side_effect=self.fake_remote(json.dumps(origins).encode())):
+        home = Path(self.tmp.name) / "home"
+        for repo, url in origins.items():
+            subprocess.run(["git", "init", "-q", str(home / "git" / repo)], check=True)
+            if url:
+                subprocess.run(["git", "-C", str(home / "git" / repo), "remote", "add", "origin", url], check=True)
+        with patch.object(self.vm, "_remote", side_effect=self.run_locally(home)):
             items = {item["repo"]: item for item in self.vm.repos_status()["repos"]}
         self.assertEqual({name: item["state"] for name, item in items.items()}, {
             "me/a": "cloned", "me/b": "cloned", "me/c": "failed", "me/d": "failed", "me/e": "pending"})
         self.assertEqual(items["me/c"]["error"], "~/git/me/c is a clone of you/c")
         self.assertTrue(items["me/a"]["cloned"])
         self.assertFalse(items["me/c"]["cloned"])
+
+    def git(self, path, *args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Me", "-c", "user.email=me@example.com", "-C", str(path), *args],
+            capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, path, subject):
+        self.git(path, "commit", "-q", "--allow-empty", "-m", subject)
+        return self.git(path, "rev-parse", "HEAD")
+
+    def clone_of_a_remote(self):
+        """Clones me/demo, from a bare repository standing in for GitHub; its default branch is trunk."""
+        home = Path(self.tmp.name) / "home"
+        remote = Path(self.tmp.name) / "github/me/demo.git"
+        clone = home / "git/me/demo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "trunk", str(remote)], check=True)
+        seed = Path(self.tmp.name) / "seed"
+        subprocess.run(["git", "init", "-q", "-b", "trunk", str(seed)], check=True)
+        self.commit(seed, "First")
+        self.git(seed, "push", "-q", str(remote), "trunk")
+        subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True)
+        self.vm.save_repos(["me/demo"])
+        self.enterContext(patch.object(self.vm, "_remote", side_effect=self.run_locally(home)))
+        return remote, clone, seed
+
+    def test_reviewed_commits_are_pushed_to_the_default_branch(self):
+        remote, clone, _ = self.clone_of_a_remote()
+        self.commit(clone, "Second")
+        head = self.commit(clone, "Third | with \"quotes\"")
+        (clone / "new.txt").write_text("x")
+        expected = {"branch": "trunk", "target": "trunk", "head": head, "ahead": 2, "behind": 0, "changed": 1}
+        self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"], expected)
+        review = self.vm.review_repo("me/demo")
+        self.assertEqual([c["subject"] for c in review.pop("commits")], ["Third | with \"quotes\"", "Second"])
+        self.assertEqual(review, expected)
+        # A commit made after the review stays behind.
+        self.commit(clone, "Not reviewed")
+        self.vm.push_repo("me/demo", head, "trunk")
+        self.assertEqual(self.git(remote, "rev-parse", "trunk"), head)
+        self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"]["ahead"], 1)
+
+    def test_push_never_overwrites_newer_commits(self):
+        remote, clone, seed = self.clone_of_a_remote()
+        head = self.commit(clone, "Mine")
+        theirs = self.commit(seed, "Theirs")
+        self.git(seed, "push", "-q", str(remote), "trunk")
+        with self.assertRaisesRegex(ValueError, "rejected"):
+            self.vm.push_repo("me/demo", head, "trunk")
+        self.assertEqual(self.git(remote, "rev-parse", "trunk"), theirs)
+        # Only the review fetches, so only it sees them.
+        self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"]["behind"], 0)
+        review = self.vm.review_repo("me/demo")
+        self.assertEqual((review["ahead"], review["behind"]), (1, 1))
+
+    def test_push_needs_the_reviewed_state(self):
+        remote, clone, _ = self.clone_of_a_remote()
+        first = self.git(remote, "rev-parse", "trunk")
+        head = self.commit(clone, "Dropped later")
+        self.git(clone, "reset", "-q", "--hard", first)
+        for args, error in (
+            (("me/demo", head, "trunk"), "no longer has these commits"),
+            (("me/demo", first, "main"), "default branch has changed"),
+            (("me/demo", "--force", "trunk"), "Invalid commit"),
+            (("me/other", head, "trunk"), "Unknown repository"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.vm.push_repo(*args)
+        self.assertEqual(self.git(remote, "rev-parse", "trunk"), first)
+        self.git(clone, "remote", "set-url", "origin", "https://github.com/you/demo")
+        with self.assertRaisesRegex(ValueError, "is not a clone of me/demo"):
+            self.vm.review_repo("me/demo")
 
     def test_clone_error_is_reported_until_the_next_sync(self):
         self.vm.save_repos(["me/demo"])

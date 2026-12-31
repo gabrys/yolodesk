@@ -63,7 +63,10 @@ function setTab(tab, push = true) {
   }
   clearSessionSelection();
   stopSessionsGrid();
-  if (tab !== 'projects') clearProjectRepoSuggestions();
+  if (tab !== 'projects') {
+    clearProjectRepoSuggestions();
+    if (repoPush) closeRepoPush();
+  }
   if (tab !== 'sessions') closeSessionOverflow();
   if (tab !== 'vm') closeVmTerminal();
   // Grid or list is a remembered view, not a place: it has no URL or history entry of its own.
@@ -1147,6 +1150,7 @@ for (const ev of ['mousemove', 'mousedown', 'wheel', 'keydown', 'touchstart']) {
 // shown request, i.e. 12h for plain requests, once for Python scripts.
 document.addEventListener('keydown', e => {
   if (e.code !== 'KeyA' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (document.querySelector('dialog[open]')) return; // the request is behind it
   if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
   const accept = document.querySelector('#queue-content button.approve');
   if (!accept) return;
@@ -5173,7 +5177,12 @@ function renderProjectsView(app) {
         </div>
         <div id="projects-form-host"></div>
         <div id="projects-list"></div>
-        <p id="vm-repos-msg" class="vm-msg" role="status"></p>
+        <section id="vm-repos-card" aria-labelledby="vm-repos-title" hidden>
+          <h2 id="vm-repos-title" class="panel-title">Repositories</h2>
+          <div id="vm-repos-list" class="card"></div>
+          <p id="vm-repos-note" class="meta" hidden></p>
+          <p id="vm-repos-msg" class="vm-msg" role="status"></p>
+        </section>
       </div>`;
     renderProjectForm();
     fetchKnownHosts();
@@ -6147,7 +6156,7 @@ function applyVmRepos(data) {
   vmRepos = data;
   clearTimeout(vmReposPollTimer);
   vmReposPollTimer = null;
-  if (['projects', 'setup', 'vm'].includes(activeTab) && (data.repos || []).some(r => r.state === 'cloning')) {
+  if (['projects', 'setup'].includes(activeTab) && (data.repos || []).some(r => r.state === 'cloning')) {
     vmReposPollTimer = setTimeout(fetchVmRepos, 3000);
   }
   updateVmReposCard();
@@ -6233,24 +6242,152 @@ function renderVmRepoState(item) {
       : `<button type="button" onclick="retryVmRepos()" title="Clone again" aria-label="Clone ${esc(item.repo)} again">↻</button>`);
 }
 
-// The list is on the VM tab only; the message is on the Projects tab too, for a retry there.
+function countOf(n, noun) {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+// How the checkout of a clone differs from the default branch on GitHub.
+function renderRepoCheckout(checkout) {
+  if (!checkout) return '';
+  const { ahead, behind, changed, branch, target } = checkout;
+  const parts = [];
+  if (branch !== target) parts.push(`<span>${branch ? 'on ' + esc(branch) : 'detached HEAD'}</span>`);
+  if (ahead) parts.push(`<span class="repo-ahead">${countOf(ahead, 'commit')} ahead</span>`);
+  if (behind) parts.push(`<span title="As of the last fetch">${behind} behind</span>`);
+  if (!ahead && !behind) parts.push('<span title="As of the last fetch">up to date</span>');
+  if (changed) parts.push(`<span>${changed} uncommitted</span>`);
+  return parts.join('<span aria-hidden="true"> · </span>');
+}
+
+// The VM's repositories, on the Projects tab.
 function updateVmReposCard() {
+  const card = document.getElementById('vm-repos-card');
+  if (!card) return;
+  card.hidden = !vmRepos;
   const msgEl = document.getElementById('vm-repos-msg');
-  if (msgEl) {
-    msgEl.textContent = vmReposMsg;
-    msgEl.className = 'vm-msg' + (vmReposMsg ? (vmReposMsgError ? ' err' : ' ok') : '');
-  }
-  const listEl = document.getElementById('vm-repos-list');
-  if (!listEl) return;
+  msgEl.textContent = vmReposMsg;
+  msgEl.className = 'vm-msg' + (vmReposMsg ? (vmReposMsgError ? ' err' : ' ok') : '');
   const items = (vmRepos?.repos || []).slice()
     .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
-  listEl.innerHTML = items.map(item => `
-    <span class="pill project-dir-chip" title="${esc(['~/git/' + item.repo, item.error].filter(Boolean).join(' · '))}">
-      <span>${esc(item.repo)}</span>
-      ${renderVmRepoState(item)}
-      <button type="button" onclick="removeVmRepo(${esc(JSON.stringify(item.repo))})" title="Remove from the list; ~/git/${esc(item.repo)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
-    </span>`).join('');
-  document.getElementById('vm-repos-empty').hidden = !vmRepos || items.length > 0;
+  const html = items.map(item => {
+    const name = esc(JSON.stringify(item.repo));
+    return `
+    <div class="repo-row" title="${esc(['~/git/' + item.repo, item.error].filter(Boolean).join(' · '))}">
+      <div class="repo-row-main">
+        <span class="repo-row-name">${esc(item.repo)}</span>
+        <span class="repo-row-status">${renderVmRepoState(item) || renderRepoCheckout(item.checkout)}</span>
+      </div>
+      ${item.checkout?.ahead ? `<button type="button" class="ghost" onclick="openRepoPush(${name})" aria-label="Push ${esc(item.repo)}">Push…</button>` : ''}
+      <button type="button" class="repo-row-remove" onclick="removeVmRepo(${name})" title="Remove from the list; ~/git/${esc(item.repo)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
+    </div>`;
+  }).join('');
+  // Polling must not take the focus away from a button.
+  const listEl = document.getElementById('vm-repos-list');
+  if (listEl.dataset.html !== html) {
+    listEl.dataset.html = html;
+    listEl.innerHTML = html;
+  }
+  const note = document.getElementById('vm-repos-note');
+  note.textContent = !items.length ? 'No repositories yet. Add them in a project.'
+    : vmRepos.vm_ready ? '' : 'Start the VM to see the state of the clones.';
+  note.hidden = !note.textContent;
+}
+
+// The open push dialog: { repo, review, error, busy }, where busy is 'review', 'push' or ''.
+let repoPush = null;
+
+function renderRepoPush() {
+  const dialog = document.getElementById('repo-push-dialog');
+  if (!repoPush) {
+    if (dialog.open) dialog.close();
+    return;
+  }
+  const { repo, review, error, busy } = repoPush;
+  let body = '';
+  if (review) {
+    const { ahead, behind, changed, branch, target, commits } = review;
+    body = `<p class="meta">${esc(branch || 'detached HEAD')} → origin/${esc(target)}</p>`
+      + (ahead ? `<ul class="repo-push-commits">${commits.map(c => `
+          <li><code>${esc(c.sha)}</code><span>${esc(c.subject)}<small>${esc(c.author)}, ${esc(fmtHumanTime(c.date))}</small></span></li>`).join('')}
+        </ul>` : '<p>There are no commits to push.</p>')
+      + (ahead > commits.length ? `<p class="meta">and ${ahead - commits.length} older</p>` : '')
+      + (changed ? `<p class="meta">${countOf(changed, 'uncommitted file')} will not be pushed.</p>` : '')
+      + (behind ? `<p class="repo-push-error">origin/${esc(target)} has ${countOf(behind, 'commit')} that this checkout lacks. Rebase or merge first.</p>` : '');
+  }
+  if (busy === 'review') body = '<p class="meta" role="status">Fetching from GitHub…</p>';
+  const canPush = review?.ahead && !review.behind && !busy && !error;
+  dialog.innerHTML = `
+    <h2 id="repo-push-title">Push ${esc(repo)}</h2>
+    ${body}
+    ${error ? `<p class="repo-push-error" role="alert">${esc(error)}</p>` : ''}
+    <div class="vm-actions">
+      ${review && !error ? `<button type="button" class="approve" onclick="pushRepo()" ${canPush ? '' : 'disabled'}>${busy === 'push' ? 'Pushing…' : `Push to ${esc(review.target)}`}</button>` : ''}
+      ${error || review?.behind ? `<button type="button" class="ghost" onclick="reviewRepoPush()" ${busy ? 'disabled' : ''}>Check again</button>` : ''}
+      <button type="button" class="ghost" onclick="closeRepoPush()">${busy === 'push' ? 'Close' : 'Cancel'}</button>
+    </div>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+function openRepoPush(repo) {
+  vmReposMsg = '';
+  updateVmReposCard();
+  repoPush = { repo, review: null, error: '', busy: '' };
+  reviewRepoPush();
+}
+
+function closeRepoPush() {
+  repoPush = null;
+  renderRepoPush();
+}
+
+async function postRepoAction(action, body) {
+  const res = await fetch('/api/ui/vm/repos/' + action, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'default', ...body }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+// Fetches from GitHub and lists the commits, so that only what is shown gets pushed.
+async function reviewRepoPush() {
+  const current = repoPush;
+  Object.assign(current, { review: null, error: '', busy: 'review' });
+  renderRepoPush();
+  try {
+    current.review = await postRepoAction('review', { repo: current.repo });
+  } catch (e) {
+    current.error = e.message;
+  }
+  current.busy = '';
+  if (repoPush === current) renderRepoPush();
+  fetchVmRepos();
+}
+
+async function pushRepo() {
+  const current = repoPush;
+  const { repo, review } = current;
+  current.busy = 'push';
+  renderRepoPush();
+  let failed = '';
+  try {
+    applyVmRepos(await postRepoAction('push', { repo, head: review.head, target: review.target }));
+  } catch (e) {
+    failed = e.message;
+  }
+  if (repoPush === current && failed) {
+    Object.assign(current, { error: failed, busy: '' });
+    renderRepoPush();
+    return;
+  }
+  // The dialog may have been closed, or opened for another repository, in the meantime.
+  if (repoPush === current) closeRepoPush();
+  vmReposMsg = failed ? `Could not push ${repo}: ${failed}`
+    : `Pushed ${countOf(review.ahead, 'commit')} of ${repo} to ${review.target}.`;
+  vmReposMsgError = Boolean(failed);
+  updateVmReposCard();
 }
 
 async function fetchVmStatus() {
@@ -6742,12 +6879,6 @@ function renderVmView(app) {
             </details>
           </div>
         </div>
-        <div id="vm-repos-card" class="card">
-          <div class="vm-head"><strong>Cloned repositories (~/git/)</strong></div>
-          <div id="vm-repos-list" class="project-card-dirs"></div>
-          <p id="vm-repos-empty" class="meta" hidden>No repositories yet. Add them in a project.</p>
-          <p id="vm-repos-msg" class="vm-msg" role="status"></p>
-        </div>
         <div class="card">
           <div class="vm-head"><strong>VM settings</strong></div>
           <div id="vm-settings"></div>
@@ -6758,9 +6889,7 @@ function renderVmView(app) {
     fetchVmStatus();
     fetchVmAuth();
     fetchVmLoginStatus();
-    fetchVmRepos();
     fetchOpenrouter();
-    updateVmReposCard();
   }
   updateVmView();
   updateVmAuthCard();
@@ -6915,6 +7044,8 @@ let usageTick = 0;
 setInterval(() => { if (activeTab === 'usage' || ++usageTick % 5 === 0) fetchUsage(); }, 3000);
 fetchUsage();
 setInterval(() => { if (activeTab === 'sessions') fetchSessions(); }, 10000);
+// Sessions commit to the clones at any time.
+setInterval(() => { if (activeTab === 'projects' && !document.hidden && vmStatus?.state === 'ready') fetchVmRepos(); }, 15000);
 setInterval(() => {
   if (activeTab === 'vm' || activeTab === 'projects' || activeTab === 'setup') {
     fetchVmStatus();

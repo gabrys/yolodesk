@@ -212,6 +212,121 @@ _AUTH_CREDENTIAL_FILES = (
 )
 
 
+# Runs in the VM with a JSON request on stdin and prints a JSON answer. "status" describes
+# clones in ~/git without network access. "review" fetches one clone and lists the commits to
+# push. "push" sends the reviewed commit to the default branch, never by force.
+_REPO_SCRIPT = r"""
+import json, os, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+os.environ["PATH"] = "/opt/yolodesk/bin:" + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+os.environ["GIT_TERMINAL_PROMPT"] = "0"
+TRACKING = "refs/remotes/origin/"
+MAX_COMMITS = 50
+
+
+def git(path, *args, timeout=8):
+    # Agents work in these clones, so a status must not take the index lock.
+    return subprocess.run(["git", "--no-optional-locks", "-C", str(path), *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, errors="replace", timeout=timeout)
+
+
+def output(path, *args):
+    proc = git(path, *args)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def network(path, *args, timeout):
+    proc = git(path, *args, timeout=timeout)
+    if proc.returncode:
+        lines = [line for line in proc.stderr.splitlines() if line.strip() and not line.startswith("hint:")]
+        sys.exit("\n".join(lines) or f"git {args[0]} exited with {proc.returncode}.")
+
+
+def origin(path):
+    if not (path / ".git").exists():
+        return ""
+    match = re.search(r"([^/:]+/[^/:]+?)(?:\.git)?/?$", output(path, "config", "--get", "remote.origin.url"))
+    return match.group(1) if match else ""
+
+
+def default_branch(path):
+    head = output(path, "symbolic-ref", "--quiet", TRACKING + "HEAD").removeprefix(TRACKING)
+    for name in filter(None, (head, "main", "master")):
+        if output(path, "rev-parse", "--verify", "--quiet", TRACKING + name):
+            return name
+    return ""
+
+
+def checkout(path):
+    target = default_branch(path)
+    head = output(path, "rev-parse", "--verify", "--quiet", "HEAD")
+    if not target or not head:
+        return None
+    ahead, behind = output(path, "rev-list", "--left-right", "--count", f"{head}...{TRACKING}{target}").split()
+    return {
+        "branch": output(path, "symbolic-ref", "--quiet", "--short", "HEAD"), "target": target, "head": head,
+        "ahead": int(ahead), "behind": int(behind),
+        "changed": len(output(path, "status", "--porcelain").splitlines()),
+    }
+
+
+def status(repo):
+    path = Path.home() / "git" / repo
+    if not path.is_dir():
+        return None
+    found = {"origin": origin(path), "checkout": None}
+    if found["origin"].lower() == repo.lower():
+        try:
+            found["checkout"] = checkout(path)
+        except (subprocess.TimeoutExpired, ValueError):
+            pass  # still a clone, only without details
+    return found
+
+
+def review(path):
+    network(path, "fetch", "--quiet", "origin", timeout=60)
+    found = checkout(path)
+    if not found:
+        sys.exit("The clone has no commits, or GitHub has no default branch for it.")
+    log = output(path, "log", f"--max-count={MAX_COMMITS}", "--format=%h%x1f%an%x1f%cI%x1f%s",
+                 f"{TRACKING}{found['target']}..{found['head']}")
+    found["commits"] = [dict(zip(("sha", "author", "date", "subject"), line.split("\x1f", 3)))
+                        for line in log.split("\n") if line]
+    return found
+
+
+def push(path, head, target):
+    if default_branch(path) != target:
+        sys.exit("The default branch has changed. Check the commits again.")
+    if git(path, "merge-base", "--is-ancestor", head, "HEAD").returncode:
+        sys.exit("The checkout no longer has these commits. Check them again.")
+    network(path, "push", "--quiet", "origin", f"{head}:refs/heads/{target}", timeout=120)
+    return {}
+
+
+request = json.load(sys.stdin)
+if request["action"] == "status":
+    with ThreadPoolExecutor(8) as pool:
+        found = list(zip(request["repos"], pool.map(status, request["repos"])))
+    answer = {repo: item for repo, item in found if item}
+else:
+    repo = request["repo"]
+    path = Path.home() / "git" / repo
+    try:
+        if not path.is_dir() or origin(path).lower() != repo.lower():
+            sys.exit(f"~/git/{repo} is not a clone of {repo}.")
+        if request["action"] == "review":
+            answer = review(path)
+        else:
+            answer = push(path, request["head"], request["target"])
+    except subprocess.TimeoutExpired:
+        sys.exit("Git did not finish in time.")
+print(json.dumps(answer))
+"""
+
+
 # Runs in the VM with the key on stdin. An empty key removes the stored one.
 _OPENROUTER_KEY_SCRIPT = r"""
 import json, os, sys, tempfile
@@ -1479,40 +1594,22 @@ class ManagedVM:
             syncing = self._repo_syncs > 0
             cloning = self._repo_cloning
             errors = dict(self._repo_errors)
-        # Existing ~/git/<owner>/<repo> directories -> URL of their origin remote ("" when there is none).
-        present: dict[str, str] = {}
+        # Existing ~/git/<owner>/<repo> directories, with the "owner/repo" of their origin remote.
+        present: dict[str, Any] = {}
         if vm_ready and configured:
-            script = (
-                "import json, subprocess, sys\n"
-                "from pathlib import Path\n"
-                "out = {}\n"
-                "for repo in json.load(sys.stdin):\n"
-                "    p = Path.home() / 'git' / repo\n"
-                "    if p.is_dir():\n"
-                "        url = ''\n"
-                "        if (p / '.git').exists():\n"
-                "            url = subprocess.run(['git', '-C', str(p), 'config', '--get', 'remote.origin.url'],\n"
-                "                                 capture_output=True, text=True).stdout.strip()\n"
-                "        out[repo] = url\n"
-                "print(json.dumps(out))\n"
-            )
             try:
-                proc = self._remote(
-                    "python3 -c " + shlex.quote(script), input_data=json.dumps(configured).encode(), timeout=10,
-                )
-                present = json.loads(proc.stdout.decode("utf-8", errors="replace"))
+                present = self._run_repo_script({"action": "status", "repos": configured}, timeout=30)
             except Exception:
                 present = {}
         items = []
         for repo in configured:
-            state, error = "pending", ""
+            state, error, checkout = "pending", "", None
             if repo == cloning:
                 state = "cloning"
             elif repo in present:
-                match = re.search(r"([^/:]+/[^/:]+?)(?:\.git)?/?$", present[repo])
-                origin = match.group(1) if match else ""
+                origin = present[repo]["origin"]
                 if origin.lower() == repo.lower():
-                    state = "cloned"
+                    state, checkout = "cloned", present[repo]["checkout"]
                 else:
                     state = "failed"
                     error = (f"~/git/{repo} is a clone of {origin}" if origin
@@ -1521,8 +1618,42 @@ class ManagedVM:
                 state, error = "failed", errors[repo]
             elif vm_ready and syncing:
                 state = "cloning"
-            items.append({"repo": repo, "cloned": state == "cloned", "state": state, "error": error})
+            items.append({"repo": repo, "cloned": state == "cloned", "state": state, "error": error,
+                          "checkout": checkout})
         return {"vm_ready": vm_ready, "repos": items}
+
+    def _run_repo_script(self, request: dict[str, Any], timeout: int) -> dict[str, Any]:
+        proc = self._remote(
+            "python3 -c " + shlex.quote(_REPO_SCRIPT), input_data=json.dumps(request).encode(), timeout=timeout,
+        )
+        return json.loads(proc.stdout.decode("utf-8", errors="replace"))
+
+    def _run_repo_action(self, request: dict[str, Any], timeout: int) -> dict[str, Any]:
+        """Review or push one listed clone; a failure raises ValueError with git's message."""
+        if self._state != "ready" or self._ssh_port is None:
+            raise ValueError("VM must be running.")
+        if request["repo"] not in self.get_repos():
+            raise ValueError("Unknown repository.")
+        try:
+            return self._run_repo_script(request, timeout)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise ValueError(detail[-2000:] or "The VM could not run git.") from None
+        except (OSError, subprocess.TimeoutExpired):
+            raise ValueError("The VM did not answer.") from None
+
+    def review_repo(self, repo: Any) -> dict[str, Any]:
+        """Fetch a clone and return its checkout status, with the commits its default branch lacks."""
+        return self._run_repo_action({"action": "review", "repo": repo}, timeout=100)
+
+    def push_repo(self, repo: Any, head: Any, target: Any) -> None:
+        """Push the reviewed commit `head` to the default branch `target`, without force."""
+        if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+            raise ValueError("Invalid commit.")
+        if not isinstance(target, str) or not target:
+            raise ValueError("Invalid branch.")
+        self._run_repo_action({"action": "push", "repo": repo, "head": head, "target": target}, timeout=160)
+        self.log(f"[repos] pushed {repo} {head[:12]} to {target}")
 
     def list_github_repos(self) -> list[dict[str, Any]]:
         if self._state != "ready" or self._ssh_port is None:

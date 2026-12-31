@@ -254,6 +254,72 @@ class UiTest(unittest.TestCase):
             "projectForm": True,
             "projectHost": "vm:default",
         })
+
+    def test_push_from_the_repositories_section(self) -> None:
+        head = "a" * 40
+        checkout = {"branch": "main", "target": "main", "head": head, "ahead": 2, "behind": 0, "changed": 1}
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.hostname = "vm:default"
+        vm.status.return_value = {
+            "state": "ready", "onboarding_state": "complete", "logs": [], "settings": {},
+            "system_disk_exists": True, "data_disk_exists": True,
+        }
+        vm.auth_status.return_value = {}
+        vm.login_status.return_value = {}
+        vm.list_github_repos.return_value = []
+        vm.repos_status.side_effect = lambda: {"vm_ready": True, "repos": [
+            {"repo": "me/demo", "cloned": True, "state": "cloned", "error": "", "checkout": dict(checkout)},
+            {"repo": "me/late", "cloned": False, "state": "failed", "error": "No access", "checkout": None},
+        ]}
+        commits = [{"sha": sha, "author": "Me", "date": "2026-01-02T03:04:05Z", "subject": subject}
+                   for sha, subject in (("aaaaaaa", "Add <b>push</b>"), ("bbbbbbb", "Move the section"))]
+        vm.review_repo.side_effect = lambda repo: {**checkout, "commits": commits}
+        vm.push_repo.side_effect = ValueError("remote: Protected branch")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/projects")
+
+        def rows() -> list[str]:
+            return self.browser.evaluate(
+                "[...document.querySelectorAll(\"#vm-repos-card:not([hidden]) .repo-row\")]"
+                ".map(row => row.textContent.replace(/\\s+/g, \" \").trim())")
+
+        def dialog(text: str) -> str:
+            return wait_for(lambda: (now := self.browser.evaluate(
+                "(d => d?.open ? d.innerText : \"\")(document.getElementById(\"repo-push-dialog\"))"
+            )) and text in now and now, timeout=10, what=f"the dialog with {text!r}")
+
+        shown = ["me/demo 2 commits ahead · 1 uncommitted Push… ×", "me/late clone failed↻ ×"]
+        wait_for(lambda: rows() == shown, timeout=15, what="the repositories")
+        self.browser.click(".repo-row button", "Push…")
+        text = dialog("Push to main")
+        for part in ("main → origin/main", "Add <b>push</b>", "Move the section", "1 uncommitted file will not"):
+            self.assertIn(part, text)
+        self.browser.click("#repo-push-dialog button", "Push to main")
+        dialog("remote: Protected branch")
+        vm.push_repo.assert_called_once_with("me/demo", head, "main")
+
+        # A diverged checkout cannot be pushed.
+        checkout["behind"] = 3
+        self.browser.click("#repo-push-dialog button", "Check again")
+        dialog("origin/main has 3 commits that this checkout lacks")
+        self.assertTrue(self.browser.evaluate("document.querySelector(\"#repo-push-dialog .approve\").disabled"))
+
+        checkout["behind"] = 0
+        vm.push_repo.side_effect = lambda *args: checkout.update(ahead=0)
+        self.browser.click("#repo-push-dialog button", "Check again")
+        wait_for(lambda: self.browser.evaluate(
+            "document.querySelector(\"#repo-push-dialog .approve\")?.disabled === false"),
+            timeout=10, what="the second review")
+        self.browser.click("#repo-push-dialog button", "Push to main")
+        wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
+                 == "Pushed 2 commits of me/demo to main.", timeout=10, what="the message")
+        self.assertFalse(self.browser.evaluate("document.getElementById(\"repo-push-dialog\").open"))
+        self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted ×")
+
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))

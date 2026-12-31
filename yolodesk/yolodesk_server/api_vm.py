@@ -113,6 +113,18 @@ class VmApi(ApiHandler):
         vm.start_repo_sync()
         self._send_json(HTTPStatus.ACCEPTED, vm.repos_status())
 
+    @route("POST", "/api/ui/vm/repos/review")
+    def _review_vm_repo(self) -> None:
+        payload = self._read_json()
+        self._send_json(HTTPStatus.OK, self._vm(payload.get("name")).review_repo(payload.get("repo")))
+
+    @route("POST", "/api/ui/vm/repos/push")
+    def _push_vm_repo(self) -> None:
+        payload = self._read_json()
+        vm = self._vm(payload.get("name"))
+        vm.push_repo(payload.get("repo"), payload.get("head"), payload.get("target"))
+        self._send_json(HTTPStatus.OK, vm.repos_status())
+
     # --- Accounts
 
     @route("GET", "/api/ui/vm/auth")
