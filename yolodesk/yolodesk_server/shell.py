@@ -698,9 +698,18 @@ def shorten_directories(word: str, directories: Directories | None) -> str:
     return word
 
 
+def _generalize_workdir(word: str) -> str:
+    """The word with a path below `<workdir>` replaced by `<workdir>/*`, also after `--option=`.
+    Paths with `..` and lists such as `<workdir>/a:/b` stay, as `*` would hide the rest."""
+    head, token, rest = word.partition(WORKDIR_TOKEN + "/")
+    if not token or not rest or re.search("[=:,]", rest) or ".." in rest.split("/"):
+        return word
+    return f"{head}{WORKDIR_TOKEN}/*"
+
+
 def _join_pattern(words: list[str]) -> str:
     """shlex.join, but without quoting a word just because of the tokens of rules."""
-    stand_ins = {token: f"yolodesk.token.{i}" for i, token in enumerate(DIRECTORY_TOKENS)}
+    stand_ins = {token: f"yolodesk.token.{i}" for i, token in enumerate((WORKDIR_TOKEN + "/*", *DIRECTORY_TOKENS))}
     for token, stand_in in stand_ins.items():
         words = [word.replace(token, stand_in) for word in words]
     text = shlex.join(words).replace(shlex.quote(YSCRIPT_TOKEN), YSCRIPT_TOKEN)
@@ -754,7 +763,9 @@ def _with_trailing_wildcard(prefix: str) -> str:
 def command_tokens_and_prefixes(
     command: str, directories: Directories | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Return (tokens, shlex-joined wildcard prefixes) for interactive prefix selection."""
+    """Return (tokens, shlex-joined wildcard prefixes) for interactive prefix selection.
+    Arguments below the session directory become `<workdir>/*`: the names of worktrees differ
+    between sessions. The program itself keeps its path."""
     if not command or not command.strip():
         return [], []
     try:
@@ -775,7 +786,13 @@ def command_tokens_and_prefixes(
     tokens: list[str] = []
     prefixes: list[str] = []
     prior_words: list[str] = []
-    for word in words:
+    for i, word in enumerate(words):
+        general = _generalize_workdir(word) if i else word
+        if general != word:
+            prior_words.append(general)
+            tokens.append(general)
+            prefixes.append(_join_pattern(prior_words) + " *")
+            continue
         segs = _split_word_segments(word)
         acc = ""
         for seg in segs:

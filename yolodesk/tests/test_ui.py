@@ -671,11 +671,11 @@ class UiTest(unittest.TestCase):
             request = self._request(f"zed {workspace}/app --out={workspace} {workspace}-other", session)
         with self._rules_page():
             self._wait_for_queue("the tokens", tokens=[
-                "zed", "<workdir>", "/app", "--out=<workdir>", "/home", "/u", "/yolo", f"/{session}-other"])
+                "zed", "<workdir>/*", "--out=<workdir>", "/home", "/u", "/yolo", f"/{session}-other"])
             self.assertEqual(self.browser.evaluate(
                 "[...document.querySelectorAll('#queue-content .call-cmd .known-dir')].map(e => e.textContent)"),
                 [workspace, workspace])
-            self.browser.click("#queue-content .token-btn", "<workdir>")
+            self.browser.click("#queue-content .token-btn", "<workdir>/*")
             self._wait_until_approved(request)
         self.assertEqual([r["prefix"] for r in self.hub.rules.list_rules()], ["zed <workdir>/* *"])
 

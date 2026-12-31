@@ -690,7 +690,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertEqual(self._req("POST", agent, result)[0], 200)
                 record = request(identifier)
                 self.assertEqual(record["project"], "demo")
-                self.assertEqual(record["command_tokens"], ["zed", "-C", "<workdir>", "/app", "status"])
+                self.assertEqual(record["command_tokens"], ["zed", "-C", "<workdir>/*", "status"])
 
     def test_first_request_waits_for_its_session(self) -> None:
         identifier = "4" * 8 + "-0000-0000-0000-000000000000"
@@ -2940,8 +2940,10 @@ class YolodeskTest(unittest.TestCase):
         a, b = workspaces[ids["a"]], workspaces[ids["b"]]
         first = request("a", command=f"zed -C {a}/app/x --out={a}/log commit")
         self.assertEqual(first["command_tokens"],
-                         ["zed", "-C", "<workdir>", "/app", "/x", "--out=<workdir>/log", "commit"])
-        self.assertEqual(first["command_prefixes"][2:4], ["zed -C <workdir>/* *", "zed -C <workdir>/app/* *"])
+                         ["zed", "-C", "<workdir>/*", "--out=<workdir>/*", "commit"])
+        self.assertEqual(first["command_prefixes"][2:], [
+            "zed -C <workdir>/* *", "zed -C <workdir>/* --out=<workdir>/* *",
+            "zed -C <workdir>/* --out=<workdir>/* commit *"])
         self.assertEqual(first["rule_text"], "zed -C <workdir>/app/x --out=<workdir>/log commit")
         waiting = request("b", command=f"zed -C {b}/app commit")
         self.hub.decide_request(first["id"], "approved", allow_always="prefix", prefix="zed -C <workdir>/* *")
@@ -2957,6 +2959,16 @@ class YolodeskTest(unittest.TestCase):
         ):
             with self.subTest(session=session, command=command):
                 self.assertEqual(request(session, command=command)["status"], status)
+
+        # Only arguments that are a single path below the directory are generalized.
+        for command, tokens in (
+            (f"{a}/run.sh x", ["<workdir>", "/run.sh", "x"]),
+            (f"zed {a}", ["zed", "<workdir>"]),
+            (f"zed {a}/../x", ["zed", "<workdir>", "/..", "/x"]),
+            (f"zed {a}/x:/data", ["zed", "<workdir>", "/x:", "/data"]),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(command_tokens_and_prefixes(command, {"<workdir>": [a]})[0], tokens)
 
         # <gitdir> is any repository of the project; file tools use the tokens too.
         edit = request("a", "Edit", file_path="/home/u/git/me/app/src/x.py")
