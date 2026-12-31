@@ -383,6 +383,7 @@ class SessionsApi(ApiHandler):
                             and isinstance(identifier := row.get("session_id"), str)
                             and re.fullmatch(SESSION_ID_PATTERN, identifier)
                             and isinstance(name := row.get("name"), str) and len(name) <= 240):
+                        self.hub.add_launched_session(launched["runtime"], row)
                         launched.update(
                             session_id=identifier,
                             name=session_metadata_title(launched.get("metadata")) or name or launched["name"],
@@ -418,6 +419,9 @@ class SessionsApi(ApiHandler):
                 elif (job["action"] in ("start", "resume") and isinstance(pane, str)
                       and re.fullmatch(TMUX_PANE_PATTERN, pane)
                       and (target is None or isinstance(target, str) and re.fullmatch(r"[0-9]+:%[0-9]+", target))):
+                    if job["action"] == "start" and "session" in payload:
+                        # Its first request may come before the next session report.
+                        self.hub.add_launched_session(job["session"]["runtime"], payload["session"])
                     job.update(state="finished", result={"pane": pane})
                     if target is not None:
                         job.update(target=target, visible_until=time.monotonic() + 120,

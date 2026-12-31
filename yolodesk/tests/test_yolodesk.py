@@ -646,6 +646,68 @@ class YolodeskTest(unittest.TestCase):
         row = launched_row()
         self.assertEqual((row["launch_id"], row["activity"]), (start["id"], "working"))
 
+    def test_launched_session_is_known_before_the_next_report(self) -> None:
+        now = time.time()
+        self._req("PUT", "/api/agent/v1/report", {
+            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+                "name": "Codex", "error": None, "agents": {}, "groups": [],
+            }}, "sessions": [],
+        })
+        self.hub.usage = self.server.RequestHandlerClass.usage
+        ui, agent = "/api/ui/sessions/launch", "/api/agent/v1/sessions/launch"
+
+        def request(identifier: str) -> dict:
+            return self.hub.create_request({
+                "tool": "Bash", "arguments": {"command": f"zed -C /home/u/yolo/{identifier}/app status"},
+                "context": {"runtime": "claude-code", "session_id": identifier},
+            }, f"launched-{time.monotonic_ns()}")[0]
+
+        def session(identifier: str) -> dict:
+            return {"session_id": identifier,
+                    "metadata": {"project": "demo", "workspace": f"/home/u/yolo/{identifier}"}}
+
+        # With the launch result, or later when only the running CLI knows its ID.
+        for index, late in enumerate((False, True), start=1):
+            with self.subTest(late=late):
+                identifier = f"{index}" * 8 + "-0000-0000-0000-000000000000"
+                start = {"id": f"{index}" * 32, "action": "start", "runtime": "claude",
+                         "prompt": "hi", "metadata": {"project": "demo"}}
+                self.assertEqual(self._req("POST", ui, start)[0], 202)
+                self._req("POST", agent, {})
+                result = {"id": start["id"], "pane": f"{index}:%1", "target": f"{index}:%1"}
+                if late:
+                    self.assertEqual(self._req("POST", agent, result)[0], 200)
+                    # The first request waits for the session only so long, the next not at all.
+                    with mock.patch("yolodesk_server.approvals.SESSION_WAIT_SECONDS", 0.2):
+                        self.assertNotIn("directories", request(identifier))
+                    began = time.monotonic()
+                    self.assertNotIn("directories", request(identifier))
+                    self.assertLess(time.monotonic() - began, 2)
+                    result = {"id": start["id"], "session": {
+                        **session(identifier), "runtime": "claude", "tmux_pane": result["pane"], "name": "S"}}
+                else:
+                    result["session"] = session(identifier)
+                self.assertEqual(self._req("POST", agent, result)[0], 200)
+                record = request(identifier)
+                self.assertEqual(record["project"], "demo")
+                self.assertEqual(record["command_tokens"], ["zed", "-C", "<workdir>", "/app", "status"])
+
+    def test_first_request_waits_for_its_session(self) -> None:
+        identifier = "4" * 8 + "-0000-0000-0000-000000000000"
+        self.hub.usage = UsageCache(None)
+        self.hub.usage.ingest_report({
+            "measured_at": time.time(), "usage_measured_at": None, "providers": {}, "sessions": []})
+        with ThreadPoolExecutor() as pool:
+            pending = pool.submit(self.hub.create_request, {
+                "tool": "Bash", "arguments": {"command": "zed a"},
+                "context": {"runtime": "claude-code", "session_id": identifier},
+            }, "waits")
+            time.sleep(0.3)
+            self.assertFalse(pending.done())
+            self.hub.add_launched_session(
+                "claude", {"session_id": identifier, "metadata": {"project": "demo"}})
+            self.assertEqual(pending.result(timeout=5)[0]["project"], "demo")
+
     def test_launch_session_always_starts_in_home_and_suggests_subdirs(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {

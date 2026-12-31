@@ -615,7 +615,7 @@ class SessionLaunchTests(unittest.TestCase):
                     "this file later to check updated session metadata.",
                 ])
 
-                yolodesk_agent.launch_session({
+                result = yolodesk_agent.launch_session({
                     "id": "b" * 32,
                     "action": "start",
                     "runtime": "claude",
@@ -624,6 +624,10 @@ class SessionLaunchTests(unittest.TestCase):
                     "metadata": {"project_name": "demo"},
                 })
                 first_id = "11111111-1111-4111-8111-111111111111"
+                self.assertEqual(result, {
+                    "pane": "123:%7", "target": "123:%7",
+                    "session": {"session_id": first_id, "metadata": {"project_name": "demo"}},
+                })
                 first_meta_path = state_home / "yolo" / first_id / "ysession.json"
                 self.assertEqual(json.loads(first_meta_path.read_text(encoding="utf-8")),
                                  {"project_name": "demo"})

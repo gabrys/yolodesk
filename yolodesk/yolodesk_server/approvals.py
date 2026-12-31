@@ -27,6 +27,7 @@ from yolodesk_server.common import (
     parse_timeout_seconds,
     utc_after_iso,
     utc_now_iso,
+    validate_session_metadata,
 )
 from yolodesk_server.openrouter import OpenRouterStore
 from yolodesk_server.projects import ProjectStore
@@ -71,6 +72,9 @@ REVIEW_JOB_TIMEOUT = 300.0
 # Longer than REVIEW_TIMEOUT_SECONDS in yolodesk-agent/review_python.py, plus upload time.
 REVIEW_LEASE_SECONDS = 140.0
 REVIEW_POLL_SECONDS = 25.0
+# How long the first request of a session waits for the agent to name that session.
+# Well below the HTTP timeouts of the approval hooks (15 s for copilot_aap_hook.py).
+SESSION_WAIT_SECONDS = 5.0
 # Scripts submitted with `yscript review` (yolodesk-agent/yscript.py). The server
 # gives each code a random ID of its own, so what was accepted is exactly what runs.
 YSCRIPT_TOOL = "yscript"
@@ -103,6 +107,10 @@ class ApprovalHub:
             str(Path(__file__).resolve().parents[2] / "yolodesk-agent" / "review_python.py"),
         ]
         self.usage: UsageCache | None = None
+        # (runtime, session ID) -> metadata of sessions just launched, which may ask for
+        # approval before the next session report names them.
+        self._launched_sessions: dict[tuple[str, str], dict[str, Any]] = {}
+        self._unknown_sessions: deque[tuple[str, str]] = deque(maxlen=100)  # waited for in vain
         self._cond = threading.Condition()
         self._requests: dict[str, dict[str, Any]] = {}
         self._idempotency: dict[str, tuple[str, str]] = {}  # key -> (payload_hash, req_id)
@@ -235,6 +243,7 @@ class ApprovalHub:
         if not isinstance(context, dict):
             context = {}
         timeout_sec = parse_timeout_seconds(payload.get("timeout"))
+        self._wait_for_session(context)
         project, agent_preset = self._request_session(context)
         known_dirs = self._request_directories(context, project)
         scope = {"project": project, "session": self._session_id(context), "directories": known_dirs}
@@ -1082,14 +1091,44 @@ class ApprovalHub:
         }}
 
     def _session_metadata(self, runtime: str, session_id: Any) -> dict[str, Any]:
-        """Metadata of the reported session the request comes from, or {}."""
+        """Metadata of the reported or launched session the request comes from, or {}."""
+        return self._find_session(runtime, session_id) or {}
+
+    def _find_session(self, runtime: str, session_id: Any) -> dict[str, Any] | None:
+        """Metadata of a reported or launched session, None if it is not known."""
         if self.usage is None or not isinstance(session_id, str) or not session_id:
-            return {}
+            return None
         runtime = {"agy": "antigravity", "claude-code": "claude"}.get(runtime, runtime)
         for session in self.usage.sessions_snapshot()["sessions"]:
             if session.get("runtime") == runtime and session.get("session_id") == session_id.lower():
                 return session.get("metadata") or {}
-        return {}
+        return self._launched_sessions.get((runtime, session_id.lower()))
+
+    def _wait_for_session(self, context: dict[str, Any]) -> None:
+        """Give the agent a moment to name a new session, once per session, so that its first
+        requests get its project and directories. Call without holding the lock."""
+        runtime, session_id = str(context.get("runtime") or ""), self._session_id(context)
+        key = (runtime, session_id)
+        if (self.usage is None or not re.fullmatch(SESSION_ID_PATTERN, session_id)
+                or key in self._unknown_sessions):
+            return
+        deadline = time.monotonic() + SESSION_WAIT_SECONDS
+        while self._find_session(runtime, session_id) is None:
+            if not self.usage.active_hosts():
+                return  # no agent is there to name it
+            if time.monotonic() >= deadline:
+                self._unknown_sessions.append(key)
+                return
+            time.sleep(0.1)
+
+    def add_launched_session(self, runtime: str, session: Any) -> None:
+        """Keep the metadata of a session its agent has just launched. Raises ValueError."""
+        identifier = session.get("session_id") if isinstance(session, dict) else None
+        if not isinstance(identifier, str) or not re.fullmatch(SESSION_ID_PATTERN, identifier):
+            raise ValueError("Invalid launched session")
+        self._launched_sessions[runtime, identifier.lower()] = validate_session_metadata(session.get("metadata"))
+        while len(self._launched_sessions) > 100:
+            del self._launched_sessions[next(iter(self._launched_sessions))]
 
     def _session_model(self, runtime: str, session_id: Any) -> str | None:
         model = self._session_metadata(runtime, session_id).get("model")

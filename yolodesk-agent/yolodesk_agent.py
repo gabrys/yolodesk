@@ -839,7 +839,11 @@ def launch_session(job):
             except OSError:
                 pass
         raise
-    return {"pane": pane, "target": pane}
+    result = {"pane": pane, "target": pane}
+    if metadata_id:
+        # The hub needs these for the first requests, sent before the next session report.
+        result["session"] = {"session_id": metadata_id, "metadata": metadata}
+    return result
 
 
 def close_session(job):
@@ -967,7 +971,9 @@ def work_session_launches(base_url, credentials):
             request_json(opener, endpoint, credentials, {"id": job["id"], **result}, method="POST")
             if job["action"] == "start" and "target" in result:
                 threading.Thread(target=report_launched_session,
-                                 args=(endpoint, credentials, job, result), daemon=True).start()
+                                 args=(endpoint, credentials, job,
+                                       {key: result[key] for key in ("pane", "target")}),
+                                 daemon=True).start()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if isinstance(exc, HTTPError):
                 exc.close()
