@@ -6064,14 +6064,25 @@ function updateVmLoginBox() {
   }
 }
 
+const vmUsagePending = auth => Object.values(auth || {}).some(info => info?.usage_pending);
+let vmAuthTimer = null;
+
 async function fetchVmAuth() {
+  clearTimeout(vmAuthTimer);
+  const wasPending = vmUsagePending(vmAuth);
   try {
     const res = await fetch('/api/ui/vm/auth', { cache: 'no-store' });
     if (res.ok) {
       vmAuth = await res.json();
     }
   } catch (e) { /* ignore */ }
-  if (activeTab === 'vm' || activeTab === 'setup') updateVmAuthCard();
+  if (activeTab === 'vm' || activeTab === 'setup') {
+    updateVmAuthCard();
+    // A new login shows as signed in once the AI usage of its agent is measured.
+    clearTimeout(vmAuthTimer);
+    if (vmUsagePending(vmAuth)) vmAuthTimer = setTimeout(fetchVmAuth, 3000);
+  }
+  if (wasPending && !vmUsagePending(vmAuth)) fetchUsage();
   updateVmOnboarding();
 }
 
@@ -6314,6 +6325,14 @@ function vmAuthEntryHtml(id, label, info, note, open) {
         <strong>${esc(label)}</strong>
         <span class="vm-auth-state ${ghSavedForVm ? '' : 'off'}">${esc(state)}</span>
         <button type="button" class="approve" onclick="startVmLogin('${esc(id)}')">Authorize</button>
+      </div>`;
+  }
+  if (info.usage_pending) {
+    return `
+      <div class="vm-auth-row" title="Waiting for the first AI usage of this account">
+        <span class="vm-auth-dot idle" aria-hidden="true"></span>
+        <strong>${esc(label)}</strong>
+        <span class="vm-auth-state">Checking AI usage…</span>
       </div>`;
   }
   const account = (info.login || detail).replace(/^Logged in using (an )?/, '');

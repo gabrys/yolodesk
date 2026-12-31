@@ -650,6 +650,10 @@ def _is_login_url(url: str) -> bool:
 # A login nobody finishes would otherwise wait forever and keep holding its OAuth
 # OAuth callback port, so later logins could not start.
 LOGIN_TIMEOUT_SECONDS = 15 * 60
+# Logins of agents that have AI usage. Accounts shows them as signed in once it is measured,
+# or after this time if the measurement does not come.
+USAGE_PROVIDERS = ("claude", "agy", "codex")
+LOGIN_USAGE_WAIT_SECONDS = 3 * 60
 
 _HTTP_STATUS_RE = re.compile(r"^HTTP/[0-9.]+\s+([0-9]{3})", re.MULTILINE)
 _HTML_TAG_RE = re.compile(r"<(h1|p)\b[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
@@ -702,6 +706,7 @@ class LoginSession:
         self._gh_enter_sent = False
         self._agy_enter_sent = False
         self._started_at = time.monotonic()
+        self._started_time = time.time()
         # Whether the provider was signed in before this login; None until checked. If it was,
         # "signed in" says nothing about this login: only the CLI's exit code ends it.
         self._was_authenticated: bool | None = None
@@ -855,6 +860,7 @@ class LoginSession:
                         try:
                             if self._was_authenticated is False and \
                                     self.vm.auth_status().get(self.provider, {}).get("authenticated"):
+                                self._note_signed_in()
                                 self._state = "success"
                                 self._log("Credentials detected — login succeeded.")
                             else:
@@ -875,6 +881,7 @@ class LoginSession:
             if self._finished:
                 return
             self._finished = True
+            self._note_signed_in()
             if self.provider == "gh":
                 self.vm.setup_gh_git()
                 self._log("Signing in to Copilot with the GitHub CLI token...")
@@ -885,6 +892,16 @@ class LoginSession:
                 self.vm.backup_agent_credentials()
             except Exception:
                 pass
+
+    def _note_signed_in(self) -> None:
+        if self.provider in USAGE_PROVIDERS:
+            # On a first login, usage measured since its start can only be of the new account.
+            now = time.time()
+            self.vm.note_login(self.provider, now, self._started_time if self.first_login else now)
+
+    @property
+    def first_login(self) -> bool:
+        return self._was_authenticated is False
 
     def _auth_watch_loop(self) -> None:
         while not self._stop.is_set():
@@ -1039,6 +1056,8 @@ class ManagedVM:
         self._worker: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._login: LoginSession | None = None
+        # Provider -> its last login, see _usage_wait().
+        self._new_logins: dict[str, dict[str, float]] = {}
         self._stats: dict[str, Any] | None = None
         self._prev_cpu: tuple[int, int] | None = None
         self._repo_sync_lock = threading.Lock()
@@ -1869,10 +1888,34 @@ class ManagedVM:
             for key in STATUS_PROVIDERS:
                 if isinstance(parsed.get(key), dict):
                     result[key] = parsed[key]
+            for key in USAGE_PROVIDERS:
+                wait = self._usage_wait(key) if result[key].get("authenticated") else None
+                if wait is not None:
+                    result[key]["usage_wait"] = wait
         except Exception as exc:
             for key in STATUS_PROVIDERS:
                 result[key] = {"authenticated": False, "detail": f"Check failed: {exc}"}
         return result
+
+    def note_login(self, provider: str, signed_in_at: float, usage_since: float) -> None:
+        # Not under self._lock: called with the login session locked, and start_login() takes
+        # the two locks in the opposite order. The same goes for _usage_wait().
+        self._new_logins[provider] = {"signed_in_at": signed_in_at, "usage_since": usage_since}
+
+    def _usage_wait(self, provider: str) -> dict[str, float] | None:
+        """What AI usage a new login of the provider waits for; None when it does not wait.
+
+        `signed_in_at`: any measurement started since then will do, even a failed one.
+        `usage_since`: a successful one started since then will do.
+        An empty dict: the login is still being finished.
+        """
+        session, login = self._login, self._new_logins.get(provider)
+        if session is not None and session.provider == provider and session.first_login \
+                and session.status()["active"]:
+            return {}
+        if login is None or not 0 <= time.time() - login["signed_in_at"] < LOGIN_USAGE_WAIT_SECONDS:
+            return None
+        return dict(login)
 
     def forward_localhost_callback(self, callback_url: str) -> dict[str, Any]:
         """Deliver an OAuth localhost callback URL from the user's browser into the VM."""

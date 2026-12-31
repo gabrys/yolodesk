@@ -399,6 +399,39 @@ class UiTest(unittest.TestCase):
             "chevronTurns": True, "unlisted": ["vm-auth-card", True],
         })
 
+    def test_new_login_shows_as_signed_in_after_its_usage(self) -> None:
+        self.browser.open(f"{self.url}/vm")
+        wait_for(
+            lambda: self.browser.evaluate("Boolean(document.getElementById('vm-login-box'))"),
+            timeout=10, what="the login box",
+        )
+        self.browser.evaluate("""(() => {
+            window.rows = [];
+            window.usageFetches = 0;
+            const answers = [true, false];
+            window.fetch = url => {
+                if (url === "/api/ui/usage") window.usageFetches++;
+                if (url !== "/api/ui/vm/auth") return new Promise(() => {});
+                return Promise.resolve(new Response(JSON.stringify({
+                    vm_ready: true, git: {},
+                    codex: { authenticated: true, detail: "Logged in using ChatGPT", usage_pending: answers.shift() },
+                })));
+            };
+            vmStatus = { state: "ready", hostname: "vm:default" };
+            const update = updateVmAuthCard;
+            updateVmAuthCard = () => {
+                update();
+                const row = document.querySelector('.vm-auth-item[data-id="codex"] .vm-auth-row');
+                window.rows.push([row.querySelector(".vm-auth-state, .vm-auth-account").textContent,
+                                  Boolean(row.querySelector(".vm-auth-dot.ok"))]);
+            };
+            fetchVmAuth();
+        })()""")
+        wait_for(lambda: self.browser.evaluate("window.rows.length >= 2"), timeout=10, what="the second check")
+        self.assertEqual(self.browser.evaluate("window.rows"),
+                         [["Checking AI usage…", False], ["ChatGPT", True]])
+        self.assertGreaterEqual(self.browser.evaluate("window.usageFetches"), 1)
+
     def test_account_buttons_confirm_on_their_labels(self) -> None:
         self.browser.open(f"{self.url}/setup")
         wait_for(

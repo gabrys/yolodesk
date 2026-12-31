@@ -470,6 +470,16 @@ class UsageCache:
             hosts = self._state.get("hosts", {})
             return [hostname for hostname in active if self._usage_measured_at(hosts[hostname]) > 0]
 
+    def measured_since_login(self, hostname: str, provider: str, wait: dict[str, float]) -> bool:
+        """Whether the host measured the provider after a login, given ManagedVM._usage_wait()."""
+        if not wait:
+            return False
+        with self._lock:
+            host_state = self._state.get("hosts", {}).get(hostname, {})
+        good = host_state.get("providers", {}).get(provider, {}).get("good") or {}
+        return (self._usage_measured_at(host_state) >= wait["signed_in_at"]
+                or good.get("measured_at", 0) >= wait["usage_since"])
+
     def default_hostname(self) -> str:
         with self._lock:
             hosts = self._state.get("hosts", {})

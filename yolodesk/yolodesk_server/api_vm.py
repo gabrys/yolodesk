@@ -136,7 +136,13 @@ class VmApi(ApiHandler):
 
     @route("GET", "/api/ui/vm/auth")
     def _get_vm_auth(self) -> None:
-        self._send_json(HTTPStatus.OK, self._vm(self.query.get("name")).auth_status())
+        vm = self._vm(self.query.get("name"))
+        status = vm.auth_status()
+        for provider, info in status.items():
+            wait = info.pop("usage_wait", None) if isinstance(info, dict) else None
+            if wait is not None:
+                info["usage_pending"] = not self.usage.measured_since_login(vm.hostname, provider, wait)
+        self._send_json(HTTPStatus.OK, status)
 
     @route("GET", "/api/ui/vm/login/status")
     def _get_vm_login(self) -> None:

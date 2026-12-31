@@ -957,6 +957,35 @@ class LoginSessionTests(unittest.TestCase):
             self.session._reader_loop()
         self.assertEqual(self.session.status()["state"], "failed")
 
+    def usage_wait(self):
+        probe = subprocess.CompletedProcess([], 0, b'{"codex": {"authenticated": true}}', b"")
+        with patch.object(self.vm, "_remote", return_value=probe):
+            return self.vm.auth_status()["codex"].get("usage_wait")
+
+    def test_new_login_waits_for_usage(self):
+        self.assertIsNone(self.usage_wait())
+        self.vm._login = self.session
+        self.session._was_authenticated = False
+        self.assertEqual(self.usage_wait(), {})
+        with patch.object(self.vm, "backup_agent_credentials"):
+            self.session._finish_login()
+        self.session._state = "success"
+        wait = self.usage_wait()
+        self.assertEqual(wait["usage_since"], self.session._started_time)
+        self.assertGreaterEqual(wait["signed_in_at"], wait["usage_since"])
+        self.vm._new_logins["codex"]["signed_in_at"] -= vm_manager.LOGIN_USAGE_WAIT_SECONDS
+        self.assertIsNone(self.usage_wait())
+
+    def test_repeated_login_waits_for_usage_measured_after_it(self):
+        self.vm._login = self.session
+        self.session._was_authenticated = True
+        self.assertIsNone(self.usage_wait())
+        with patch.object(self.vm, "backup_agent_credentials"):
+            self.session._finish_login()
+        self.session._state = "success"
+        wait = self.usage_wait()
+        self.assertEqual(wait["usage_since"], wait["signed_in_at"])
+
     def fill_identity(self, stdout):
         calls = []
 

@@ -1269,6 +1269,48 @@ class YolodeskTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
+    def test_vm_auth_is_pending_until_usage_is_measured(self) -> None:
+        now = time.time()
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.hostname = "vm:default"
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        usage = UsageCache(None)
+
+        def measured(at, error, wait):
+            usage._state["hosts"] = {}
+            usage.ingest({
+                "hostname": "vm:default", "measured_at": now, "usage_measured_at": at,
+                "providers": {"codex": {"name": "Codex", "error": error,
+                                        "groups": [] if error else [{"name": "Codex", "windows": []}]}},
+            })
+            return usage.measured_since_login("vm:default", "codex", wait)
+
+        wait = {"usage_since": now - 60, "signed_in_at": now - 30}
+        for at, error, expected in (
+            (now - 70, None, False), (now - 50, "Not logged in", False),
+            (now - 50, None, True), (now - 20, "Timeout", True),
+        ):
+            with self.subTest(at=at - now, error=error):
+                self.assertEqual(measured(at, error, wait), expected)
+        self.assertFalse(measured(now, None, {}))
+        self.assertFalse(usage.measured_since_login("other", "codex", wait))
+
+        vm.auth_status.return_value = {
+            "vm_ready": True, "gh": {"authenticated": True},
+            "codex": {"authenticated": True, "usage_wait": wait},
+        }
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/auth", timeout=5.0,
+        ) as response:
+            self.assertEqual(json.load(response), {
+                "vm_ready": True, "gh": {"authenticated": True},
+                "codex": {"authenticated": True, "usage_pending": True},
+            })
+
     def test_vm_login_start_passes_provider(self) -> None:
         vm_manager = mock.Mock()
         vm_manager.get.return_value.start_login.return_value = {"state": "waiting_user"}
