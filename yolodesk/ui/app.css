@@ -1081,6 +1081,8 @@
   .vm-details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
   .vm-card-dim { opacity: 0.45; pointer-events: none; }
   .vm-login-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .vm-login-log { margin-top: 10px; }
+  .vm-login-log summary { cursor: pointer; margin-bottom: 4px; }
   .vm-login-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 20px; font-weight: 700; letter-spacing: 0.12em; padding: 6px 12px; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; color: #3fb950; }
   a.vm-login-link { display: inline-block; text-decoration: none; padding: 7px 14px; border-radius: 6px; background: var(--green); color: #fff; font-size: 13px; font-weight: 600; }
   a.vm-login-link:hover { background: var(--green-h); }

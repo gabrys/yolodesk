@@ -4430,7 +4430,8 @@ function sortRepos(repos) {
 }
 
 function projectFormOnVm() {
-  return Boolean(vmKnownHost) && document.getElementById('project-host-select')?.value === vmKnownHost;
+  const host = vmKnownHost || (vmStatus?.state === 'ready' ? vmStatus.hostname : '');
+  return Boolean(host) && document.getElementById('project-host-select')?.value === host;
 }
 
 // GitHub names are case-insensitive.
@@ -4701,8 +4702,10 @@ function renderProjectColorPicker(project) {
 }
 
 function projectHostChoices(selected) {
+  const vmHost = vmKnownHost || (vmStatus?.state === 'ready' ? vmStatus.hostname : '');
   return Array.from(new Set([
     ...(Array.isArray(knownHosts) ? knownHosts : []),
+    ...(vmHost ? [vmHost] : []),
     ...(selected ? [selected] : []),
   ])).sort().sort((a, b) => activeHosts.includes(b) - activeHosts.includes(a));
 }
@@ -4892,7 +4895,8 @@ function renderProjectFormMarkup(project = null) {
   const title = project ? 'Edit project' : 'New project';
   const inSetup = !project && activeTab === 'setup';
   const nameValue = project ? project.name : '';
-  const hostValue = project?.hostname || (!project ? defaultKnownHost : '') || '';
+  const vmHost = vmKnownHost || (vmStatus?.state === 'ready' ? vmStatus.hostname : '');
+  const hostValue = project?.hostname || (!project ? (inSetup ? vmHost || defaultKnownHost : defaultKnownHost) : '') || '';
   const projectAttr = project ? ` data-project-id="${esc(project.id)}"` : '';
   return `
     <div class="card project-card-editing">
@@ -5225,7 +5229,7 @@ const VM_SIZE_FIELDS = [
   { id: 'data_disk_gb', label: 'Data disk', unit: ' GB', min: 10, max: 4096, step: 10, disk: 'data_disk_exists' },
 ];
 let vmSetupSizes = { cpus: 4, system_disk_gb: 80, data_disk_gb: 120 };
-let vmSetupOpenrouterDone = false;  // key saved or skipped
+let vmSetupAccountsDone = sessionStorage.getItem('vmSetupAccountsDone') === 'true';
 let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.optional).map(agent => agent.id));
 let vmOnboardingState = '';
 // The running VM's agent has sent its first full report: its host, and the agents installed and
@@ -5407,6 +5411,8 @@ function completeVmOnboarding() {
 }
 
 function resumeVmOnboarding() {
+  vmSetupAccountsDone = false;
+  sessionStorage.removeItem('vmSetupAccountsDone');
   finishVmOnboarding('active');
 }
 
@@ -5420,10 +5426,7 @@ async function startVmOnboardingGithubLogin() {
   if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// Once the VM runs, GitHub is connected and the VM's agent has reported, the first project is
-// created, with its repositories.
-// The form is a card of its own: the setup card is redrawn on every poll, which would wipe
-// what is being typed.
+// The first project has its own card so polling doesn't wipe what is being typed.
 function updateSetupProjectCard(ready) {
   const projectCard = document.getElementById('setup-project');
   if (!projectCard) return;
@@ -5431,25 +5434,9 @@ function updateSetupProjectCard(ready) {
   projectCard.hidden = !ready || !projectFormOpen;
 }
 
-// Asks for the OpenRouter key when it was ticked. A card of its own, like the project form.
-function vmSetupNeedsOpenrouterKey() {
-  return vmOnboardingState === 'active' && vmStatus?.state === 'ready' && Boolean(vmStatus.setup_openrouter)
-    && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated)
-    && !vmSetupOpenrouterDone && !vmAuth?.openrouter?.authenticated;
-}
-
-function updateSetupOpenrouterCard() {
-  const card = document.getElementById('setup-openrouter');
-  if (!card) return;
-  card.hidden = !vmSetupNeedsOpenrouterKey();
-  document.getElementById('or-key-save').disabled = openrouterKeySaving;
-  const msg = document.getElementById('or-msg');
-  msg.textContent = openrouterKeySaving ? 'Checking the key…' : openrouterMsg;
-  msg.className = 'vm-msg' + (openrouterMsgError && !openrouterKeySaving ? ' err' : '');
-}
-
-function skipSetupOpenrouter() {
-  vmSetupOpenrouterDone = true;
+function finishVmSetupAccounts() {
+  vmSetupAccountsDone = true;
+  sessionStorage.setItem('vmSetupAccountsDone', 'true');
   updateVmOnboarding();
 }
 
@@ -5457,9 +5444,14 @@ function updateVmOnboarding() {
   const card = document.getElementById('setup-onboarding');
   if (!card) return;
   if (vmStatus?.state && vmStatus.state !== 'ready') vmAgentReported = false;
-  updateSetupProjectCard(vmOnboardingState === 'active' && vmStatus?.state === 'ready' && vmAgentReported
-    && Boolean(vmStatus.github_auth_saved || vmAuth?.gh?.authenticated) && !vmSetupNeedsOpenrouterKey());
-  updateSetupOpenrouterCard();
+  const ghReady = Boolean(vmStatus?.github_auth_saved || vmAuth?.gh?.authenticated);
+  const accountsStep = vmOnboardingState === 'active' && vmStatus?.state === 'ready'
+    && ghReady && !vmSetupAccountsDone;
+  const projectStep = vmOnboardingState === 'active' && vmStatus?.state === 'ready'
+    && ghReady && vmSetupAccountsDone && !state.initial && !state.projects?.length;
+  const accountsCard = document.getElementById('vm-auth-card');
+  if (accountsCard) accountsCard.hidden = !accountsStep;
+  updateSetupProjectCard(projectStep);
   const renderCard = content => {
     if (vmSetupRenderSignature === content) return;
     vmSetupRenderSignature = content;
@@ -5493,7 +5485,6 @@ function updateVmOnboarding() {
   }
   const baseReady = Boolean(s.base_exists);
   const vmReady = s?.state === 'ready';
-  const ghReady = Boolean(s?.github_auth_saved || vmAuth?.gh?.authenticated);
   const busyState = ['building', 'booting', 'provisioning', 'stopping'].includes(s?.state);
   const ghLoginPending = vmLogin?.provider === 'gh'
     && ['starting', 'waiting_user', 'success'].includes(vmLogin.state);
@@ -5532,16 +5523,23 @@ function updateVmOnboarding() {
       <h2>Connect GitHub</h2>
       <p class="meta">Your VM is running. Authorize GitHub in it for gh, Git and Copilot.</p>
       ${authControl}
-      ${error}
-      ${logs}`);
+      ${error}`);
     return;
   }
 
-  if (vmSetupNeedsOpenrouterKey()) {
+  if (vmReady && ghReady && !vmSetupAccountsDone) {
     renderCard(`
       ${header}
-      <h2>Add your OpenRouter key</h2>
-      <p class="meta">OpenRouter is paid per use. Agents in the VM can read the key, so set a spending limit on it in OpenRouter. You can also add it later in VM &gt; Accounts.</p>`);
+      <h2>Configure accounts</h2>
+      <p class="meta">Add the accounts you want to use now, or leave them for later in VM &gt; Accounts.</p>`);
+    return;
+  }
+
+  if (vmReady && ghReady && vmSetupAccountsDone && !state.initial && !state.projects?.length) {
+    renderCard(`
+      ${header}
+      <h2>Create your first project</h2>
+      <p class="meta">Sessions are started in a project. Pick the GitHub repositories to clone into the VM for it, or directories already there.</p>`);
     return;
   }
 
@@ -5815,6 +5813,8 @@ function updateVmLoginBox() {
   if (inputRow) {
     const needsCodeInput = l.provider === 'agy' || l.provider === 'claude';
     inputRow.hidden = !l.active || !needsCodeInput;
+    const sendEnterBtn = document.getElementById('vm-login-send-enter');
+    if (sendEnterBtn) sendEnterBtn.hidden = !l.active || !needsCodeInput;
   }
   if (logsEl) {
     const atBottom = logsEl.scrollHeight - logsEl.scrollTop - logsEl.clientHeight < 24;
@@ -5833,7 +5833,7 @@ async function fetchVmAuth() {
       vmAuth = await res.json();
     }
   } catch (e) { /* ignore */ }
-  if (activeTab === 'vm') updateVmAuthCard();
+  if (activeTab === 'vm' || activeTab === 'setup') updateVmAuthCard();
   updateVmOnboarding();
 }
 
@@ -5883,14 +5883,10 @@ async function saveOpenrouterKey(remove = false) {
   if (remove && !window.confirm('Remove the OpenRouter key from the VM?')) return;
   openrouterKeySaving = true;
   document.getElementById('or-key-save').disabled = true;
-  updateSetupOpenrouterCard();
   const saved = await sendOpenrouter('PUT', '/api/ui/vm/openrouter-key', { name: 'default', key },
     remove ? 'Key removed.' : 'Key saved. The presets appear in New session within a minute.');
   openrouterKeySaving = false;
-  if (saved) {
-    input.value = '';
-    vmSetupOpenrouterDone = !remove;
-  }
+  if (saved) input.value = '';
   await fetchVmAuth();
 }
 
@@ -6609,6 +6605,66 @@ function updateVmView() {
   }
 }
 
+function vmAuthCardContentHtml(setup = false) {
+  return `
+    <div class="vm-head">
+      <strong>Accounts</strong>
+      <button type="button" class="ghost" onclick="fetchVmAuth()">Refresh</button>
+    </div>
+    <div id="vm-auth-list" class="vm-auth-list"></div>
+    <details id="vm-or-details" class="vm-auth-list" ontoggle="if (this.open) fetchOpenrouter()">
+      <summary class="vm-auth-row">
+        <span id="or-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
+        <strong>OpenRouter</strong>
+        <span id="or-current" class="vm-auth-account"></span>
+      </summary>
+      <div class="or-settings">
+        <div class="vm-row">
+          <input id="or-key" type="password" aria-label="OpenRouter API key" placeholder="Paste API key (sk-or-…)" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();saveOpenrouterKey();}">
+          <button id="or-key-save" type="button" class="approve" onclick="saveOpenrouterKey()">Save key</button>
+          <button id="or-key-remove" type="button" class="ghost" onclick="saveOpenrouterKey(true)" hidden>Remove key</button>
+        </div>
+        <div class="vm-row">
+          <label for="or-budget">Weekly budget, USD</label>
+          <input id="or-budget" class="or-budget" type="number" min="0.01" step="any" inputmode="decimal">
+          <button type="button" class="ghost" onclick="saveOpenrouterBudget()">Save budget</button>
+        </div>
+        <span class="meta">The budget only sets the AI usage scale and does not stop running sessions. For a hard limit, set one on the key in OpenRouter.</span>
+        <div id="or-presets"></div>
+        <div class="vm-row">
+          <div class="or-model-picker">
+            <input id="or-preset-model" type="text" role="combobox" aria-autocomplete="list"
+              aria-controls="or-model-suggestions" aria-expanded="false" aria-haspopup="listbox"
+              aria-label="OpenRouter model" placeholder="Model, e.g. ~moonshotai/kimi-latest"
+              autocomplete="off" autocapitalize="off" spellcheck="false"
+              oninput="openrouterModelSuggestionIndex = -1; renderOpenrouterModelSuggestions()"
+              onfocus="renderOpenrouterModelSuggestions()" onblur="closeOpenrouterModelSuggestions()"
+              onkeydown="handleOpenrouterModelKey(event)">
+            <ul id="or-model-suggestions" class="or-model-suggestions" role="listbox" hidden></ul>
+          </div>
+          <input id="or-preset-name" type="text" aria-label="Preset name" placeholder="Name: or-…" autocomplete="off" spellcheck="false">
+          <button id="or-preset-save" type="button" class="approve" onclick="saveOpenrouterPreset()">Add preset</button>
+          <button id="or-preset-cancel" type="button" class="ghost" onclick="editOpenrouterPreset(null)" hidden>Cancel</button>
+        </div>
+        <p id="or-msg" class="vm-msg" role="status"></p>
+      </div>
+    </details>
+    <details id="vm-git-details" class="vm-auth-list">
+      <summary class="vm-auth-row">
+        <span id="vm-git-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
+        <strong>Git identity</strong>
+        <span id="vm-git-current" class="vm-auth-account"><span id="vm-git-current-name"></span><span id="vm-git-current-email" class="vm-git-current-email"></span></span>
+      </summary>
+      <div class="vm-auth-more vm-row">
+        <input id="vm-git-name" type="text" aria-label="Git user.name" placeholder="Git user.name" oninput="vmGitDirty = true">
+        <input id="vm-git-email" type="email" aria-label="Git user.email" placeholder="Git user.email" oninput="vmGitDirty = true">
+        <button type="button" class="approve" onclick="saveVmGitConfig()">Save</button>
+      </div>
+    </details>
+    <p id="vm-auth-msg" class="vm-msg" role="status"></p>
+    ${setup ? '<div class="setup-actions"><button type="button" class="approve" onclick="finishVmSetupAccounts()">Done</button></div>' : ''}`;
+}
+
 function renderSetupView(app) {
   let root = document.getElementById('setup-page');
   if (!root || root.parentElement !== app) {
@@ -6621,24 +6677,21 @@ function renderSetupView(app) {
           <p>Prepare your isolated coding environment and connect it to GitHub.</p>
         </div>
         <div id="setup-onboarding" class="card setup-onboarding-card"></div>
-        <div id="setup-openrouter" class="card" hidden>
-          <div class="vm-row" style="margin-top:0">
-            <input id="or-key" type="password" aria-label="OpenRouter API key" placeholder="Paste API key (sk-or-…)" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();saveOpenrouterKey();}">
-            <button id="or-key-save" type="button" class="approve" onclick="saveOpenrouterKey()">Save key</button>
-            <button type="button" class="ghost" onclick="skipSetupOpenrouter()">Skip</button>
-          </div>
-          <p id="or-msg" class="vm-msg" role="status"></p>
-        </div>
+        <div id="vm-auth-card" class="card" hidden>${vmAuthCardContentHtml(true)}</div>
         <div id="vm-login-box" class="card vm-login-box" hidden>
           <div id="vm-login-head" class="vm-head"></div>
           <div id="vm-login-actions" class="vm-actions" style="margin-top:0; align-items:center"></div>
           <div id="vm-login-input-row" class="vm-row">
             <input id="vm-login-input" type="text" placeholder="Paste authorization code from browser" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();submitVmLogin();}">
             <button type="button" class="approve" onclick="submitVmLogin()">Submit</button>
-            <button type="button" class="ghost" onclick="submitVmLogin('')">Send Enter</button>
           </div>
-          <div class="meta" style="margin-top:10px; margin-bottom:4px">Login log:</div>
-          <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
+          <details class="vm-login-log">
+            <summary class="meta">Console output</summary>
+            <div class="vm-row">
+              <button id="vm-login-send-enter" type="button" class="ghost" onclick="submitVmLogin('')" hidden>Send Enter</button>
+            </div>
+            <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
+          </details>
         </div>
         <div id="setup-project" hidden><div id="projects-form-host"></div></div>
       </section>`;
@@ -6647,6 +6700,7 @@ function renderSetupView(app) {
     fetchVmLoginStatus();
   }
   updateVmOnboarding();
+  updateVmAuthCard();
   updateVmLoginBox();
 }
 
@@ -6671,72 +6725,22 @@ function renderVmView(app) {
           </div>
         </div>
         <div id="vm-auth-card" class="card">
-          <div class="vm-head">
-            <strong>Accounts</strong>
-            <button type="button" class="ghost" onclick="fetchVmAuth()">Refresh</button>
-          </div>
-          <div id="vm-auth-list" class="vm-auth-list"></div>
-          <details id="vm-or-details" class="vm-auth-list" ontoggle="if (this.open) fetchOpenrouter()">
-            <summary class="vm-auth-row">
-              <span id="or-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
-              <strong>OpenRouter</strong>
-              <span id="or-current" class="vm-auth-account"></span>
-            </summary>
-            <div class="or-settings">
-              <div class="vm-row">
-                <input id="or-key" type="password" aria-label="OpenRouter API key" placeholder="Paste API key (sk-or-…)" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();saveOpenrouterKey();}">
-                <button id="or-key-save" type="button" class="approve" onclick="saveOpenrouterKey()">Save key</button>
-                <button id="or-key-remove" type="button" class="ghost" onclick="saveOpenrouterKey(true)" hidden>Remove key</button>
-              </div>
-              <div class="vm-row">
-                <label for="or-budget">Weekly budget, USD</label>
-                <input id="or-budget" class="or-budget" type="number" min="0.01" step="any" inputmode="decimal">
-                <button type="button" class="ghost" onclick="saveOpenrouterBudget()">Save budget</button>
-              </div>
-              <span class="meta">The budget only sets the AI usage scale and does not stop running sessions. For a hard limit, set one on the key in OpenRouter.</span>
-              <div id="or-presets"></div>
-              <div class="vm-row">
-                <div class="or-model-picker">
-                  <input id="or-preset-model" type="text" role="combobox" aria-autocomplete="list"
-                    aria-controls="or-model-suggestions" aria-expanded="false" aria-haspopup="listbox"
-                    aria-label="OpenRouter model" placeholder="Model, e.g. ~moonshotai/kimi-latest"
-                    autocomplete="off" autocapitalize="off" spellcheck="false"
-                    oninput="openrouterModelSuggestionIndex = -1; renderOpenrouterModelSuggestions()"
-                    onfocus="renderOpenrouterModelSuggestions()" onblur="closeOpenrouterModelSuggestions()"
-                    onkeydown="handleOpenrouterModelKey(event)">
-                  <ul id="or-model-suggestions" class="or-model-suggestions" role="listbox" hidden></ul>
-                </div>
-                <input id="or-preset-name" type="text" aria-label="Preset name" placeholder="Name: or-…" autocomplete="off" spellcheck="false">
-                <button id="or-preset-save" type="button" class="approve" onclick="saveOpenrouterPreset()">Add preset</button>
-                <button id="or-preset-cancel" type="button" class="ghost" onclick="editOpenrouterPreset(null)" hidden>Cancel</button>
-              </div>
-              <p id="or-msg" class="vm-msg" role="status"></p>
-            </div>
-          </details>
-          <details id="vm-git-details" class="vm-auth-list">
-            <summary class="vm-auth-row">
-              <span id="vm-git-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
-              <strong>Git identity</strong>
-              <span id="vm-git-current" class="vm-auth-account"><span id="vm-git-current-name"></span><span id="vm-git-current-email" class="vm-git-current-email"></span></span>
-            </summary>
-            <div class="vm-auth-more vm-row">
-              <input id="vm-git-name" type="text" aria-label="Git user.name" placeholder="Git user.name" oninput="vmGitDirty = true">
-              <input id="vm-git-email" type="email" aria-label="Git user.email" placeholder="Git user.email" oninput="vmGitDirty = true">
-              <button type="button" class="approve" onclick="saveVmGitConfig()">Save</button>
-            </div>
-          </details>
+          ${vmAuthCardContentHtml()}
           <div id="vm-login-box" class="vm-login-box" hidden>
             <div id="vm-login-head" class="vm-head"></div>
             <div id="vm-login-actions" class="vm-actions" style="margin-top:0; align-items:center"></div>
             <div id="vm-login-input-row" class="vm-row">
               <input id="vm-login-input" type="text" placeholder="Paste authorization code from browser" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();submitVmLogin();}">
               <button type="button" class="approve" onclick="submitVmLogin()">Submit</button>
-              <button type="button" class="ghost" onclick="submitVmLogin('')">Send Enter</button>
             </div>
-            <div class="meta" style="margin-top:10px; margin-bottom:4px">Login log:</div>
-            <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
+            <details class="vm-login-log">
+              <summary class="meta">Console output</summary>
+              <div class="vm-row">
+                <button id="vm-login-send-enter" type="button" class="ghost" onclick="submitVmLogin('')" hidden>Send Enter</button>
+              </div>
+              <pre id="vm-login-logs" class="vm-logs" style="max-height:200px">No login logs yet.</pre>
+            </details>
           </div>
-          <p id="vm-auth-msg" class="vm-msg" role="status"></p>
         </div>
         <div id="vm-repos-card" class="card">
           <div class="vm-head"><strong>Cloned repositories (~/git/)</strong></div>

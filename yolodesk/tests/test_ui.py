@@ -178,7 +178,82 @@ class UiTest(unittest.TestCase):
         self.browser.click("#project-form button", "Save")
         wait_for(lambda: self.hub.projects.list_projects()[0]["repos"] == ["me/old"],
                  timeout=15, what="the other project")
+    def test_setup_hides_vm_logs_when_ready_for_github(self) -> None:
+        self.browser.open(f"{self.url}/setup")
+        wait_for(
+            lambda: self.browser.evaluate("Boolean(document.getElementById('setup-onboarding'))"),
+            timeout=10, what="the first-use setup card",
+        )
+        view = self.browser.evaluate("""(() => {
+            vmOnboardingState = "active";
+            vmStatus = { state: "ready", logs: ["VM default ready."], github_auth_saved: false };
+            vmAuth = { gh: { authenticated: false } };
+            updateVmOnboarding();
+            return {
+                title: document.querySelector("#setup-onboarding h2")?.textContent,
+                logs: Boolean(document.querySelector("#setup-onboarding .setup-log-panel")),
+            };
+        })()""")
+        self.assertEqual(view["title"], "Connect GitHub")
+        self.assertFalse(view["logs"])
 
+    def test_setup_offers_optional_account_configuration(self) -> None:
+        self.browser.open(f"{self.url}/setup")
+        wait_for(
+            lambda: self.browser.evaluate("Boolean(document.getElementById('setup-onboarding'))"),
+            timeout=10, what="the first-use setup card",
+        )
+        view = self.browser.evaluate("""(() => {
+            vmOnboardingState = "active";
+            vmSetupAccountsDone = false;
+            vmStatus = {
+                state: "ready", hostname: "vm:default", github_auth_saved: true, setup_openrouter: false,
+            };
+            vmAuth = {
+                vm_ready: true,
+                gh: { authenticated: true, login: "flynn" },
+                claude: { installed: true, authenticated: false },
+                codex: { installed: true, authenticated: false },
+                agy: { installed: false },
+                git: {},
+            };
+            vmAgentReported = false;
+            state.initial = false;
+            state.projects = [];
+            updateVmOnboarding();
+            updateVmAuthCard();
+            const accounts = document.getElementById("vm-auth-card");
+            const result = {
+                title: document.querySelector("#setup-onboarding h2")?.textContent,
+                visible: !accounts.hidden,
+                providers: [...accounts.querySelectorAll("#vm-auth-list strong")].map(el => el.textContent),
+                openrouter: Boolean(accounts.querySelector("#vm-or-details")),
+                git: Boolean(accounts.querySelector("#vm-git-details")),
+                loginLogCollapsed: !document.querySelector("#vm-login-box .vm-login-log").open,
+                sendEnterInLoginLog: Boolean(document.querySelector(
+                    "#vm-login-box .vm-login-log #vm-login-send-enter"
+                )),
+            };
+            accounts.querySelector(".setup-actions button").click();
+            result.nextTitle = document.querySelector("#setup-onboarding h2")?.textContent;
+            result.hiddenAfterDone = accounts.hidden;
+            result.projectForm = Boolean(document.getElementById("project-form"));
+            result.projectHost = document.getElementById("project-host-select")?.value;
+            return result;
+        })()""")
+        self.assertEqual(view, {
+            "title": "Configure accounts",
+            "visible": True,
+            "providers": ["GitHub", "Claude Code", "Codex"],
+            "openrouter": True,
+            "git": True,
+            "loginLogCollapsed": True,
+            "sendEnterInLoginLog": True,
+            "nextTitle": "Create your first project",
+            "hiddenAfterDone": True,
+            "projectForm": True,
+            "projectHost": "vm:default",
+        })
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))

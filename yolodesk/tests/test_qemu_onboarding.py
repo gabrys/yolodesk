@@ -554,11 +554,11 @@ class QemuOnboardingTests(unittest.TestCase):
         self.assertFalse(server.vm_status()["github_auth_saved"])
 
         server.guest("touch ~/github-approved")
-        # Only after the first full report of the VM's agent, which can take a minute.
-        self._wait_for_title(browser, "Create your first project", timeout=180)
-        self.assertIn("vm:default", server.get("/api/ui/hosts")["measured"])
+        self._wait_for_title(browser, "Configure accounts")
         self.assertTrue(server.vm_status()["github_auth_saved"])
         self.assertTrue(browser.evaluate("document.getElementById('vm-login-box').hidden"))
+        browser.click("#vm-auth-card .setup-actions button", "Done")
+        self._wait_for_title(browser, "Create your first project")
         self.assertEqual(
             server.guest("git config --global user.name; git config --global user.email"),
             f"Octo Test\n123+{GITHUB_LOGIN}@users.noreply.github.com",
@@ -604,6 +604,14 @@ class QemuOnboardingTests(unittest.TestCase):
         )
         self.assertEqual(
             server.guest(f"git -C ~/git/{repo} remote get-url origin"), f"https://github.com/{repo}.git",
+        )
+        wait_for(
+            lambda: "vm:default" in server.get("/api/ui/hosts")["measured"],
+            timeout=180, what="the VM's first full report",
+        )
+        wait_for(
+            lambda: browser.evaluate("usage?.runtimes?.length === 2"),
+            timeout=30, what="the reported agent runtimes",
         )
 
         # A finished setup does not come back.
