@@ -531,7 +531,7 @@ def save_launch_model(identifier, model):
     )
 
 
-# Each session changes code in its own git worktrees below <root>/<project>/<session ID>/git;
+# Each session changes code in its own git worktrees below <root>/<project>/<session ID>;
 # the checkouts in the project's directories are shared by all of them.
 WORKSPACE_ROOT = "~/yolo"
 
@@ -544,7 +544,7 @@ def add_workspace(metadata, identifier):
         return metadata
     name = re.sub(r"[^\w.-]+", "-", project)[:60].strip("-.") or "project"
     # Absolute, as Yolodesk's path rules and shell parser do not expand ~.
-    return {**metadata, "workspace": f"{os.path.expanduser(WORKSPACE_ROOT)}/{name}/{identifier}/git"}
+    return {**metadata, "workspace": f"{os.path.expanduser(WORKSPACE_ROOT)}/{name}/{identifier}"}
 
 
 def workspace_instructions(workspace):
@@ -552,10 +552,10 @@ def workspace_instructions(workspace):
         f"Session workspace: {workspace}\n"
         "Other sessions may be working on this project at the same time, so the git checkouts in the "
         "project's directories are shared: read code there, but do not edit files, commit or switch "
-        "branches there. Before you first change a repository, create your own worktree of it, "
-        "starting from its local main branch (use absolute paths, not ~):\n"
-        f"cd <checkout> && git worktree add -b <short-topic>-<first 8 characters of the session ID> "
-        f"{workspace}/<repository> main\n"
+        "branches there. Before you first change a repository, create your own worktree of it "
+        "anywhere in the session workspace, starting from its local main branch (use absolute paths, not ~):\n"
+        "cd <checkout> && git worktree add -b <short-topic>-<first 8 characters of the session ID> "
+        "<worktree directory> main\n"
         "Edit, test and commit only in that worktree. It has no ignored files, such as .env or "
         "node_modules. Directories outside git can be edited in place.\n"
         "Merge into the shared checkout or push only when the user asks. First rebase your branch onto "

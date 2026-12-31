@@ -90,7 +90,7 @@ they are still running.
 - **Starting.** CLIs start in the home directory and get the project's
   directories in the first prompt.
 - **Workspaces.** Sessions of a project with directories also get their own
-  `workspace` in the metadata: `~/yolo/<project>/<session ID>/git`. The first
+  `workspace` in the metadata: `~/yolo/<project>/<session ID>`. The first
   prompt tells them to change code only in git worktrees there, and to use the
   shared checkouts, such as `~/git/<repo>`, for reading and for integrating
   finished work when you ask. This is an instruction, not a sandbox. Worktrees
