@@ -574,6 +574,17 @@ class UiTest(unittest.TestCase):
                              timeout=15, what=f"the scope {label!r}", interval=0.05)
 
     def test_export_rules_dialog(self) -> None:
+        bundled = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bundled.json"
+        bundled.write_text(json.dumps([
+            {"id": "b1", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ls *"},
+            {"id": "b2", "kind": "tool", "tool": "grep", "action": "allow"},
+        ]))
+        self.hub.rules = RuleStore(self.hub.rules.path, bundled)
+        has_button = "[...document.querySelectorAll('.rules-nav button')].some(b => b.textContent === 'Export rules')"
+        with self._rules_page():
+            wait_for(lambda: self.browser.evaluate("Boolean(document.querySelector('#rule-b1')?.checkVisibility())"),
+                     timeout=15, what="the bundled rules")
+            self.assertFalse(self.browser.evaluate(has_button))  # nothing but bundled rules
         for rule in (
             Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow", project="Alpha"),
             Rule(id="r2", kind="command_prefix", tool="Bash", prefix="yak *", action="allow"),
@@ -583,6 +594,10 @@ class UiTest(unittest.TestCase):
         with self._rules_page():
             wait_for(lambda: self.browser.evaluate("Boolean(document.querySelector('#rule-r1')?.checkVisibility())"),
                      timeout=15, what="the rules")
+            # Bundled rules are listed on the page, but not offered.
+            self.browser.click(".rules-nav button", "Export rules")
+            self.assertCountEqual(self.browser.evaluate("selectedExportRules().map(r => r.id)"), ["r1", "r2", "r3"])
+            self.browser.click("#rules-export-dialog button", "Close")
             self.browser.evaluate("setRuleScopeFilter('project:alpha')")
             # Without the clipboard API, copying selects a text field, which must be inside the dialog.
             self.browser.evaluate("""(() => {

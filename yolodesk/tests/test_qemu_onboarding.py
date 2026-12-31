@@ -516,6 +516,7 @@ class QemuOnboardingTests(unittest.TestCase):
         self.assertEqual(server.guest(f"echo 'print(1)' > /tmp/demo.py; {run}"), "accepted ['a b']")
 
     def _check_rules_export(self, server: Yolodesk, browser: Browser) -> None:
+        server.post("/api/ui/rules", {"kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "zed *"})
         browser.open(f"{server.url}/rules")
         wait_for(
             lambda: browser.evaluate(
@@ -527,7 +528,9 @@ class QemuOnboardingTests(unittest.TestCase):
         browser.click(".rules-nav button", "Export rules")
         browser.evaluate("copyRulesExport()")
         state = server.get("/api/ui/state")
-        exported = [{key: value for key, value in rule.items() if key != "recent_hits"} for rule in state["rules"]]
+        exported = [{key: value for key, value in rule.items() if key != "recent_hits"} for rule in state["rules"]
+                    if not rule.get("bundled")]
+        self.assertTrue(exported)
         self.assertCountEqual(json.loads(browser.evaluate("window.copiedText")), exported)
         browser.click("#rules-export-dialog button", "Close")
         script, = state["scripts"]  # accepted earlier, and not part of the export

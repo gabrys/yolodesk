@@ -1680,15 +1680,20 @@ async function revokeScript(id) {
 // The open export dialog: the rule groups shown when it was opened, as [label, rules].
 let rulesExport = [];
 
-function renderRulesExportButton(rules) {
-  if (!rules.length) return '';
+// Every Yolodesk has the bundled rules already.
+function exportableRules() {
+  return filteredRules().filter(r => !r.bundled);
+}
+
+function renderRulesExportButton() {
+  if (!exportableRules().length) return '';
   return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="openRulesExport()" title="Choose rules to copy as JSON">Export rules</button>`;
 }
 
-// Offers the rules the scope filter shows, bundled and 12h ones included.
+// Offers the rules the scope filter shows, 12h ones included, except bundled ones.
 // Accepted scripts are not rules and stay out.
 function openRulesExport() {
-  const groups = groupRules(filteredRules());
+  const groups = groupRules(exportableRules());
   rulesExport = [['Tools', groups.tools], ['Paths', groups.paths], ['Domains', groups.domains],
     ['Commands', groups.commands], ['12h TTL', groups.ttl]].filter(([, rules]) => rules.length);
   const scope = ruleScopeFilter && document.querySelector('.rule-scope-filter')?.selectedOptions[0]?.textContent;
@@ -1854,7 +1859,7 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), renderRulesExportButton(rules), undefined, scopeFilter);
+  ].filter(([, , n]) => n), renderRulesExportButton(), undefined, scopeFilter);
   return nav + html;
 }
 
