@@ -91,11 +91,14 @@ they are still running.
   repositories, as directories, in the first prompt.
 - **Workspaces.** Each session started from Yolodesk has its own directory,
   `~/yolo/<session ID>`, with its metadata in `ysession.json`. If the project
-  has repositories, the first prompt tells the session to change code only in git
-  worktrees there, and to use the shared checkouts, such as `~/git/<owner>/<repo>`, for
-  reading and for integrating finished work when you ask. This is an
-  instruction, not a sandbox. Deleting a session removes its metadata, but not
-  its worktrees; use `git worktree remove`.
+  has repositories, the first prompt points the session to `~/yolo/AGENTS.md`, which
+  tells it to change code only in git worktrees there, and to use the shared checkouts,
+  such as `~/git/<owner>/<repo>`, for reading and for integrating finished work when you
+  ask. It also asks for simple commands instead of complex Bash scripts, which AAP
+  denies. This is an instruction, not a sandbox. Do not edit
+  `AGENTS.md` or `README.md` in `~/yolo`: they are read-only, and the agent resets
+  them whenever it starts a new session. Deleting a session removes its metadata, but
+  not its worktrees; use `git worktree remove`.
 - **Preview.** While a preview is open, the agent resizes the tmux window to
   100×160. It restores the previous sizing 15 seconds after the last request.
 - **Closing.** Closing a session ends the CLI and discards unsent text. The

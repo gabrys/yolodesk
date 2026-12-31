@@ -727,6 +727,15 @@ class SessionLaunchTests(unittest.TestCase):
                     + yolodesk_agent.workspace_instructions(workspace),
                 ])
                 self.assertIn(f"Session workspace: {workspace}\n", argv[-1])
+                agents = state_home / "yolo" / "AGENTS.md"
+                self.assertIn(f"read {agents}.", argv[-1])
+                self.assertNotIn("worktree", argv[-1])
+                self.assertEqual(agents.read_text(encoding="utf-8"), yolodesk_agent.WORKSPACE_AGENTS)
+                readme = agents.with_name("README.md")
+                for path in (agents, readme):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o444)
+                    path.chmod(0o644)
+                    path.write_text("My edits\n", encoding="utf-8")
                 self.assertEqual(local_sessions.prompt_title(argv[-1]), "Check tests")
 
                 # agy learns its ID only after the start, so it fills in the path itself.
@@ -736,6 +745,21 @@ class SessionLaunchTests(unittest.TestCase):
                 })
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertIn(f'"workspace": "{state_home}/yolo/<Conversation ID>"}}\n\nCheck tests\n\n', argv[-1])
+                self.assertIn("Before responding, save the exact JSON object", argv[-1])
+                self.assertTrue(argv[-1].endswith(
+                    f"\n\nSession workspace: {state_home}/yolo/<Conversation ID>\n"
+                    f"Before running any other command, read {agents}."))
+                # Each new session resets the shared files.
+                for path, text in ((agents, yolodesk_agent.WORKSPACE_AGENTS),
+                                   (readme, yolodesk_agent.WORKSPACE_README)):
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o444)
+
+                # A failed write is only logged, separately for each file.
+                with patch.object(yolodesk_agent, "_write_text_atomic", side_effect=OSError("disk full")), \
+                        self.assertLogs(level="WARNING") as logs:
+                    yolodesk_agent.reset_workspace_files()
+                self.assertEqual(len(logs.output), 2)
 
                 # A closed session's view reopens it with the typed message as its first prompt.
                 for runtime, tail in (

@@ -715,6 +715,7 @@ class QemuOnboardingTests(unittest.TestCase):
         self.assertEqual((row["cwd"], row["metadata"]), ("~", metadata))
         self.assertEqual(json.loads(server.guest(f"cat {workspace}/ysession.json")), metadata)
         self.assertIn("ysession.json", server.guest("cat ~/yolo/README.md"))
+        self.assertIn("worktree add", server.guest("cat ~/yolo/AGENTS.md"))
         self.assertIn(f"Session workspace: {workspace}", server.guest(f"cat ~/.pi/agent/sessions/*/*_{identifier}.jsonl"))
         self.assertEqual(len(replies(identifier)), 1)
         self.assertTrue(replies(identifier)[0])
