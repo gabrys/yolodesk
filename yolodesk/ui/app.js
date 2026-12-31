@@ -4479,6 +4479,8 @@ let projectFormRepos = [];
 // Those of them to create on GitHub on Save.
 let projectFormNewRepos = new Set();
 let projectFormSaving = false;
+// Whether the field for another repository is open; without any repository it always shows.
+let projectRepoInputOpen = false;
 let knownHosts = [];
 // Hosts whose agent reported within the last couple of minutes (green dot).
 let activeHosts = [];
@@ -4565,6 +4567,7 @@ function addProjectRepo(repo, create = false) {
     projectFormRepos = sortRepos([...projectFormRepos, repo]);
     if (create) projectFormNewRepos.add(repo);
   }
+  projectRepoInputOpen = false;
   const nameInput = document.getElementById('project-name-input');
   if (!editingProjectId && nameInput && !nameInput.value.trim()) nameInput.value = repo.split('/')[1];
   setProjectFormError('');
@@ -4656,7 +4659,7 @@ function applyProjectRepoSuggestion(index) {
   addProjectRepo(item.repo, item.create);
   input.value = '';
   clearProjectRepoSuggestions();
-  input.focus();
+  document.getElementById('project-repo-more')?.focus();
 }
 
 function handleProjectRepoFocus() {
@@ -4706,8 +4709,7 @@ function renderProjectFormRepos() {
   list.innerHTML = projectFormRepos.map((repo, index) => {
     const added = onVm ? findVmRepo(repo) : null;
     const status = projectFormNewRepos.has(repo) ? 'create on save'
-      : added ? (vmRepos.vm_ready && REPO_STATE_LABELS[added.state]) || ''
-      : onVm && vmRepos ? 'clone on save' : '';
+      : (added && vmRepos.vm_ready && REPO_STATE_LABELS[added.state]) || '';
     const failed = added?.state === 'failed';
     return `
     <span class="project-dir-chip" title="${esc([repoDirectory(repo), failed && added.error].filter(Boolean).join(' · '))}">
@@ -4716,6 +4718,15 @@ function renderProjectFormRepos() {
       <button type="button" onclick="removeProjectRepo(${index})" title="Remove from project" aria-label="Remove ${esc(repo)}">×</button>
     </span>`;
   }).join('');
+  const inputShown = projectRepoInputOpen || !projectFormRepos.length;
+  document.getElementById('project-repo-add-row').hidden = !inputShown;
+  document.getElementById('project-repo-more').hidden = inputShown;
+}
+
+function openProjectRepoInput() {
+  projectRepoInputOpen = true;
+  renderProjectFormRepos();
+  document.getElementById('project-repo-input')?.focus();
 }
 
 // Returns false, with a message in the form, when the text does not name a repository.
@@ -4735,7 +4746,7 @@ function addProjectRepoFromInput() {
   addProjectRepo(repo);
   input.value = '';
   clearProjectRepoSuggestions();
-  input.focus();
+  document.getElementById('project-repo-more')?.focus();
   return true;
 }
 
@@ -4995,8 +5006,12 @@ function renderProjectFormMarkup(project = null) {
         ${renderProjectColorPicker(project)}
         <div class="project-field">
           <label for="project-repo-input">Git repositories</label>
-          <div id="project-repo-list" class="project-dir-list"></div>
-          <div class="project-dir-add-row">
+          <div class="project-repo-row">
+            <div id="project-repo-list" class="project-dir-list"></div>
+            <button id="project-repo-more" type="button" class="ghost" onclick="openProjectRepoInput()"
+              aria-label="Add another repository" hidden>+ Add</button>
+          </div>
+          <div id="project-repo-add-row" class="project-dir-add-row">
             <div class="session-directory-custom">
               <input id="project-repo-input" type="text" name="repo"
                 aria-label="Git repository" aria-autocomplete="list"
@@ -5047,6 +5062,7 @@ function openProjectForm(projectId = null) {
     projectFormDefaultColor = randomUnusedProjectColor();
   }
   projectFormNewRepos.clear();
+  projectRepoInputOpen = false;
   projectFormOpen = true;
   projectFormSaving = false;
   renderProjectForm();
@@ -5620,7 +5636,7 @@ function updateVmOnboarding() {
     renderCard(`
       ${header}
       <h2>Create your first project</h2>
-      <p class="meta">Sessions are started in a project. Pick the GitHub repositories to clone into the VM for it, or directories already there.</p>`);
+      <p class="meta">Sessions are started in a project. Pick the GitHub repository to clone into the VM for it.</p>`);
     return;
   }
 
@@ -5641,7 +5657,7 @@ function updateVmOnboarding() {
       <p class="meta">The VM is running and GitHub is connected.</p>
       <div class="setup-actions"><button type="button" class="approve" onclick="completeVmOnboarding()">Finish setup</button></div>`
       : `<h2>Create your first project</h2>
-      <p class="meta">Sessions are started in a project. Pick the GitHub repositories to clone into the VM for it.</p>`}
+      <p class="meta">Sessions are started in a project. Pick the GitHub repository to clone into the VM for it.</p>`}
       ${vmAuthMessage && vmAuthMessageError ? `<p class="vm-msg err">${esc(vmAuthMessage)}</p>` : ''}`);
     return;
   }

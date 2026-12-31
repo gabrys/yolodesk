@@ -583,7 +583,7 @@ class QemuOnboardingTests(unittest.TestCase):
         browser.evaluate(f"document.getElementById('project-repo-input').value = {json.dumps(GITHUB_REPO)}")
         browser.click("#project-form button", "Add")
         self.assertIn(
-            f"{repo} clone on save",
+            repo,
             " ".join(browser.evaluate("document.getElementById('project-repo-list').textContent").split()),
         )
         browser.click("#project-form button", "Create project")

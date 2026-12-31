@@ -917,6 +917,11 @@
   .project-host-check { color: #58a6ff; font-size: 12px; flex: none; }
   .project-host-empty { padding: 7px 9px; font-size: 12.5px; color: var(--muted); }
   .project-dir-add-row { display: flex; gap: 8px; align-items: center; }
+  .project-dir-add-row[hidden], #project-repo-more[hidden] { display: none; }
+  .project-repo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .project-repo-row:has(> .project-dir-list:empty) { display: none; }
+  .project-repo-row .project-dir-list { min-width: 0; }
+  #project-repo-more { min-height: 28px; padding: 3px 10px; }
   .project-dir-add-row .session-directory-custom { flex: 1; min-width: 0; position: relative; }
   .project-dir-add-row input[type="text"] { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
   .project-dir-list { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -936,7 +941,7 @@
   .project-dir-chip .repo-state.failed { color: #ffa198; }
   .project-card-dirs .project-dir-chip { padding: 2px 7px; }
   .project-form-actions { display: flex; align-items: center; gap: 8px; }
-  .project-field-label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .project-field-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
   .project-color-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .project-form label.project-color-option { position: relative; flex-direction: row; gap: 0; cursor: pointer; }
   .project-color-option input { position: absolute; opacity: 0; width: 1px; height: 1px; }

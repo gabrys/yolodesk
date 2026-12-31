@@ -151,7 +151,16 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: self.browser.evaluate("vmGithubReposLoaded && vmRepos?.repos.length === 1"),
                  timeout=15, what="the repositories")
 
+        def input_shown() -> bool:
+            shown = self.browser.evaluate("document.getElementById('project-repo-input').checkVisibility()")
+            more = self.browser.evaluate("document.getElementById('project-repo-more').checkVisibility()")
+            self.assertNotEqual(shown, more)
+            return shown
+
         def add(text: str) -> tuple[list[str], str]:
+            if not input_shown():
+                self.browser.click("#project-form button", "+ Add")
+            self.assertTrue(input_shown())
             self.browser.evaluate(f"document.getElementById('project-repo-input').value = {json.dumps(text)}")
             self.browser.click("#project-form button", "Add")
             return tuple(self.browser.evaluate("""[
@@ -165,7 +174,14 @@ class UiTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(add(path), ([], error))
         self.assertEqual(add("old"), (["me/old cloned"], ""))
-        self.assertEqual(add("you/new"), (["me/old cloned", "you/new clone on save"], ""))
+        self.assertFalse(input_shown())
+        self.assertEqual(add("you/new"), (["me/old cloned", "you/new"], ""))
+        self.assertFalse(input_shown())
+        # Without any repository the field is back.
+        self.browser.evaluate("removeProjectRepo(1), removeProjectRepo(0), undefined")
+        self.assertTrue(input_shown())
+        add("old")
+        add("you/new")
         self.browser.click("#project-form button", "Save")
         wait_for(lambda: len(self.hub.projects.list_projects()) == 2, timeout=15, what="the project")
         project = self.hub.projects.list_projects()[1]
