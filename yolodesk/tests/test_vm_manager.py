@@ -277,11 +277,12 @@ class FirstUseSetupTests(unittest.TestCase):
         self.assertEqual(self.step_names(), ["copilot", "claude", "pi"])
 
     def test_agents_not_chosen_are_removed_before_the_others_are_installed(self):
-        self.assertFalse([step for step in self.boot_steps() if step["order"] == 0])
+        self.assertEqual([step["name"] for step in self.boot_steps() if step["order"] == 0], ["remove openrouter"])
         self.save(install_agents=["codex"])
         steps = [(step["order"], step["name"]) for step in self.boot_steps()]
         self.assertEqual(steps, [
-            (0, "remove copilot"), (0, "remove claude"), (0, "remove antigravity"), (1, "codex"), (1, "pi"),
+            (0, "remove copilot"), (0, "remove claude"), (0, "remove antigravity"),
+            (0, "remove openrouter"), (1, "codex"), (1, "pi"),
         ])
 
     def test_first_use_settings_only_before_the_first_start(self):
@@ -350,11 +351,44 @@ class FirstUseSetupTests(unittest.TestCase):
         marker = steps["nope"].removeprefix("touch ")
         self.assertIn(f"NOPE_MARKER = Path(\"{marker}\")", agent)
 
-    def test_openrouter_choice_adds_no_step_and_shows_in_status(self):
+    def test_openrouter_is_turned_off_where_the_agent_looks_unless_chosen(self):
         self.assertFalse(self.vm.status()["setup_openrouter"])
+        off, = [step["run"] for step in self.boot_steps() if step["name"] == "remove openrouter"]
+        marker = off.strip().removeprefix("touch ")
+        usage = (ROOT.parent / "yolodesk-agent" / "ai_usage.py").read_text(encoding="utf-8")
+        self.assertIn(f"OPENROUTER_OFF_MARKER = Path(\"{marker}\")", usage)
         self.save(install_agents=["codex", "openrouter"])
-        self.assertEqual(self.step_names(), ["codex", "pi"])
+        self.assertEqual(self.step_names(), ["codex", "pi", "openrouter"])
+        self.assertNotIn("remove openrouter", [step["name"] for step in self.boot_steps()])
         self.assertTrue(self.vm.status()["setup_openrouter"])
+
+    def reopen(self):
+        self.vm = vm_manager.ManagedVM(
+            "default", data_dir=self.vm.vm_dir.parents[1], runtime_dir=self.vm.runtime_dir.parent,
+            guest_agent_dir=self.vm.guest_agent_dir, internal_port=0,
+        )
+        return self.vm.settings()["install_agents"]
+
+    def save_pi_auth(self, auth):
+        encoded = base64.b64encode(json.dumps(auth).encode()).decode()
+        self.vm.auth_vault_path.write_text(json.dumps({"files": {".pi/agent/auth.json": encoded}}))
+
+    def test_openrouter_with_a_key_from_before_the_choice_is_chosen_once(self):
+        default = vm_manager.DEFAULT_SETTINGS["install_agents"]
+        self.save_pi_auth({"openai": {"key": "k"}})
+        self.assertEqual(self.reopen(), default)
+        self.save_pi_auth({"openrouter": {"key": "k"}})
+        self.vm.settings_path.write_text(json.dumps({"cpus": 2, "install_agents": ["codex"]}))
+        self.assertEqual(self.reopen(), ["codex", "openrouter"])
+        self.assertEqual(self.vm.settings()["cpus"], 2)
+        self.assertNotIn("openrouter", default)
+        self.save(install_agents=["codex"])
+        self.assertEqual(self.reopen(), ["codex"])
+
+    def test_openrouter_cleared_in_the_settings_stays_cleared(self):
+        self.save(install_agents=["codex"])
+        self.save_pi_auth({"openrouter": {"key": "k"}})
+        self.assertEqual(self.reopen(), ["codex"])
 
     def test_invalid_settings_are_not_saved(self):
         for changes in (

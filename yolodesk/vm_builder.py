@@ -197,6 +197,14 @@ systemctl restart yolodesk-maple
         "order": 1,
         "run": "touch /run/yolodesk-nope",
     },
+    # OpenRouter runs in Pi and installs nothing. When it is not chosen, a marker turns it off in the
+    # Yolodesk Agent until the next boot, and the API key stays. Hosts other than VMs have no marker.
+    {
+        "name": "openrouter",
+        "order": 1,
+        "run": "rm -f /run/yolodesk-openrouter-off",
+        "remove": "touch /run/yolodesk-openrouter-off\n",
+    },
 ]
 
 

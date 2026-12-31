@@ -134,9 +134,9 @@ The `nope` preset is for testing Yolodesk itself: a fake model in Pi that needs 
 account and answers every prompt with a refusal. Turn it on in the first-use
 setup or the VM tab.
 
-The `or-…` agent presets run OpenRouter models in the same Pi CLI. Tick OpenRouter in
-the first-use setup to be asked for the API key there, or paste it later under Accounts
-in the VM tab, where you also set a weekly budget and edit the presets; see
+The `or-…` agent presets run OpenRouter models in the same Pi CLI. Turn OpenRouter on
+in the first-use setup or the VM tab, then paste the API key under Accounts, where you
+also set a weekly budget and edit the presets. Turning it off keeps all of these; see
 [docs/openrouter.md](docs/openrouter.md).
 
 Set `YOLODESK_AAP_BEARER_TOKEN` in the server's environment to the same token.

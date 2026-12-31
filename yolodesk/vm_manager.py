@@ -37,9 +37,8 @@ from vm_builder import (
 from yolodesk_server.common import normalize_repo_name, normalize_repo_names
 
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
-# Agents chosen in the settings, each with a boot step of its name. OpenRouter runs in Pi, which
-# every VM gets, so it has no step; the first-use setup only asks for its API key.
-AGENT_CHOICES = {step["name"] for step in BOOT_STEPS} - {"pi"} | {"openrouter"}
+# Agents chosen in the settings, each with a boot step of its name. Every VM gets Pi.
+AGENT_CHOICES = {step["name"] for step in BOOT_STEPS} - {"pi"}
 MAPLE_MIN_RAM_GB = 8
 # Saved in settings.json when they are first changed.
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -1052,6 +1051,7 @@ class ManagedVM:
         self.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.token_path.exists():
             _atomic_write(self.token_path, secrets.token_urlsafe(32) + "\n", mode=0o600)
+        self._choose_openrouter_with_saved_key()
 
     def log(self, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -1071,17 +1071,36 @@ class ManagedVM:
             return dict(DEFAULT_SETTINGS)
         return {**DEFAULT_SETTINGS, **json.loads(self.settings_path.read_text(encoding="utf-8"))}
 
-    def has_saved_github_auth(self) -> bool:
+    def _saved_credentials(self, name: str) -> bytes:
+        """A credential file from the vault; empty when it is not there."""
         try:
             vault = json.loads(self.auth_vault_path.read_text(encoding="utf-8"))
             files = vault.get("files") if isinstance(vault, dict) else None
-            encoded = files.get(".config/gh/hosts.yml") if isinstance(files, dict) else None
-            if not isinstance(encoded, str):
-                return False
-            credentials = base64.b64decode(encoded, validate=True)
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
-            return False
+            encoded = files.get(name) if isinstance(files, dict) else None
+            return base64.b64decode(encoded, validate=True) if isinstance(encoded, str) else b""
+        except (OSError, ValueError):
+            return b""
+
+    def has_saved_github_auth(self) -> bool:
+        credentials = self._saved_credentials(".config/gh/hosts.yml")
         return b"github.com:" in credentials and b"oauth_token:" in credentials
+
+    def _choose_openrouter_with_saved_key(self) -> None:
+        """Choose OpenRouter once where its key was saved before the choice turned it on or off."""
+        if self._read_state().get("openrouter_choice_saved"):
+            return
+        try:
+            stored = json.loads(self._saved_credentials(".pi/agent/auth.json"))
+        except ValueError:
+            return
+        if not isinstance(stored, dict) or not stored.get("openrouter"):
+            return
+        settings = self.settings()
+        if "openrouter" not in settings["install_agents"]:
+            settings["install_agents"] = [*settings["install_agents"], "openrouter"]
+            _atomic_write(self.settings_path, json.dumps(settings, indent=2) + "\n")
+            self.log("OpenRouter has a saved key, so it is now chosen in the VM settings.")
+        self._write_state({"openrouter_choice_saved": True})
 
     def _save_first_use_settings(self, settings: Any) -> None:
         if self.system_disk.exists():
@@ -1109,6 +1128,7 @@ class ManagedVM:
         if "maple" in agents and settings["ram_gb"] < MAPLE_MIN_RAM_GB:
             raise ValueError(f"Maple needs at least {MAPLE_MIN_RAM_GB} GB of VM memory")
         _atomic_write(self.settings_path, json.dumps(settings, indent=2) + "\n")
+        self._write_state({"openrouter_choice_saved": True})
         self.log(f"Saved VM settings: {json.dumps(settings)}")
 
     def _boot_steps(self, settings: dict[str, Any]) -> list[dict[str, Any]]:

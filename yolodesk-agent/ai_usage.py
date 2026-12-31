@@ -1063,8 +1063,14 @@ def fetch_copilot():
 # OpenRouter — spending of the API key stored in Pi
 # ------------------------------------------------------------
 
+# Made on boot in a managed VM whose settings leave OpenRouter out. Its key stays in Pi.
+OPENROUTER_OFF_MARKER = Path("/run/yolodesk-openrouter-off")
+
+
 def openrouter_key():
-    """The OpenRouter key Pi uses, or None when it has none."""
+    """The OpenRouter key Pi uses, or None when it has none or OpenRouter is turned off."""
+    if OPENROUTER_OFF_MARKER.exists():
+        return None
     root = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
     try:
         stored = json.loads((root / "auth.json").read_text(encoding="utf-8"))

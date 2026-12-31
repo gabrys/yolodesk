@@ -70,6 +70,10 @@ class UiTest(unittest.TestCase):
         vm.status.side_effect = lambda: {
             "state": "ready", "onboarding_state": "complete", "logs": [], "settings": saved,
             "system_disk_exists": True, "data_disk_exists": True, "host_cpus": 8,
+            "setup_openrouter": "openrouter" in saved["install_agents"],
+        }
+        vm.auth_status.return_value = {
+            "vm_ready": True, "git": {}, "openrouter": {"authenticated": True, "detail": "Key …cdef"},
         }
         vm.save_settings.side_effect = saved.update
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
@@ -97,8 +101,18 @@ class UiTest(unittest.TestCase):
         view = wait_for(form, timeout=10, what="the VM settings")
         self.assertEqual(view, {
             "sizes": [4, 40, 100, 120], "labels": ["4", "100 GB", "120 GB"], "max_cpus": 8, "min_disk": 100,
-            "sparse": True, "agents": ["setup-agent-codex", "setup-pi"], "message": "",
+            "sparse": True, "agents": ["setup-agent-codex", "setup-pi", "setup-agent-openrouter"],
+            "message": "",
         })
+
+        def openrouter() -> list:
+            return self.browser.evaluate("""[
+                document.getElementById("setup-agent-openrouter").closest("label")
+                    .querySelector(".setup-agent-note").textContent,
+                document.getElementById("vm-or-details").offsetHeight > 0,
+            ]""")
+
+        wait_for(lambda: openrouter() == ["Key …cdef", True], timeout=10, what="the OpenRouter key")
         self.browser.evaluate("""(() => {
             const set = (id, value) => {
                 const input = document.getElementById(id);
@@ -109,6 +123,7 @@ class UiTest(unittest.TestCase):
             set("setup-cpus", 6);
             set("setup-data_disk_gb", 200);
             document.getElementById("setup-agent-nope").click();
+            document.getElementById("setup-agent-openrouter").click();
             updateVmView();  // a status poll keeps the changes
         })()""")
         view = form()
@@ -118,9 +133,9 @@ class UiTest(unittest.TestCase):
         view = wait_for(lambda: (now := form()) and now["message"] and now, timeout=10, what="the settings to be saved")
         self.assertEqual(view["message"], "Settings saved. Restart the VM to apply them.")
         self.assertEqual(view["sizes"], [6, 12, 100, 200])
-        # The choice made for OpenRouter in the setup is kept.
         self.assertEqual(saved, {"cpus": 6, "ram_gb": 12, "system_disk_gb": 100, "data_disk_gb": 200,
-                                 "install_agents": ["codex", "openrouter", "nope"]})
+                                 "install_agents": ["codex", "nope"]})
+        wait_for(lambda: openrouter() == ["Key …cdef", False], timeout=10, what="the OpenRouter card to go away")
 
     def test_vm_log_closes_on_entering_the_tab_after_an_operation(self) -> None:
         self.browser.open(f"{self.url}/vm")
@@ -304,7 +319,11 @@ class UiTest(unittest.TestCase):
                 doneRightOfRefresh: done.left > refresh.right && done.top === refresh.top
                     && done.height === refresh.height,
                 providers: [...accounts.querySelectorAll("#vm-auth-list strong")].map(el => el.textContent),
-                openrouter: Boolean(accounts.querySelector("#vm-or-details")),
+                openrouter: [false, true].map(chosen => {
+                    vmStatus.setup_openrouter = chosen;
+                    updateVmAuthCard();
+                    return accounts.querySelector("#vm-or-details").offsetHeight > 0;
+                }),
                 git: Boolean(accounts.querySelector("#vm-git-details")),
                 loginLogCollapsed: !document.querySelector("#vm-login-box .vm-login-log").open,
                 sendEnterInLoginLog: Boolean(document.querySelector(
@@ -323,7 +342,7 @@ class UiTest(unittest.TestCase):
             "visible": True,
             "doneRightOfRefresh": True,
             "providers": ["GitHub", "Claude Code", "Codex"],
-            "openrouter": True,
+            "openrouter": [False, True],
             "git": True,
             "loginLogCollapsed": True,
             "sendEnterInLoginLog": True,

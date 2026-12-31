@@ -703,7 +703,8 @@ def openrouter_models():
         stamp = (local_sessions.pi_root() / "auth.json").stat().st_mtime_ns
     except OSError:
         stamp = None
-    if not shutil.which("pi") or stamp is None and not os.environ.get("OPENROUTER_API_KEY"):
+    if (ai_usage.OPENROUTER_OFF_MARKER.exists() or not shutil.which("pi")
+            or stamp is None and not os.environ.get("OPENROUTER_API_KEY")):
         _openrouter.update(stamp=None, refreshed=0.0, listed=0.0, models=[])
         return []
     now = time.time()
@@ -745,6 +746,8 @@ def pi_args(model=None, *, resume=False):
     elif not is_openrouter_model(model):
         check_maple()
         selected = ["--model", "yolodesk/maple"]
+    elif ai_usage.OPENROUTER_OFF_MARKER.exists():
+        raise ValueError("OpenRouter is turned off. Choose it in the VM settings and restart the VM.")
     elif resume:
         selected = []  # Pi returns to the session's last model.
     else:

@@ -169,6 +169,12 @@ class BudgetTests(TempDirTestCase):
             (self.tmp / "auth.json").write_text(json.dumps({"openrouter": {"type": "api_key", "key": KEY}}))
             run.return_value = SimpleNamespace(returncode=0, stdout=KEY + "\n")
             self.assertEqual(ai_usage.openrouter_key(), KEY)
+            run.reset_mock()
+            marker = self.tmp / "off"
+            marker.touch()
+            with patch.object(ai_usage, "OPENROUTER_OFF_MARKER", marker):
+                self.assertIsNone(ai_usage.openrouter_key())
+            run.assert_not_called()
 
 
 class LaunchTests(TempDirTestCase):
@@ -226,6 +232,26 @@ class LaunchTests(TempDirTestCase):
         argv = self.launch(action="resume", session_id=SESSION_ID)
         self.assertNotIn("--model", argv)
         self.assertIn(str(yolodesk_agent.PI_EXTENSION), argv)
+
+    def test_nothing_runs_on_openrouter_while_it_is_off(self):
+        path = local_sessions.session_metadata_path(SESSION_ID)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"model": f"openrouter/{KIMI}"}))
+        auth = self.tmp / "pi" / "auth.json"
+        auth.parent.mkdir()
+        auth.write_text("{}")
+        marker = self.tmp / "off"
+        marker.touch()
+        with patch.object(ai_usage, "OPENROUTER_OFF_MARKER", marker):
+            for job in ({"action": "start", "prompt": "", "model": f"openrouter/{KIMI}"},
+                        {"action": "resume", "session_id": SESSION_ID}):
+                with self.subTest(job["action"]), self.assertRaisesRegex(ValueError, "turned off"):
+                    self.launch(**job)
+            with patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/pi"), \
+                    patch.object(yolodesk_agent.subprocess, "run") as run, \
+                    patch.dict(yolodesk_agent._openrouter):
+                self.assertEqual(yolodesk_agent.openrouter_models(), [])
+                run.assert_not_called()
 
     def test_model_list_is_read_from_pi(self):
         output = ("provider    model                    context\n"

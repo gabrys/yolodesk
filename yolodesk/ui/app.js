@@ -5424,7 +5424,7 @@ const VM_SETUP_AGENTS = [
   { id: 'claude', label: 'Claude' },
   // Models for Pi, which is always installed.
   { id: 'maple', label: 'Maple', note: 'Local model, 5.5 GB download', pi: true, minRamGb: 8 },
-  // Installs nothing: the setup asks for the API key once the VM runs.
+  // Installs nothing: turns on the or-... presets and reviewers, and the card in Accounts.
   { id: 'openrouter', label: 'OpenRouter', note: 'Cloud models, needs an API key', pi: true },
   { id: 'nope', label: 'Nope', note: 'Minimal model that always refuses', pi: true },
 ];
@@ -5474,6 +5474,7 @@ function vmSetupDefaultRam() {
 }
 
 function vmSetupAgentNote(agent) {
+  if (agent.id === 'openrouter' && vmAuth?.openrouter?.authenticated) return vmAuth.openrouter.detail;
   return vmSetupAgentFits(agent) ? agent.note : `Needs ${agent.minRamGb} GB of memory, VM has ${vmSetupRamGb} GB`;
 }
 
@@ -5553,7 +5554,7 @@ function vmSetupSettings() {
 }
 
 // Size and agents of the VM, in the first-use setup and in the VM tab. Disks can only grow.
-function vmOptionsHtml(ramMaxGb, agents) {
+function vmOptionsHtml(ramMaxGb) {
   const ramOverHalfHost = vmSetupRamOverHalfHost();
   return `
     <div class="setup-options">
@@ -5566,10 +5567,10 @@ function vmOptionsHtml(ramMaxGb, agents) {
       <p class="meta setup-disk-note">Disks are sparse: the size is a limit, not reserved up front. They take space on the host only as the VM writes data.</p>
       <fieldset class="setup-agent-options">
         <legend>Coding agents</legend>
-        ${agents.filter(agent => !agent.pi).map(vmSetupAgentHtml).join('')}
+        ${VM_SETUP_AGENTS.filter(agent => !agent.pi).map(vmSetupAgentHtml).join('')}
         <div class="setup-pi" role="group" aria-label="Pi">
           <label class="setup-agent-option"><input type="checkbox" id="setup-pi" checked disabled><span>Pi</span></label>
-          ${agents.filter(agent => agent.pi).map(vmSetupAgentHtml).join('')}
+          ${VM_SETUP_AGENTS.filter(agent => agent.pi).map(vmSetupAgentHtml).join('')}
         </div>
       </fieldset>
     </div>`;
@@ -5730,7 +5731,7 @@ function updateVmOnboarding() {
   if (!vmSetupRamChosen) vmSetupRamGb = vmSetupDefaultRam();
   vmSetupRamGb = Math.min(vmSetupRamGb, ramMaxGb);
   vmSetupSizes.cpus = Math.min(vmSetupSizes.cpus, vmSetupCpuMax());
-  const setupOptions = vmOptionsHtml(ramMaxGb, VM_SETUP_AGENTS);
+  const setupOptions = vmOptionsHtml(ramMaxGb);
 
   if (vmReady && !ghReady) {
     const authControl = ghLoginPending
@@ -6239,6 +6240,10 @@ async function deleteOpenrouterPreset(name) {
 
 // Leaves the inputs alone: they may be in use.
 function updateOpenrouterCard() {
+  const note = document.getElementById('setup-agent-openrouter')?.closest('label').querySelector('.setup-agent-note');
+  if (note) note.textContent = vmSetupAgentNote(VM_SETUP_AGENTS.find(agent => agent.id === 'openrouter'));
+  const card = document.getElementById('vm-or-details');
+  if (card) card.hidden = !vmStatus?.setup_openrouter;
   const list = document.getElementById('or-presets');
   if (!list) return;
   const info = vmAuth?.openrouter;
@@ -6699,9 +6704,8 @@ function updateVmSettings() {
   vmSetupSizes = sizes;
   vmSetupRamChosen = true;
   vmSetupAgents = new Set(install_agents);
-  // OpenRouter is set up under Accounts.
   root.innerHTML = `
-    ${vmOptionsHtml(Math.max(vmSetupRamMax(), vmSetupRamGb), VM_SETUP_AGENTS.filter(agent => agent.id !== 'openrouter'))}
+    ${vmOptionsHtml(Math.max(vmSetupRamMax(), vmSetupRamGb))}
     <p class="meta">Changes apply when the VM next starts. Disks can only be made bigger. Agents you clear are uninstalled then, but keep their logins and sessions in case you add them back.</p>
     <div class="vm-actions"><button type="button" class="approve" onclick="saveVmSettings()">Save settings</button></div>`;
 }
@@ -7077,7 +7081,7 @@ function vmAuthCardContentHtml(setup = false) {
       </div>
     </div>
     <div id="vm-auth-list" class="vm-auth-list"></div>
-    <details id="vm-or-details" class="vm-auth-list" ontoggle="if (this.open) fetchOpenrouter()">
+    <details id="vm-or-details" class="vm-auth-list" hidden ontoggle="if (this.open) fetchOpenrouter()">
       <summary class="vm-auth-row">
         <span id="or-dot" class="vm-auth-dot idle" aria-hidden="true"></span>
         <strong>OpenRouter</strong>

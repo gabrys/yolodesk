@@ -4,7 +4,11 @@ Presety `or-...` uruchamiają [Pi](https://github.com/earendil-works/pi) (runtim
 
 ## Konfiguracja
 
-Wszystko jest w zakładce VM: Accounts > OpenRouter. Klucz można też podać przy pierwszej konfiguracji: po zaznaczeniu OpenRouter kreator pyta o niego, gdy VM już działa, a GitHub jest połączony. Ten krok można pominąć.
+OpenRouter włącza się w opcjach VM, w ramce Pi: w kreatorze pierwszej konfiguracji albo w zakładce VM. Karta Accounts > OpenRouter jest widoczna tylko wtedy, gdy jest zaznaczony. W kreatorze pojawia się, gdy VM już działa, a GitHub jest połączony; ten krok można pominąć.
+
+Odznaczenie wyłącza od następnego startu VM presety `or-...`, recenzentów i wznawianie sesji na modelach OpenRoutera. Klucz, budżet i presety zostają. Krok startowy tworzy wtedy w VM plik `/run/yolodesk-openrouter-off`, który sprawdza agent; na hostach poza VM go nie ma, więc tam decyduje sam klucz. Jeśli klucz zapisano, zanim wybór zaczął działać, serwer raz zaznacza OpenRouter sam.
+
+W karcie są:
 
 - **Klucz API.** VM najpierw sprawdza go w OpenRouterze, a potem zapisuje w `~/.pi/agent/auth.json`. Klucz idzie do VM przez stdin, więc nie ma go w logach ani na liście procesów. Trafia też do kopii poświadczeń Yolodesk, z której wraca po resecie systemu. Agenci w VM mogą go odczytać, dlatego warto ustawić mu limit wydatków w OpenRouterze.
 - **Budżet tygodniowy** w USD, domyślnie 10. AI usage pokazuje wydatki klucza w bieżącym tygodniu (od poniedziałku 00:00 UTC) jako procent budżetu. Po jego wyczerpaniu New session blokuje presety `or-...`, o ile jest inny wolny agent. Trwających sesji budżet nie zatrzymuje.
@@ -16,7 +20,7 @@ Poza VM klucz dodaje się na hoście agenta poleceniem `pi auth login openrouter
 
 ## Sesje
 
-Presety widać, gdy na hoście jest Pi, a OpenRouter przyjmuje klucz. Przed startem agent sprawdza, czy model jest na liście Pi: `--model` przyjmuje wzorce, więc Pi mogłoby zamiast brakującego modelu uruchomić podobny. Wznowiona sesja wraca do swojego ostatniego modelu, także po usunięciu presetu.
+Presety widać, gdy na hoście jest Pi, a OpenRouter jest włączony i przyjmuje klucz. Przed startem agent sprawdza, czy model jest na liście Pi: `--model` przyjmuje wzorce, więc Pi mogłoby zamiast brakującego modelu uruchomić podobny. Wznowiona sesja wraca do swojego ostatniego modelu, także po usunięciu presetu.
 
 Zapytania do OpenRoutera idą bez limitu długości odpowiedzi: usuwa go [`pi_yolodesk_extension.js`](../../yolodesk-agent/pi_yolodesk_extension.js). Pi prosi o maksimum modelu, np. ok. 940 tys. tokenów dla Kimi, a OpenRouter odrzuca zapytanie błędem 402, gdy środki nie pokrywają całego limitu, nawet jeśli odpowiedź byłaby krótka. Bez limitu w zapytaniu rezerwuje mniej.
 
@@ -24,7 +28,7 @@ Zatwierdzanie przez AAP, katalog startowy i pliki sesji są takie jak dla [Maple
 
 ## AI review
 
-Gdy OpenRouter przyjmuje klucz, skrypty mogą recenzować także `or-gpt` (`openai/gpt-6.2-sol`), `or-claude` (`anthropic/claude-sonnet-5.6`) i `or-kimi` (`~moonshotai/kimi-latest`). Bez klucza nie są brane pod uwagę. Modele są stałe: `REVIEW_CANDIDATES` w [`yolodesk.py`](../yolodesk.py) i `OPENROUTER_MODELS` w [`review_python.py`](../../yolodesk-agent/review_python.py). Presety o tych samych nazwach dotyczą tylko sesji.
+Gdy OpenRouter jest włączony i przyjmuje klucz, skrypty mogą recenzować także `or-gpt` (`openai/gpt-6.2-sol`), `or-claude` (`anthropic/claude-sonnet-5.6`) i `or-kimi` (`~moonshotai/kimi-latest`). Bez klucza nie są brane pod uwagę. Modele są stałe: `REVIEW_CANDIDATES` w [`yolodesk.py`](../yolodesk.py) i `OPENROUTER_MODELS` w [`review_python.py`](../../yolodesk-agent/review_python.py). Presety o tych samych nazwach dotyczą tylko sesji.
 
 Każda recenzja jest płatna, więc ci recenzenci dostają dodatkowy punkt kary. Poza tym obowiązują ich zwykłe zasady: punkt powyżej 60% budżetu tygodniowego lub przy zbyt szybkim wydawaniu, 100 punktów powyżej 80%. W praktyce wchodzą, gdy subskrypcje są mocno zużyte, albo przy ponownej recenzji.
 
