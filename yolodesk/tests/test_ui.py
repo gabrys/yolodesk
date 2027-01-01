@@ -902,28 +902,42 @@ class UiTest(unittest.TestCase):
             return file.right <= send.left && send.right <= box.right
                 && file.top === send.top && send.top >= box.top && send.bottom <= box.bottom;
         })()"""))
-        # Only a single line and scrolled text stay beside the buttons. Other text takes the full width,
-        # and the buttons get a row of their own when its last line would reach them.
+        # Only a single line stays beside the buttons. Longer text takes the full width, and the buttons
+        # get a row of their own when its last line would reach them.
         layouts = self.browser.evaluate("""(() => {
             const field = document.getElementById("session-input");
+            const frame = field.closest(".prompt-scroll");
             const layout = text => {
                 field.value = text;
                 resizeSessionInput(field);
                 const style = getComputedStyle(field);
                 return [style.paddingRight, style.paddingBottom, field.offsetHeight,
-                    field.scrollHeight > field.clientHeight];
+                    frame.scrollHeight > frame.clientHeight];
             };
             let long = "one\\nx";
             while (layout(long)[1] === "12px" && long.length < 1000) long += " x";
-            const layouts = [layout("one"), layout("one\\ntwo"), layout(long), layout(long + "\\ntwo"),
-                layout("one\\n".repeat(50))];
-            layouts[4].splice(2, 1);  // depends on the window's height
-            layout("one\\ntwo");
-            return layouts;
+            return [layout("one"), layout("one\\ntwo"), layout(long), layout(long + "\\ntwo"),
+                layout("one\\n".repeat(50) + "one")];
         })()""")
         self.assertEqual(layouts, [
-            ["69px", "8px", 38, False], ["8px", "12px", 62, False], ["8px", "32px", 82, False],
-            ["8px", "12px", 82, False], ["69px", "8px", True]])
+            ["69px","8px", 36, False], ["8px", "12px", 60, False], ["8px", "32px", 80, False],
+            ["8px", "12px", 80, False], ["8px", "12px", 51 * 20 + 20, True]])
+        # The buttons scroll with a long text: in view while writing at its end, away from its start.
+        # Editing at the start keeps the scroll position.
+        self.assertEqual(self.browser.evaluate("""(() => {
+            const field = document.getElementById("session-input");
+            const frame = field.closest(".prompt-scroll");
+            const inView = () => document.querySelector(".session-input .session-send-btn").getBoundingClientRect().bottom
+                <= frame.getBoundingClientRect().bottom;
+            const views = [inView()];
+            frame.scrollTop = 0;
+            field.setRangeText("x", 0, 0, "end");
+            resizeSessionInput(field);
+            views.push(inView(), frame.scrollTop);
+            field.value = "one\\ntwo";
+            resizeSessionInput(field);
+            return views;
+        })()"""), [True, False, 0])
         box = self.browser.evaluate(
             f"(r => ({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }}))({button}.getBoundingClientRect())")
         for event in ("mousePressed", "mouseReleased"):

@@ -312,14 +312,12 @@
     padding: 0 4px; font-size: 14px; line-height: 1;
   }
   .session-continue-pill button:hover { color: #ffa198; }
-  .session-new-prompt-wrap { position: relative; }
   /* In the prompt's bottom right corner, beside its last line. */
   .session-file-btn {
-    position: absolute; right: 5px; bottom: 5px; width: 28px; height: 28px; padding: 0;
+    position: absolute; right: 4px; bottom: 4px; width: 28px; height: 28px; padding: 0;
     display: inline-flex; align-items: center; justify-content: center;
     border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .session-input .session-file-btn { right: 11px; bottom: 11px; }
   .session-file-btn:hover:enabled { background: #30363d; color: var(--text); }
   .session-file-btn:disabled, .session-prompt:disabled ~ .session-file-btn { opacity: 0.4; cursor: not-allowed; }
   .session-prompt:disabled ~ .session-file-btn { pointer-events: none; }
@@ -330,7 +328,7 @@
   .session-file-btn.uploading svg { animation: file-uploading 1s ease-in-out infinite alternate; }
   @keyframes file-uploading { to { opacity: 0.25; } }
   .session-create-btn {
-    position: absolute; top: 50%; right: 38px; transform: translateY(-50%);
+    position: absolute; top: 50%; right: 37px; transform: translateY(-50%);
     display: none; align-items: center; justify-content: center;
     height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 5px;
     background: #21262d; color: var(--text); font-size: 12px; line-height: 1; cursor: pointer;
@@ -731,11 +729,11 @@
   #session-terminal.copy-mode .session-input .session-copy-actions { display: flex; gap: 6px; }
   .session-copy-actions button { flex: 1; min-height: 38px; padding: 8px 12px; font-size: 15px; line-height: 20px; }
   /* Terminal keys for touch devices; they only make sense, and only fit, while the prompt is empty. */
-  .session-keys { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); display: none; gap: 4px; }
+  .session-keys { position: absolute; top: 50%; right: 5px; transform: translateY(-50%); display: none; gap: 4px; }
   .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-keys { display: flex; }
   .session-input .session-prompt:placeholder-shown:not(.has-files):enabled { padding-right: 260px; }
   /* The file button makes room for the keys while they are shown. */
-  .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-file-btn { right: 232px; }
+  .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-file-btn { right: 225px; }
   /* Phones lack room for the hint beside the keys; the placeholder stays so :placeholder-shown works. */
   @media (max-width: 640px) { #session-input::placeholder { color: transparent; } }
   .session-keys button {
@@ -755,7 +753,7 @@
   #session-terminal.session-closed .session-preview { opacity: 0.55; }
   #session-terminal.session-closed .session-keys { display: none; }
   .session-reopen-key {
-    position: absolute; top: 50%; right: 12px; transform: translateY(-50%); display: none;
+    position: absolute; top: 50%; right: 5px; transform: translateY(-50%); display: none;
     height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 5px;
     background: #21262d; color: var(--text); font-size: 13px; line-height: 1;
   }
@@ -763,24 +761,29 @@
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-reopen-key { display: block; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:not(.has-files):enabled { padding-right: 90px; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-file-btn { display: none; }
+  /* The prompt is as high as its text; this frame scrolls it together with its buttons. */
+  .prompt-scroll {
+    max-height: min(218px, 30dvh); overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
+  }
+  .prompt-scroll:has(.session-prompt:focus) { outline: 2px solid #c9d1d9; outline-offset: -2px; }
+  /* Buttons positioned in the frame itself would start at its visible bottom, not at the end of the text. */
+  .prompt-content { position: relative; }
   .session-prompt {
-    display: block; width: 100%; padding: 8px 38px 8px 8px; border: 1px solid var(--border); border-radius: 6px;
-    max-height: min(calc(10lh + 18px), 30dvh); overflow-y: auto; resize: none;
-    background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 20px;
+    display: block; width: 100%; padding: 8px 38px 8px 8px; border: 0; overflow: hidden; resize: none;
+    background: transparent; color: var(--text); font: inherit; font-size: 16px; line-height: 20px;
   }
   /* Only rendered for on-screen keyboards, where Enter adds a line. It takes the corner from the file button. */
   .session-send-btn {
-    position: absolute; right: 5px; bottom: 5px; width: 28px; height: 28px; padding: 0;
+    position: absolute; right: 4px; bottom: 4px; width: 28px; height: 28px; padding: 0;
     display: none; align-items: center; justify-content: center;
     border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .session-input .session-send-btn { right: 11px; bottom: 11px; }
   .session-send-btn svg { width: 21px; height: 21px; fill: currentColor; }
   .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-send-btn { display: inline-flex; }
   /* Also while disabled: resizeSessionInput measures a draft before its field is enabled. */
   .session-prompt:is(:not(:placeholder-shown), .has-files):has(~ .session-send-btn) { padding-right: 69px; }
-  .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 33px; }
-  .session-input .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 39px; }
+  .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 32px; }
   .session-prompt::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Files of the unsent message, under its prompt. */
   .message-files {
@@ -808,7 +811,7 @@
   .message-files button:hover { color: #ffa198; }
   .session-terminal-actions { display: flex; align-items: center; gap: 12px; }
   .session-terminal-bar .session-terminal-actions { flex: none; gap: 6px; white-space: nowrap; }
-  .session-prompt:focus { outline: 2px solid #c9d1d9; outline-offset: -2px; }
+  .session-prompt:focus { outline: none; }
   .session-prompt:disabled { opacity: 0.5; cursor: not-allowed; }
   .session-terminal-status a { color: #58a6ff; }
   .session-terminal-status { margin: 0; padding: 4px 12px; color: var(--muted); }

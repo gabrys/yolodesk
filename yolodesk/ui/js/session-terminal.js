@@ -418,13 +418,17 @@ const promptResizeObserver = new ResizeObserver(entries => requestAnimationFrame
 // the bottom right corner; longer text takes the full width instead, with room for them only at the end.
 function resizeSessionInput(field) {
   // Back to the stylesheet's padding, which also fits an empty field: its placeholder has other buttons.
-  field.style.height = field.style.paddingRight = field.style.paddingBottom = '';
+  field.style.paddingRight = field.style.paddingBottom = '';
+  if (!field.value) {
+    field.style.height = '';
+    return;
+  }
   // A hidden field has no width to wrap at; the observer calls again once it is shown.
-  if (!field.value || !field.offsetWidth) return;
+  // The old height stays until the new one is known: without it the frame would lose its scroll position.
+  if (!field.offsetWidth) return;
   const style = getComputedStyle(field);
   const px = name => parseFloat(style[name]);
-  const border = px('borderTopWidth') + px('borderBottomWidth');
-  const fullWidth = field.offsetWidth - px('borderLeftWidth') - px('borderRightWidth') - 2 * px('paddingLeft');
+  const fullWidth = field.offsetWidth - 2 * px('paddingLeft');
   const buttonsWidth = px('paddingRight') - px('paddingLeft');
 
   // A textarea does not tell where its last line ends, so a copy of the text is measured.
@@ -445,17 +449,18 @@ function resizeSessionInput(field) {
   const buttonsFit = textHeight(fullWidth, buttonsWidth) === wide;
   copy.remove();
 
-  let height = narrow + px('paddingTop') + px('paddingBottom') + border;
+  let height = narrow + px('paddingTop') + px('paddingBottom');
   if (narrow > 1.5 * px('lineHeight')) {
     // The buttons are taller than a line: 12px keeps them off the line above, 32px puts them below the text.
     const paddingBottom = buttonsFit ? 12 : 32;
-    const wideHeight = wide + px('paddingTop') + paddingBottom + border;
-    // Scrolled text would pass under the buttons, so there it stays narrow.
-    if (!(wideHeight > px('maxHeight'))) {
-      height = wideHeight;
-      field.style.paddingRight = style.paddingLeft;
-      field.style.paddingBottom = paddingBottom + 'px';
-    }
+    height = wide + px('paddingTop') + paddingBottom;
+    field.style.paddingRight = style.paddingLeft;
+    field.style.paddingBottom = paddingBottom + 'px';
   }
   field.style.height = height + 'px';
+  // The browser scrolls only as far as the cursor; at the end of the text, show the buttons too.
+  if (field.selectionEnd === field.value.length) {
+    const frame = field.closest('.prompt-scroll');
+    frame.scrollTop = frame.scrollHeight;
+  }
 }

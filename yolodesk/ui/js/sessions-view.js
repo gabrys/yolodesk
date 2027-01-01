@@ -13,14 +13,14 @@ function renderSessionsView(app) {
           </div>
           <div id="new-session-agent-status" class="meta" role="status" hidden></div>
           <div id="new-session-continue-pill" class="session-continue-row" hidden></div>
-          <div class="session-new-prompt-wrap">
+          <div class="session-new-prompt-wrap prompt-scroll"><div class="prompt-content">
             <textarea id="new-session-prompt" class="session-prompt" name="prompt" aria-label="Initial prompt"
               placeholder="Initial prompt" maxlength="8000" rows="1" enterkeyhint="${PROMPT_ENTER_HINT}"
               onkeydown="handleSessionPromptKey(event)" oninput="handleNewSessionPromptInput(this)"></textarea>
             ${renderFileButton('new-session-prompt')}
             ${renderSendButton('Create session')}
             <button id="new-session-create-btn" type="submit" class="session-create-btn">Create</button>
-          </div>
+          </div></div>
           ${renderMessageFiles('new-session-prompt')}
         </form>
         <output id="session-list-status" class="meta" role="status"></output>
@@ -177,6 +177,7 @@ function renderSessionsView(app) {
         <p id="session-share-status" class="session-terminal-status" role="status"></p>
         <div id="session-preview" class="session-preview" aria-label="Terminal screen"></div>
         <form class="session-input" onsubmit="submitSessionInput(event)">
+          <div class="prompt-scroll"><div class="prompt-content">
           <textarea id="session-input" class="session-prompt" rows="1" aria-label="Terminal input"
             placeholder="${SESSION_INPUT_PLACEHOLDER}"
             onkeydown="handleSessionPromptKey(event)" oninput="resizeSessionInput(this)"
@@ -192,6 +193,7 @@ function renderSessionsView(app) {
             <button type="button" onclick="sendSessionInput({ key: 'BSpace' })" title="16× Backspace (Shift+Backspace)" aria-label="Send 16 backspaces">⌫</button>
           </div>
           <button type="button" class="session-reopen-key" onclick="reopenClosedSession('')">Reopen</button>
+          </div></div>
           <div class="session-copy-actions">
             <button type="button" class="ghost" onclick="selectAllSessionCopy()">Select all</button>
             <button type="button" class="ghost" onclick="copySessionCopy(this)" title="Copy the selection, or everything when nothing is selected">Copy</button>
