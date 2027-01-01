@@ -88,6 +88,29 @@ rules, paths are compared as text and symbolic links are not resolved. In allow 
 path with `*`, such as `<workdir>/*`, does not match paths with `..`, which could lead out of
 the directory; deny and ask-deny rules do match them.
 
+Two tokens, in command rules only, stand for any one path that file tools may use without asking:
+
+- `<read-allowed-path>` is a path that the rules let file tools read;
+- `<write-allowed-path>` is a path that the rules let file tools write.
+
+So `tac <read-allowed-path>` allows `tac /tmp/x`, but not `tac /etc/shadow`, and follows later
+changes to the path rules. All rules count as for a file tool call from the same session, including
+whole-tool rules and limits to a project or session; a path that is denied or asks does not match.
+
+- A token covers one argument. Repeat it for more: a `*` after it matches any arguments,
+  including other paths. `**` matches exactly one argument, as in `cut -f ** <read-allowed-path>`.
+- It must end the word; text before it is literal, as in `--output=<write-allowed-path>`.
+- A relative path counts from the directory the command runs in, also after `cd`. If that is not
+  certain, all possible directories must fit. Without a known directory, and after `env` with
+  options (such as `env -C`), relative paths do not match. Words that start with `-` never do.
+- Programs may read a path in their own way: `git -C /repo worktree add x` does not count `x` from
+  the working directory. Do not use the tokens for such arguments.
+- In path rules these tokens match nothing.
+
+`<num>` stands for a whole number without a sign: `5`, but not `-5`, `5M` or `1.5`.
+It may be a part of a word and repeat, as in `head -<num>`, `tail -n +<num> <read-allowed-path>` or
+`sed -n <num>,<num>p <read-allowed-path>`.
+
 Direct calls (`python3 /tmp/x.py`), shell scripts in these directories and code
 piped into Python or a shell are rejected with a hint, ahead of all rules. This
 detection is a convenience: a call it misses goes through the ordinary rules.

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
-from typing import Any
+from typing import Any, Callable
 
 UNSUPPORTED_SHELL_REASON = (
     "This command contains unsupported shell constructs. To change files, use your "
@@ -21,6 +21,7 @@ PYTHON_C_EXTRAS_REASON = (
     "those values inside the script."
 )
 YSCRIPT_TOKEN = "<yscript>"  # stands for `<(yscript get ID)` in command rules
+NUM_TOKEN = "<num>"  # stands for digits in rules, also inside a word
 SCRIPT_ID_PATTERN = r"[0-9a-f]{6}"
 YSCRIPT_FORM_REASON = (
     "Run a submitted script as python3 -I <(yscript get ID) [ARG]..., with no "
@@ -578,6 +579,25 @@ def possible_directories(parts: list[ShellCommand], cwd: Any) -> list[set[str] |
     return out
 
 
+def argument_directories(parts: list[ShellCommand], cwd: Any) -> list[list[str] | None]:
+    """All directories that relative paths in the arguments of each part may start from; None
+    when that is not known. Unlike possible_directories, this heeds `env -C`."""
+    out: list[list[str] | None] = []
+    moved = False
+    for part, possible in zip(parts, possible_directories(parts, cwd)):
+        out.append(None if moved or possible is None else sorted(possible))
+        # Any other option of env counts too: telling them apart is not worth it.
+        moved = moved or (part.words[0] in _ENV_BINARIES and len(part.words) > 1)
+    return out
+
+
+def absolute_paths(path: str, cwds: list[str] | None) -> list[str]:
+    """The path from each directory it may start from; none if that is not known. Paths with
+    `..` keep it, as path rules treat them with care."""
+    paths = [path] if path.startswith("/") else [f"{cwd}/{path}" for cwd in cwds or ()]
+    return [p if ".." in p.split("/") else "/" + os.path.normpath(p).lstrip("/") for p in paths]
+
+
 def _is_temp_path(word: str, here: str | None) -> bool:
     if not word.startswith("/"):
         if here is None:
@@ -689,6 +709,11 @@ WORKDIR_TOKEN = "<workdir>"
 GITDIR_TOKEN = "<gitdir>"
 DIRECTORY_TOKENS = (WORKDIR_TOKEN, GITDIR_TOKEN)
 Directories = dict[str, list[str]]
+
+# In command rules, these stand for a path that the rules let file tools read or write.
+# PathAllowed tells whether they do: (file tool, path as in the command) -> bool.
+ALLOWED_PATH_TOKENS = {"<read-allowed-path>": "read", "<write-allowed-path>": "write"}
+PathAllowed = Callable[[str, str], bool]
 
 
 def expand_directories(pattern: str, directories: Directories | None) -> list[str]:
@@ -855,25 +880,41 @@ def _is_path_or_url_prefix(token: str) -> bool:
     return token.startswith(("/", "http:/", "https:/", *DIRECTORY_TOKENS))
 
 
+def _wildcard_regex(pattern: str) -> str:
+    regex = ".*".join(re.escape(part) for part in pattern.split("*"))
+    return regex.replace(re.escape(NUM_TOKEN), "[0-9]+")
+
+
 def _match_token_wildcard(pattern_tok: str, actual_tok: str, parents: bool = True) -> bool:
     """Without `parents`, wildcards in paths do not match paths with `..`, which may lead
     out of the directory that the pattern names."""
     if isinstance(actual_tok, YscriptWord) or pattern_tok == YSCRIPT_TOKEN:
         return isinstance(actual_tok, YscriptWord) and pattern_tok == YSCRIPT_TOKEN
-    if "*" not in pattern_tok:
+    if "*" not in pattern_tok and NUM_TOKEN not in pattern_tok:
         return pattern_tok == actual_tok
     if not parents and "/" in pattern_tok and ".." in re.split("[/=:,]", actual_tok):
         return False
     # A trailing /* includes the base itself and slash descendants.
     if pattern_tok.endswith("/*"):
-        base = pattern_tok[:-2]
-        regex = ".*".join(re.escape(part) for part in base.split("*"))
-        return re.fullmatch(regex + r"(?:/.*)?", actual_tok) is not None
-    regex = "^" + ".*".join(re.escape(part) for part in pattern_tok.split("*")) + "$"
-    return re.match(regex, actual_tok) is not None
+        return re.fullmatch(_wildcard_regex(pattern_tok[:-2]) + r"(?:/.*)?", actual_tok) is not None
+    return re.match("^" + _wildcard_regex(pattern_tok) + "$", actual_tok) is not None
 
 
-def _command_matches_prefix(command: str, prefix: str, parents: bool = True) -> bool:
+def _match_allowed_path(pattern_tok: str, actual_tok: str, path_allowed: PathAllowed | None) -> bool:
+    """Match a pattern word with one of ALLOWED_PATH_TOKENS, which must end the word; the text
+    before it, such as `--output=`, is compared literally."""
+    for token, tool in ALLOWED_PATH_TOKENS.items():
+        if pattern_tok.endswith(token):
+            head = pattern_tok[:-len(token)]
+            path = actual_tok[len(head):]
+            return (path_allowed is not None and not isinstance(actual_tok, YscriptWord)
+                    and actual_tok.startswith(head) and path[:1] not in {"", "-"} and path_allowed(tool, path))
+    return False
+
+
+def _command_matches_prefix(
+    command: str, prefix: str, parents: bool = True, path_allowed: PathAllowed | None = None,
+) -> bool:
     cmd = command.strip()
     pref = prefix.strip()
     if not cmd or not pref:
@@ -888,13 +929,15 @@ def _command_matches_prefix(command: str, prefix: str, parents: bool = True) -> 
         return False
     if not pref_tokens:
         return False
-    return _match_token_sequence(pref_tokens, cmd_tokens, parents)
+    return _match_token_sequence(pref_tokens, cmd_tokens, parents, path_allowed)
 
 
-def _match_token_sequence(pattern: list[str], tokens: list[str], parents: bool = True) -> bool:
+def _match_token_sequence(
+    pattern: list[str], tokens: list[str], parents: bool = True, path_allowed: PathAllowed | None = None,
+) -> bool:
     """Match command tokens against pattern tokens. A standalone "*" token
     matches 0 or more tokens at any position (start, middle or end); other
-    tokens match one token each, with in-token `*` wildcards. Only the token
+    tokens match one token each, with in-token `*` wildcards and `<num>`. Only the token
     `<yscript>` matches `<(yscript get ID)`; no `*` does."""
     n, m = len(pattern), len(tokens)
     # reachable[j]: pattern[:i] can match tokens[:j]
@@ -910,8 +953,12 @@ def _match_token_sequence(pattern: list[str], tokens: list[str], parents: bool =
                 seen = seen or reachable[j]
                 nxt[j] = seen
         else:
+            names_allowed_path = any(token in pat for token in ALLOWED_PATH_TOKENS)
             for j in range(m):
-                if reachable[j] and _match_token_wildcard(pat, tokens[j], parents):
+                if reachable[j] and (
+                    _match_allowed_path(pat, tokens[j], path_allowed) if names_allowed_path
+                    else _match_token_wildcard(pat, tokens[j], parents)
+                ):
                     nxt[j + 1] = True
         reachable = nxt
         if not any(reachable):

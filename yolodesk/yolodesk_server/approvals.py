@@ -45,6 +45,7 @@ from yolodesk_server.shell import (
     extract_reviewable_python_script,
     is_reviewable_python_script,
     parse_shell_command,
+    argument_directories,
     part_directories,
     possible_directories,
     path_tokens_and_prefixes,
@@ -282,6 +283,7 @@ class ApprovalHub:
                     shell_error = str(exc)
             sub_cmds = [part.text for part in shell_parts]
             directories = part_directories(shell_parts, context.get("cwd"))
+            argument_dirs = argument_directories(shell_parts, context.get("cwd"))
             # Clients that do not report a directory are not checked. `cd` itself may run
             # anywhere, so that agents can leave a directory.
             directory_reasons = [
@@ -310,7 +312,7 @@ class ApprovalHub:
                 any_denied: Rule | None = None
                 allow_labels: set[str] = set()
                 for idx, sc in enumerate(sub_cmds):
-                    sc_rule = self.rules.match(tool, {"command": sc}, **scope)
+                    sc_rule = self.rules.match(tool, {"command": sc}, **scope, cwds=argument_dirs[idx])
                     sc_ask_id = None
                     if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
                         sc_rule, sc_ask_id = None, sc_rule.id
@@ -344,6 +346,7 @@ class ApprovalHub:
                             "ask_reason": sc_reason,
                             "labels": [rule_label(sc_rule)] if sc_rule else [],
                             "one_time": runs_unpinned_code(shell_parts[idx], directories[idx]),
+                            "cwds": argument_dirs[idx],
                         }
                     )
                 if any_denied is not None:
@@ -368,7 +371,8 @@ class ApprovalHub:
                     status = "pending"
                     decision = None
             else:
-                matched = self.rules.match(tool, arguments, **scope)
+                matched = self.rules.match(
+                    tool, arguments, **scope, cwds=argument_dirs[0] if argument_dirs else None)
                 status = "pending"
                 decision = None
                 if matched is not None and matched.action not in {"allow", "deny"}:
@@ -436,6 +440,7 @@ class ApprovalHub:
             }
             if len(shell_parts) == 1:
                 record["one_time"] = runs_unpinned_code(shell_parts[0], directories[0])
+                record["cwds"] = argument_dirs[0]
             if known_dirs:
                 record["directories"] = known_dirs
             if project:
@@ -732,7 +737,7 @@ class ApprovalHub:
                     and target is not (target_sub or record)):
                 return False
             winner = self.rules.match(tool, arguments, record_hit=False, **self._record_scope(other),
-                                      directories=other.get("directories"))
+                                      directories=other.get("directories"), cwds=target.get("cwds"))
             return winner is not None and winner.id == rule.id
 
         status = "approved" if rule.action == "allow" else "denied"
@@ -787,10 +792,11 @@ class ApprovalHub:
             return bool(prefix.strip()) and self._covers(
                 self._rule_for_decision(record, target, "allow", "prefix", prefix), record, target)
 
-    @staticmethod
-    def _covers(rule: Rule | None, record: dict[str, Any], target_sub: dict[str, Any] | None) -> bool:
+    def _covers(self, rule: Rule | None, record: dict[str, Any], target_sub: dict[str, Any] | None) -> bool:
         args = {"command": target_sub["command"]} if target_sub is not None else record["arguments"]
-        return rule is not None and rule.matches(record["tool"], args, record.get("directories"))
+        return rule is not None and self.rules.covers(
+            rule, record["tool"], args, **self._record_scope(record), directories=record.get("directories"),
+            cwds=(target_sub or record).get("cwds"))
 
     def decide_request(
         self,

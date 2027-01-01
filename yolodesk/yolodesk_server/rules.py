@@ -14,12 +14,16 @@ import uuid
 
 from yolodesk_server.common import utc_now_iso
 from yolodesk_server.shell import (
+    ALLOWED_PATH_TOKENS,
     DIRECTORY_TOKENS,
     Directories,
+    NUM_TOKEN,
+    PathAllowed,
     UnsupportedShell,
     _command_matches_prefix,
     _match_token_sequence,
     _match_token_wildcard,
+    absolute_paths,
     command_has_yscript,
     expand_directories,
     extract_reviewable_python_script,
@@ -60,14 +64,14 @@ def rule_specificity(rule: "Rule") -> tuple[int, int]:
     """How narrowly a rule targets calls: exact calls over prefix rules over
     whole-tool rules, then by the literal (non-wildcard) length of the prefix,
     so `git status *` (10) is more specific than `git *` (3). In command rules a
-    directory token counts as one character, so that `git -C <workdir>/* *` beats
-    `git -C /* *` but not `git -C /* log *`."""
+    directory or allowed-path token counts as one character, so that `git -C <workdir>/* *` beats
+    `git -C /* *` but not `git -C /* log *`. So does `<num>`, in all rules."""
     if rule.kind == "exact":
         return (2, 0)
     if rule.kind in {"command_prefix", "path_prefix", "domain"}:
-        prefix = rule.prefix
+        prefix = rule.prefix.replace(NUM_TOKEN, "0")
         if rule.kind == "command_prefix":
-            for token in DIRECTORY_TOKENS:
+            for token in (*DIRECTORY_TOKENS, *ALLOWED_PATH_TOKENS):
                 prefix = prefix.replace(token, "~")
         return (1, len(prefix.replace("*", "").strip()))
     return (0, 0 if rule.tool == "*" else 1)
@@ -155,13 +159,18 @@ class Rule:
             pass
         return False
 
-    def matches(self, tool: str, arguments: dict[str, Any], directories: Directories | None = None) -> bool:
-        """`directories` are what `<workdir>` and `<gitdir>` stand for in this request."""
+    def matches(
+        self, tool: str, arguments: dict[str, Any], directories: Directories | None = None,
+        path_allowed: PathAllowed | None = None,
+    ) -> bool:
+        """`directories` are what `<workdir>` and `<gitdir>` stand for in this request.
+        `path_allowed` decides what `<read-allowed-path>` and `<write-allowed-path>` match;
+        without it they match nothing. Outside a RuleStore, use RuleStore.covers."""
         tool = canonical_tool(tool)
         command = arguments.get("command") or arguments.get("CommandLine")
         if (self.kind in {"command_prefix", "path_prefix"}
                 and any(token in self.prefix for token in DIRECTORY_TOKENS)):
-            return any(replace(self, prefix=prefix).matches(tool, arguments)
+            return any(replace(self, prefix=prefix).matches(tool, arguments, path_allowed=path_allowed)
                        for prefix in expand_directories(self.prefix, directories))
         if (self.action == "allow" and isinstance(command, str)
                 and extract_reviewable_python_script(command) is not None):
@@ -193,7 +202,7 @@ class Rule:
         if self.kind == "command_prefix":
             command = arguments.get("command") or arguments.get("CommandLine")
             return isinstance(command, str) and _command_matches_prefix(
-                command, self.prefix, parents=self.action in {"deny", "ask-deny"})
+                command, self.prefix, parents=self.action in {"deny", "ask-deny"}, path_allowed=path_allowed)
         if self.kind == "domain":
             if self.prefix == "*":
                 return True
@@ -377,8 +386,11 @@ class RuleStore:
     def match(
         self, tool: str, arguments: dict[str, Any], record_hit: bool = True,
         project: str = "", session: str = "", directories: Directories | None = None,
+        cwds: list[str] | None = None,
     ) -> Rule | None:
-        """The most specific matching rule wins; on equal specificity a session
+        """`cwds` are the directories that relative paths in a command may start from.
+
+        The most specific matching rule wins; on equal specificity a session
         rule beats a project rule, which beats one for everywhere, then deny
         beats allow, allow beats ask-deny, ask-deny beats ask-allow, then the newest rule wins. So [deny `git *`]
         + [allow `git status *`] allows `git status` but no other git command,
@@ -388,20 +400,49 @@ class RuleStore:
             return builtin
         with self._lock:
             self._prune_expired_locked()
-            best: Rule | None = None
-            best_key: tuple[tuple[int, int], int, int] | None = None
-            for rule in (*self._rules, *self._bundled):
-                if rule.in_scope(project, session) and rule.matches(tool, arguments, directories):
-                    scope_rank = 2 if rule.session else 1 if rule.project else 0
-                    key = (rule_specificity(rule), scope_rank, _ACTION_PRIORITY.get(rule.action, 0))
-                    if best_key is None or key > best_key:
-                        best, best_key = rule, key
+            best = self._best_locked(tool, arguments, project, session, directories, cwds)
             if best is not None and record_hit:
                 now_ts = int(time.time())
                 best.hits += 1
                 best.recent_hits = _prune_recent_hits([*best.recent_hits, now_ts], now=now_ts)
                 self._save_hits()
             return best
+
+    def _best_locked(
+        self, tool: str, arguments: dict[str, Any], project: str, session: str,
+        directories: Directories | None, cwds: list[str] | None = None,
+    ) -> Rule | None:
+        path_allowed = self._path_allowed_locked(project, session, directories, cwds)
+        best: Rule | None = None
+        best_key: tuple[tuple[int, int], int, int] | None = None
+        for rule in (*self._rules, *self._bundled):
+            if rule.in_scope(project, session) and rule.matches(tool, arguments, directories, path_allowed):
+                scope_rank = 2 if rule.session else 1 if rule.project else 0
+                key = (rule_specificity(rule), scope_rank, _ACTION_PRIORITY.get(rule.action, 0))
+                if best_key is None or key > best_key:
+                    best, best_key = rule, key
+        return best
+
+    def _path_allowed_locked(
+        self, project: str, session: str, directories: Directories | None, cwds: list[str] | None,
+    ) -> PathAllowed:
+        """Whether the rules allow a file tool to use a path, for a request with this scope. Only
+        command rules ask, and they never match a file tool, so this does not recurse."""
+        def path_allowed(tool: str, path: str) -> bool:
+            rules = [self._best_locked(tool, {"file_path": p}, project, session, directories)
+                     for p in absolute_paths(path, cwds)]
+            return bool(rules) and all(rule is not None and rule.action == "allow" for rule in rules)
+        return path_allowed
+
+    def covers(
+        self, rule: Rule, tool: str, arguments: dict[str, Any],
+        project: str = "", session: str = "", directories: Directories | None = None,
+        cwds: list[str] | None = None,
+    ) -> bool:
+        """Whether `rule`, which need not be in the store, matches a request."""
+        with self._lock:
+            return rule.matches(tool, arguments, directories,
+                                self._path_allowed_locked(project, session, directories, cwds))
 
     @staticmethod
     def _superseded_by(existing: Rule, rule: Rule) -> bool:

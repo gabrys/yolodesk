@@ -2737,7 +2737,7 @@ class YolodeskTest(unittest.TestCase):
         store = RuleStore(path, BUNDLED_RULES_PATH)
 
         def action(command: str) -> str | None:
-            rule = store.match("Bash", {"command": command})
+            rule = store.match("Bash", {"command": command}, cwds=["/tmp"])
             return rule and rule.action
 
         for command, expected in (
@@ -2760,6 +2760,25 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /r push", "ask-deny"), ("python3 x.py", None),
             ("cat x", "allow"), ("head -5 x", "allow"), ("tail -n 5 x", "allow"), ("sleep 5", "allow"),
             ("sed -n 1,5p x", "allow"), ("sed -i s/a/b/ x", "allow"), ("awk '{print $1}' x", "allow"),
+            *((c, "allow") for c in (
+                "cat", "cat -n /home/flynn/git/r/x", "cat x /tmp/y z", "head", "head -20", "head -n 20", "head -n 20 x", "tail -n +5 x y",
+                "cut -d , -f 1", "cut -d , -f 1 x", "nl", "mkdir x", "mkdir -p /tmp/a /tmp/b", "rm x", "rm -f /tmp/x", "rmdir x",
+                "env -C /home/flynn/git/r",
+                "cat a b c d", "head -c 100 x", "head -q -n5 x", "tail -n 5 a b c", "cut -d: -f 1 x", "cut -d , -f1", "nl -b a x",
+                "tac x", "sort", "sort -rn x", "uniq -c", "uniq -c x", "diff -u x /home/flynn/git/r/x", "cmp x y", "comm -12 x y",
+                "file x", "od -c x", "zcat x.gz", "jq .", "jq . x", "touch x", "cp /home/flynn/git/r/x y", "rm x y",
+                "mkdir -p a b c")),
+            *((c, None) for c in (
+                "cat /etc/shadow", "cat x /etc/shadow", "cat ../etc/shadow", "cat /home/flynn/.ssh/id_rsa", "head -n 5 /etc/shadow",
+                "head -n 5 /etc/shadow x", "tail -5 /etc/shadow", "cut -c1- /etc/shadow", "nl /etc/shadow",
+                "mkdir /home/flynn/git/r/x", "rm /home/flynn/git/r/x", "rm -rf x", "rm -rf /tmp", "rmdir /home/flynn/git/r",
+                "env -C /etc", "env -C /tmp -C /etc",
+                "head -c 9 /etc/shadow", "cut -d: -f 1 /etc/shadow", "nl -b a /etc/shadow", "tac /etc/shadow",
+                "sort /etc/shadow", "sort -o/etc/x x", "sort -o /etc/x x", "sort --compress-program=./x x",
+                "uniq x /etc/x", "uniq x y", "diff x /etc/shadow", "diff --to-file=/etc/shadow x y", "cmp x /etc/shadow",
+                "file -f/etc/shadow x", "od -c /etc/shadow", "jq . /etc/shadow", "jq .a x", "jq -f x y",
+                "touch /home/flynn/git/r/x", "cp /etc/shadow x", "cp x /home/flynn/git/r/x", "cp -t/etc x y", "cp -r x y",
+                "mv x y", "rm x /etc/x")),
             ("cut -d: -f1 x", "allow"), ("nl -ba x", "allow"), ("date", "allow"), ("date -u +%F", "allow"),
             ("mkdir -p x/y", "allow"), ("git -C /r ls-tree -r HEAD", "allow"),
             ("python3 -m unittest discover -s tests", "allow"), ("python3 -m http.server", None),
@@ -2874,6 +2893,7 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /g fetch origin", "ask-allow"), ("git -C /other fetch", "ask-deny"),
             ("git -C /w/r log --output=x", "ask-deny"), ("git -C /w/r worktree add -B x /y", "ask-deny"),
             ("rm /w/r/x", "allow"), ("rm -rf /w/r", "allow"), ("rm -r -f /w/r", "allow"), ("rmdir /w/r", "allow"),
+            ("rm -rf /w/a /w/b", "allow"), ("rm -rf /w/a /g", None), ("mv /w/a /w/b", "allow"), ("mv /g/a /w/b", None),
             ("rm -rf /w/../g", None), ("rm /w/a /g/b", None), ("rm -rf /g", None), ("rmdir /g", None),
             ("git -C /w/../g reset --hard", "ask-deny"), ("git -C /w/../g switch x", "ask-deny"),
             ("env -C /w/r", "allow"), ("env -C /w/r rm x", None), ("env -C /other", None),
@@ -2881,6 +2901,15 @@ class YolodeskTest(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 rule = store.match("Bash", {"command": command}, directories=directories)
+                self.assertEqual(rule and rule.action, expected)
+
+        # Numbers are not taken for paths, also where relative paths may not be read.
+        for command, expected in (
+            ("head -n 5 /tmp/x", "allow"), ("tail -n +5 /tmp/x", "allow"), ("tail -n +5", "allow"),
+            ("head -n 5M /tmp/x", None), ("head -n 5 x", None),
+        ):
+            with self.subTest(command=command):
+                rule = store.match("Bash", {"command": command}, cwds=["/home/flynn"])
                 self.assertEqual(rule and rule.action, expected)
 
         rules = store.list_rules()
@@ -3122,6 +3151,101 @@ class YolodeskTest(unittest.TestCase):
         for path, status in (("lib/y", "approved"), ("app-2/y", "pending")):
             with self.subTest(path=path):
                 self.assertEqual(request("b", "Edit", file_path=f"/home/u/git/me/{path}")["status"], status)
+
+    def test_allowed_path_tokens_in_command_rules(self) -> None:
+        store = RuleStore(Path(self.tmp.name) / "allowed-paths.json")
+        for i, (kind, tool, action, prefix, extra) in enumerate((
+            ("path_prefix", "*", "allow", "/ro/*", {"mode": "ro"}),
+            ("path_prefix", "*", "allow", "<workdir>/*", {"mode": "rw"}),
+            ("path_prefix", "*", "deny", "/ro/secret/*", {"mode": "rw"}),
+            ("path_prefix", "*", "ask-allow", "/ro/ask/*", {"mode": "ro"}),
+            ("path_prefix", "*", "allow", "/alpha/*", {"mode": "ro", "project": "alpha"}),
+            ("path_prefix", "*", "allow", "<read-allowed-path>", {"mode": "rw"}),
+            ("command_prefix", "run", "allow", "zed <read-allowed-path>", {}),
+            ("command_prefix", "run", "allow", "zed --out=<write-allowed-path> <read-allowed-path>", {}),
+            ("command_prefix", "run", "allow", "yak * <write-allowed-path>", {}),
+            ("command_prefix", "run", "allow", "gnu <read-allowed-path>/x", {}),
+            ("command_prefix", "run", "allow", "cow *", {}),
+            ("command_prefix", "run", "deny", "cow <write-allowed-path>", {}),
+            ("command_prefix", "run", "allow", "cow /w/keep", {}),
+            ("command_prefix", "run", "allow", "mix <workdir>/* <read-allowed-path>", {}),
+        )):
+            store.add_rule(Rule(id=str(i), kind=kind, tool=tool, action=action, prefix=prefix, **extra))
+        for command, expected in (
+            ("zed /ro/x", "allow"), ("zed /ro", "allow"), ("zed /w/x", "allow"), ("zed /etc/x", None),
+            ("zed /ro/secret/x", None), ("zed /ro/ask/x", None), ("zed /ro/../etc/x", None),
+            ("zed x", None), ("zed /ro/x /etc/x", None), ("zed \"<read-allowed-path>\"", None),
+            ("zed --out=/w/x /ro/x", "allow"), ("zed --out=/ro/x /ro/x", None), ("zed --log=/w/x /ro/x", None),
+            ("yak -f /w/x", "allow"), ("yak /w/x", "allow"), ("yak /ro/x", None),
+            ("gnu /ro/x", None),
+            # A token counts as one character, so the longer literal path wins.
+            ("cow /ro/x", "allow"), ("cow /w/x", "deny"), ("cow /w/keep", "allow"),
+            ("mix /w/a /ro/x", "allow"), ("mix /ro/a /ro/x", None),
+            ("zed /alpha/x", None),
+        ):
+            with self.subTest(command=command):
+                rule = store.match("Bash", {"command": command}, directories={"<workdir>": ["/w"]})
+                self.assertEqual(rule and rule.action, expected)
+        self.assertIsNotNone(store.match("Bash", {"command": "zed /alpha/x"}, project="Alpha"))
+        self.assertIsNone(store.match("Write", {"file_path": "/ro/x"}))
+
+        for command, cwds, expected in (
+            ("zed x", ["/ro"], True), ("zed ./x", ["/ro"], True), ("zed .", ["/ro"], True), ("zed x", ["/etc"], False),
+            ("zed x", ["/ro", "/etc"], False), ("zed x", ["/ro", "/w"], True), ("zed x", None, False),
+            ("zed ../etc/x", ["/ro"], False), ("zed ./secret/x", ["/ro"], False), ("zed //ro//secret/x", None, False),
+            ("zed -x", ["/ro"], False), ("zed --out=x x", ["/w"], True), ("zed --out=x x", ["/ro"], False),
+        ):
+            with self.subTest(command=command, cwds=cwds):
+                rule = store.match("Bash", {"command": command}, directories={"<workdir>": ["/w"]}, cwds=cwds)
+                self.assertEqual(rule is not None, expected)
+
+        # Requests take the directory from their context and `cd`, but not from `env -C`.
+        self.hub.rules.add_rule(Rule(id="rw", kind="path_prefix", tool="*", prefix="/w/*", mode="rw"))
+        for i, prefix in enumerate(("cd *", "env *", "yak <write-allowed-path>")):
+            self.hub.rules.add_rule(Rule(id=f"c{i}", kind="command_prefix", tool="run", prefix=prefix))
+        for i, (command, cwd, status) in enumerate((
+            ("yak x", "/w", "approved"), ("yak x", "/home/u", "pending"), ("cd /w && yak x", "/home/u", "approved"),
+            ("cd /home/u && yak x", "/w", "pending"), ("env -C /home/u yak x", "/w", "pending"),
+            ("env -C /home/u yak /w/x", "/w", "approved"),
+            ("env -C /home/u bash -c \"cd . && yak x\"", "/w", "pending"),
+        )):
+            with self.subTest(command=command, cwd=cwd):
+                record, _ = self.hub.create_request(
+                    {"tool": "Bash", "arguments": {"command": command}, "context": {"cwd": cwd}}, f"cwds-{i}")
+                self.assertEqual(record["status"], status)
+        record, _ = self.hub.create_request(
+            {"tool": "Bash", "arguments": {"command": "gnu x"}, "context": {"cwd": "/w"}}, "cwds-typed")
+        self.assertTrue(self.hub.rule_matches_request(record["id"], "gnu <write-allowed-path>"))
+
+        # A rule typed for a request is checked against the same path rules.
+        request = self._scoped_request("zed /ro/x", "s1", "alpha")
+        text = "zed <read-allowed-path>"
+        self.assertFalse(self.hub.rule_matches_request(request["id"], text))
+        self.hub.rules.add_rule(Rule(id="ro", kind="path_prefix", tool="*", prefix="/ro/*", mode="ro", project="alpha"))
+        self.assertTrue(self.hub.rule_matches_request(request["id"], text))
+        self.assertFalse(self.hub.rule_matches_request(request["id"], "zed <write-allowed-path>"))
+        self.hub.decide_request(request["id"], "approved", allow_always="prefix", prefix=text)
+        self.assertEqual(self._scoped_request("zed /ro/y", "s2", "alpha")["status"], "approved")
+        self.assertEqual(self._scoped_request("zed /ro/y", "s2", "beta")["status"], "pending")
+
+    def test_num_token_in_rules(self) -> None:
+        for pattern, text, expected in (
+            ("zed <num>", "zed 5", True), ("zed <num>", "zed +5", False), ("zed <num>", "zed -5", False),
+            ("zed +<num>", "zed +5", True), ("zed -<num>", "zed -5", True),
+            ("zed <num>", "zed 5M", False), ("zed <num>", "zed 1.5", False), ("zed <num>", "zed -", False),
+            ("zed <num>", "zed", False), ("zed <num>", "zed 5 6", False), ("zed <num>", "zed x", False),
+            ("zed -n<num>", "zed -n20", True), ("zed -n<num>", "zed -nx", False),
+            ("zed <num>,<num>p", "zed 1,20p", True), ("zed <num>,<num>p", "zed 1,20e", False),
+            ("zed /r<num>/*", "zed /r7/x", True), ("zed /r<num>/*", "zed /rx/x", False),
+        ):
+            with self.subTest(pattern=pattern, text=text):
+                rule = Rule(id="x", kind="command_prefix", tool="run", prefix=pattern)
+                self.assertEqual(rule.matches("Bash", {"command": text}), expected)
+        store = RuleStore(Path(self.tmp.name) / "num.json")
+        for action, prefix in (("allow", "zed <num>"), ("deny", "zed 13"), ("ask-deny", "zed **")):
+            store.add_rule(Rule(id=action, kind="command_prefix", tool="run", action=action, prefix=prefix))
+        for text, expected in (("zed 12", "allow"), ("zed 13", "deny"), ("zed x", "ask-deny")):
+            self.assertEqual(store.match("Bash", {"command": text}).id, expected)
 
     def test_rule_scope_must_be_known_and_typed_rule_must_match(self) -> None:
         request = self._scoped_request("zed a", "")
