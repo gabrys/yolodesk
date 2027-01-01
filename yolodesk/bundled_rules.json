@@ -21,6 +21,7 @@
   {"id": "bundled-nproc", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "nproc *"},
   {"id": "bundled-sha256sum", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sha256sum *"},
   {"id": "bundled-timeout", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "timeout *"},
+  {"id": "bundled-env", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "env"},
   {"id": "bundled-env-workdir", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "env -C <workdir>/* *"},
   {"id": "bundled-version-option", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "* --version"},
   {"id": "bundled-help-option", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "* --help"},

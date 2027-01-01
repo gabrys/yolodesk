@@ -2767,6 +2767,7 @@ class YolodeskTest(unittest.TestCase):
             ("sha256sum x", "allow"),
             # The wrapped command is a separate part, so `timeout *` does not approve it.
             ("timeout 5", "allow"), ("timeout 5 rm x", None),
+            ("env", "allow"), ("env rm x", None), ("env -i", None), ("env FOO=1", None),
             ("node --version", "allow"), ("gh pr --help", "allow"), ("node --version x", None),
         ):
             with self.subTest(command=command):
