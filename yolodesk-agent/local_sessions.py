@@ -517,7 +517,8 @@ def claude_session(path, modified_ns, size):
                 usage_command = True
             if record.get("usageReport"):
                 usage_command = True
-            if record.get("type") == "user" and not record.get("isMeta"):
+            # A compaction summary looks like a prompt, but does not start a turn.
+            if record.get("type") == "user" and not (record.get("isMeta") or record.get("isCompactSummary")):
                 message = record.get("message")
                 content = message.get("content") if isinstance(message, dict) else None
                 if isinstance(content, str):

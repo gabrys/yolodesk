@@ -118,6 +118,19 @@ class SessionPaneTests(unittest.TestCase):
                     transcript, stat.st_mtime_ns, stat.st_size,
                 )["activity"], expected)
 
+    def test_claude_compaction_keeps_the_activity(self):
+        prompt = {"type": "user", "message": {"content": "Prompt"}}
+        summary = {"type": "user", "isCompactSummary": True, "message": {"content": "This session is being continued"}}
+        for stop_reason, expected in (("end_turn", "ready"), ("tool_use", "working")):
+            with self.subTest(stop_reason), TemporaryDirectory() as directory:
+                transcript = Path(directory) / "00000000-0000-0000-0000-000000000001.jsonl"
+                reply = {"type": "assistant", "message": {"stop_reason": stop_reason}}
+                records = [{"cwd": "/project"}, prompt, reply, summary]
+                transcript.write_text("".join(json.dumps(record) + "\n" for record in records))
+                stat = transcript.stat()
+                row = local_sessions.claude_session(transcript, stat.st_mtime_ns, stat.st_size)
+                self.assertEqual(row["activity"], expected)
+
     def test_claude_and_codex_detect_native_tui_approval_prompts(self):
         identifier = "00000000-0000-0000-0000-000000000001"
         with TemporaryDirectory() as directory:
