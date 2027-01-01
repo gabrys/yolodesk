@@ -17,10 +17,22 @@ function isGeneratedReason(reason) {
     || reason.startsWith('Auto-accepted for 12h after') || reason.startsWith('Auto-accepted once after') || reason.startsWith('Auto-accepted after review');
 }
 
+// What the AI reviewer said about each script of a request, e.g. ": accept (high)",
+// to compare with the decision.
+function reviewVerdicts(req) {
+  const verdicts = [req, ...(req.subcommands || [])].map(t => t.review).filter(r => r?.decision)
+    .map(r => (r.decision === 'approved' ? 'accept' : 'reject') + (r.confidence ? ` (${r.confidence})` : ''));
+  return verdicts.length ? ': ' + verdicts.join(', ') : '';
+}
+
 function renderDecisionLabels(req) {
   const labels = (req.decision && req.decision.labels) || [];
   return labels.map(l => {
-    const [text, tip] = DECISION_LABEL_INFO[l] || [l, ''];
+    let [text, tip] = DECISION_LABEL_INFO[l] || [l, ''];
+    if (l === 'ai-review') {
+      text += reviewVerdicts(req);
+      tip += '; its verdict and confidence';
+    }
     return ` <span class="pill dl dl-${esc(l)}" title="${esc(tip)}">${esc(text)}</span>`;
   }).join('');
 }

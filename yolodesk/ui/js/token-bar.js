@@ -224,6 +224,7 @@ function renderReviewBox(review, autoHtml = '') {
     return `<div class="review-box" title="${esc(review.agent_reason || '')}">⏳ Reviewing${esc(by)}...</div>`;
   }
   if (!review.decision) return `<div class="review-box">🔎 ${esc(review.summary || review.status)}</div>`;
-  return renderVerdict(review.decision, review.deny_reason ?? (review.explanation ? '' : review.summary), 'review' + by,
+  const confidence = review.confidence ? ` · ${review.confidence} confidence` : '';
+  return renderVerdict(review.decision, review.deny_reason ?? (review.explanation ? '' : review.summary), 'review' + by + confidence,
     review.agent_reason ? `<div class="meta">${esc(review.agent_reason)}</div>` : '', review.explanation, autoHtml);
 }

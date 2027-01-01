@@ -146,7 +146,9 @@ Claude and Kimi can review through it too, but as they are
 with room to spare go first. The agent runs one review at a time.
 
 The script goes to the reviewer's cloud provider, even if a local model wrote
-it. The verdict is advisory: approval is a separate step in Yolodesk.
+it. The verdict is advisory: approval is a separate step in Yolodesk. The reviewer
+also rates its confidence as high or low. The request card and the Log show it,
+but it does not affect any decision.
 
 ## Test the connection
 

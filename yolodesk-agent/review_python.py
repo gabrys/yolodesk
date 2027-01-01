@@ -53,8 +53,9 @@ VERDICT_SCHEMA = json.dumps({
         "decision": {"type": "string", "enum": ["accept", "reject"]},
         "explanation": {"type": "string"},
         "deny_reason": {"type": "string"},
+        "confidence": {"type": "string", "enum": ["high", "low"]},
     },
-    "required": ["decision", "explanation", "deny_reason"],
+    "required": ["decision", "explanation", "deny_reason", "confidence"],
     "additionalProperties": False,  # required by OpenAI
 })
 
@@ -180,10 +181,14 @@ def _build_prompt(code: str, cwd: str | None = None) -> str:
         "- imports or runs code from other files in temporary directories (/tmp, /var/tmp, /dev/shm), "
         "which nobody has reviewed.\n"
         "In the explanation, name any project files it imports or runs, and what arguments could change.\n"
+        'Set confidence to "high" only if the code alone makes all its effects clear and the decision is '
+        'clear-cut, so that it could be applied without a human check. Otherwise set "low", for example if the '
+        "decision depends on files or data you cannot see, or is a close call.\n"
         "\n"
         'Reply with JSON only: {"decision": "accept" | "reject", '
         '"explanation": "<what the script does>", '
-        '"deny_reason": "<empty if accepted; else why, plus a specific safe replacement for the offending operation>"}\n'
+        '"deny_reason": "<empty if accepted; else why, plus a specific safe replacement for the offending operation>", '
+        '"confidence": "high" | "low"}\n'
         "\n"
         "```python\n"
         f"{code}\n"
@@ -323,12 +328,17 @@ def review(
         or (decision == "accept" and deny_reason.strip())
     ):
         return _failed("Invalid reviewer response. Retry the review with all three required fields.")
-    _log(f"Verdict: {decision}")
-    return {
+    verdict = {
         "decision": decision,
         "explanation": explanation.strip(),
         "deny_reason": deny_reason.strip(),
     }
+    # Only informative, and not every reviewer CLI enforces the schema, so the verdict counts without it.
+    confidence = verdict_obj.get("confidence")
+    if confidence in ("high", "low"):
+        verdict["confidence"] = confidence
+    _log(f"Verdict: {decision} (confidence: {verdict.get('confidence', 'not given')})")
+    return verdict
 
 
 def main() -> int:

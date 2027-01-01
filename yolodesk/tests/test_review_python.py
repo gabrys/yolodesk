@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from yolodesk_server.approvals import REVIEW_JOB_TIMEOUT, REVIEW_LEASE_SECONDS
-from yolodesk_server.reviewers import REVIEW_CANDIDATES, SIMPLE_SCRIPT_HINT, run_python_review
+from yolodesk_server.reviewers import REVIEW_CANDIDATES, SIMPLE_SCRIPT_HINT, normalize_review, run_python_review
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "yolodesk-agent"), *sys.path]):
     import review_python
@@ -36,6 +36,19 @@ class ReviewerResponseTests(unittest.TestCase):
                 with self.subTest(agent=agent, decision=decision):
                     payload = {"decision": decision, "explanation": "Parses input.", "deny_reason": reason}
                     self.assertEqual(self.run_agent(payload, agent), payload)
+
+    def test_confidence_is_passed_on_but_optional(self):
+        for decision, reason in (("accept", ""), ("reject", "Uses eval.")):
+            base = {"decision": decision, "explanation": "Parses input.", "deny_reason": reason}
+            for confidence in ("high", "low"):
+                with self.subTest(decision=decision, confidence=confidence):
+                    result = self.run_agent({**base, "confidence": confidence})
+                    self.assertEqual(result, {**base, "confidence": confidence})
+                    self.assertEqual(normalize_review(result)["confidence"], confidence)
+            for confidence in ("medium", None, ["high"]):
+                with self.subTest(decision=decision, confidence=confidence):
+                    self.assertEqual(self.run_agent({**base, "confidence": confidence}), base)
+                    self.assertNotIn("confidence", normalize_review({**base, "confidence": confidence}))
 
     def test_claude_code_runs_locked_down_claude(self):
         payload = {"decision": "reject", "explanation": "Runs curl | sh.", "deny_reason": "Downloads and runs code. Drop it."}

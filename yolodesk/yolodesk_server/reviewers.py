@@ -25,12 +25,16 @@ def normalize_review(data: Any) -> dict[str, str]:
         or (decision == "reject" and not deny_reason.strip())
     ):
         raise ValueError("Invalid review output; expected decision, explanation and deny_reason")
+    # Only shown in the UI. Older agents do not send it, and reviewers may leave it out.
+    confidence = data.get("confidence")
+    extra = {"confidence": confidence} if confidence in ("high", "low") else {}
     if decision == "accept":
-        return {"decision": "approved", "explanation": explanation.strip(), "deny_reason": ""}
+        return {"decision": "approved", "explanation": explanation.strip(), "deny_reason": "", **extra}
     return {
         "decision": "denied",
         "explanation": explanation.strip(),
         "deny_reason": f"{deny_reason.strip()} {SIMPLE_SCRIPT_HINT}",
+        **extra,
     }
 
 

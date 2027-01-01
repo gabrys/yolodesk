@@ -63,6 +63,23 @@ class UiTest(unittest.TestCase):
         # Leave the page before its server goes away.
         self.addCleanup(self.browser.open, "about:blank")
 
+    def test_review_confidence_in_queue_and_log(self) -> None:
+        verdict = {"decision": "approved", "explanation": "Prints.", "deny_reason": "", "confidence": "high"}
+        with mock.patch("yolodesk_server.approvals.run_python_review", return_value=verdict):
+            record, _ = self.hub.create_request({
+                "tool": "Bash", "arguments": {"command": "python3 -c 'a = 1\nb = 2\nc = 3\nprint(a)'"},
+            }, "confidence")
+            wait_for(lambda: self.hub.get_request(record["id"])["review"]["status"] == "done",
+                     timeout=10, what="the review")
+        self.browser.open(self.url + "/history")
+        wait_for(lambda: "high confidence" in (self.browser.evaluate(
+            "document.querySelector('#queue-content .verdict-head')?.textContent") or ""),
+            timeout=10, what="the confidence in the queue")
+        self.hub.decide_request(record["id"], "denied")
+        wait_for(lambda: self.browser.evaluate(
+            "document.querySelector('.log-card .dl-ai-review')?.textContent") == "AI review: accept (high)",
+            timeout=10, what="the confidence in the Log")
+
     def test_vm_settings_form(self) -> None:
         saved = {"cpus": 4, "ram_gb": 40, "system_disk_gb": 100, "data_disk_gb": 120,
                  "install_agents": ["codex", "openrouter"]}
