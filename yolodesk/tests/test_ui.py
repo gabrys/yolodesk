@@ -102,7 +102,9 @@ class UiTest(unittest.TestCase):
                 .find(b => b.textContent === {json.dumps(label)}).click()""")
 
         cards(3, "all Log entries")
-        self.browser.evaluate("document.getElementById('history-bundled').click()")
+        click("Bundled only")
+        cards(1, "only the call decided by a bundled rule")
+        click("No bundled")
         cards(2, "the Log without bundled rules")
         click("AI high")
         cards(1, "high confidence only")
@@ -112,9 +114,15 @@ class UiTest(unittest.TestCase):
         cards(0, "low confidence only")
         self.browser.open(self.url + "/history")
         wait_for(lambda: self.browser.evaluate(
-            "document.getElementById('history-bundled')?.checked") is False, timeout=10, what="the saved filters")
+            "[...document.querySelectorAll('.filter-bar .sort-btn.active')].map(b => b.textContent)")
+            == ["All", "Manual", "AI low", "No bundled"], timeout=10, what="the saved filters")
         self.browser.evaluate("document.querySelector('.filter-clear').click()")
         cards(3, "the cleared filters")
+        # Filters saved when this was a checkbox.
+        self.assertEqual(self.browser.evaluate(
+            "prefSet(HISTORY_FILTERS_STORAGE_KEY, '{\"bundled\": false}'), loadHistoryFilters().bundled"), "exclude")
+        self.assertEqual(self.browser.evaluate(
+            "prefSet(HISTORY_FILTERS_STORAGE_KEY, '{\"bundled\": true}'), loadHistoryFilters().bundled"), "all")
 
     def test_appeal_is_accepted_by_the_countdown(self) -> None:
         verdict = {"decision": "denied", "explanation": "Prints.", "deny_reason": "Too <b>broad</b>."}

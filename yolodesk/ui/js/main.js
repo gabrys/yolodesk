@@ -31,7 +31,7 @@ function render() {
       || historyFilters.status !== 'all'
       || historyFilters.source !== 'all'
       || historyFilters.confidence !== 'all'
-      || !historyFilters.bundled
+      || historyFilters.bundled !== 'all'
     );
     const bundledIds = new Set(state.rules.filter(r => r.bundled).map(r => r.id));
     const items = state.history.filter(req => {
@@ -53,7 +53,8 @@ function render() {
       if (historyFilters.source === 'rule' && !labels.includes('rule') && !labels.includes('prior')) return false;
       if (historyFilters.confidence !== 'all'
           && ![req, ...(req.subcommands || [])].some(t => t.review?.confidence === historyFilters.confidence)) return false;
-      if (!historyFilters.bundled && decidedByBundledRules(req, bundledIds)) return false;
+      if (historyFilters.bundled !== 'all'
+          && decidedByBundledRules(req, bundledIds) !== (historyFilters.bundled === 'only')) return false;
       return true;
     });
 
@@ -68,7 +69,7 @@ function render() {
       const statusPills = renderFilterPills('status', 'Filter by status', HISTORY_STATUS_MODES);
       const sourcePills = renderFilterPills('source', 'Filter by decision source', HISTORY_SOURCE_MODES);
       const confidencePills = renderFilterPills('confidence', 'Filter by AI review confidence', HISTORY_CONFIDENCE_MODES);
-      const bundledToggle = `<label class="auto-toggle" title="Show requests decided only by rules shipped with Yolodesk"><input type="checkbox" id="history-bundled" onchange="setHistoryFilter('bundled', this.checked)" ${historyFilters.bundled ? 'checked' : ''}>Bundled</label>`;
+      const bundledPills = renderFilterPills('bundled', 'Filter by bundled rules', HISTORY_BUNDLED_MODES);
       const countText = hasFilter ? `${items.length}/${state.history.length}` : `${state.history.length}`;
       const clearBtn = hasFilter ? `<button type="button" class="ghost filter-clear" onclick="clearHistoryFilter()">Clear</button>` : '';
       let ruleRow = '';
@@ -77,7 +78,7 @@ function render() {
         const label = ruleObj ? ruleDisplayLabel(ruleObj) : historyRuleFilter;
         ruleRow = `<div class="filter-row"><span>Rule: <code class="rule-code">${esc(label)}</code></span><button type="button" class="ghost filter-clear" onclick="clearHistoryRuleFilter()" title="Remove rule filter" aria-label="Remove rule filter">×</button></div>`;
       }
-      filterBar = `<div class="filter-bar"><div class="filter-row">${statusPills}${sourcePills}${confidencePills}${bundledToggle}<span class="filter-meta"><span>${countText}</span>${clearBtn}</span></div>${ruleRow}</div>`;
+      filterBar = `<div class="filter-bar"><div class="filter-row">${statusPills}${sourcePills}${confidencePills}${bundledPills}<span class="filter-meta"><span>${countText}</span>${clearBtn}</span></div>${ruleRow}</div>`;
     }
     if (!items.length) {
       app.innerHTML = filterBar + `<div class="empty">${hasFilter ? 'No history entries match the active filters.' : 'No decisions yet.'}</div>`;

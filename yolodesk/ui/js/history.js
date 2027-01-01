@@ -18,9 +18,14 @@ const HISTORY_CONFIDENCE_MODES = [
   ['high', 'AI high', 'The AI reviewer had high confidence in its verdict'],
   ['low', 'AI low', 'The AI reviewer had low confidence in its verdict'],
 ];
+const HISTORY_BUNDLED_MODES = [
+  ['all', 'With bundled', 'Include requests decided only by rules shipped with Yolodesk'],
+  ['exclude', 'No bundled', 'Hide requests decided only by rules shipped with Yolodesk'],
+  ['only', 'Bundled only', 'Show just the requests decided only by rules shipped with Yolodesk'],
+];
 
 function defaultHistoryFilters() {
-  return { status: 'all', source: 'all', confidence: 'all', bundled: true };
+  return { status: 'all', source: 'all', confidence: 'all', bundled: 'all' };
 }
 
 // Rules that decided a request or parts of it.
@@ -44,7 +49,8 @@ function loadHistoryFilters() {
       if (HISTORY_STATUS_MODES.some(([m]) => m === raw.status)) filters.status = raw.status;
       if (HISTORY_SOURCE_MODES.some(([m]) => m === raw.source)) filters.source = raw.source;
       if (HISTORY_CONFIDENCE_MODES.some(([m]) => m === raw.confidence)) filters.confidence = raw.confidence;
-      if (raw.bundled === false) filters.bundled = false;
+      if (HISTORY_BUNDLED_MODES.some(([m]) => m === raw.bundled)) filters.bundled = raw.bundled;
+      else if (raw.bundled === false) filters.bundled = 'exclude'; // saved when this was a checkbox
     }
   } catch (e) {}
   return filters;
