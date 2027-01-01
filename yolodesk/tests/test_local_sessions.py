@@ -132,6 +132,29 @@ class SessionPaneTests(unittest.TestCase):
                 row = local_sessions.claude_session(transcript, stat.st_mtime_ns, stat.st_size)
                 self.assertEqual(row["activity"], expected)
 
+    def test_claude_with_a_background_command_is_working_after_its_turn(self):
+        identifier = "00000000-0000-0000-0000-000000000001"
+        question = {"type": "tool_use", "name": "AskUserQuestion", "id": "question"}
+        cases = [
+            ("shell", {"stop_reason": "end_turn"}, "working"),
+            ("idle", {"stop_reason": "end_turn"}, "ready"),
+            (None, {"stop_reason": "end_turn"}, "ready"),
+            ("shell", {"stop_reason": "tool_use", "content": [question]}, "waiting_for_input"),
+        ]
+        for status, message, expected in cases:
+            with self.subTest(status=status, expected=expected), TemporaryDirectory() as directory:
+                root = Path(directory)
+                project = root / "projects" / "app"
+                project.mkdir(parents=True)
+                records = [{"cwd": "/project", "summary": "Session"}, {"type": "assistant", "message": message}]
+                (project / f"{identifier}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+                (root / "sessions").mkdir()
+                live = {"pid": 101, "sessionId": identifier, "status": status}
+                (root / "sessions" / "101.json").write_text(json.dumps(live))
+                with patch.object(local_sessions, "run_listing", return_value=[]):
+                    rows = local_sessions.claude(root, [local_sessions.Pane("9:%10", 101)])
+                self.assertEqual(rows[0]["activity"], expected)
+
     def test_claude_and_codex_detect_native_tui_approval_prompts(self):
         identifier = "00000000-0000-0000-0000-000000000001"
         with TemporaryDirectory() as directory:
