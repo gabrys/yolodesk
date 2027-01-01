@@ -23,6 +23,7 @@ from yolodesk_server.mobile import _mobile_text, mobile_notifications
 from yolodesk_server.page import JS_FILES, ui_host_label
 from yolodesk_server.projects import ProjectStore
 from yolodesk_server.reviewers import (
+    REVIEW_CANDIDATES,
     REVIEW_UNAVAILABLE_PENALTY,
     SIMPLE_SCRIPT_HINT,
     choose_review_agent,
@@ -1651,11 +1652,11 @@ class YolodeskTest(unittest.TestCase):
                 ]}, "claude": {"error": None, "groups": []}}}}
 
         self.hub.usage = FakeUsage()
-        # The stub echoes the --agent it received as the explanation.
+        # The stub echoes the CLI and model it received as the explanation.
         self.hub.review_cmd = [
             sys.executable,
             "-c",
-            "import json, sys; sys.stdin.read(); print(json.dumps({'decision': 'accept', 'explanation': sys.argv[-1], 'deny_reason': ''}))",
+            "import json, sys; sys.stdin.read(); print(json.dumps({'decision': 'accept', 'explanation': ' '.join(sys.argv[1:5]), 'deny_reason': ''}))",
         ]
         _, req = self._req(
             "POST",
@@ -1668,7 +1669,7 @@ class YolodeskTest(unittest.TestCase):
         done = self._wait_review_done(req["id"])
         # Gemini 2 (same CLI and family) loses to Claude Code 1 (usage unknown).
         self.assertEqual(done["review"]["agent"], "claude-code")
-        self.assertEqual(done["review"]["explanation"], "claude-code")
+        self.assertEqual(done["review"]["explanation"], "--cli claude-code --model sonnet")
 
     def test_remote_review_survives_restart_and_rejects_stale_lease(self) -> None:
         rules = RuleStore(self.rules_path)
@@ -1693,6 +1694,8 @@ class YolodeskTest(unittest.TestCase):
         self.base_url = f"http://127.0.0.1:{server.server_port}"
         first = claim()
         self.assertEqual(first["agent"], record["review"]["agent"])
+        cli, _, model = REVIEW_CANDIDATES[first["agent"]]
+        self.assertEqual((first["cli"], first["model"]), (cli, model))
         self.assertEqual(first["cwd"], "/project")
         self.assertEqual(first["code"], record["python_script"])
         self.assertIsNone(hub.claim_review_job(wait=0))

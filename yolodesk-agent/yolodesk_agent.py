@@ -109,7 +109,8 @@ def review_job(job):
     try:
         if job["type"] != "review_python":
             raise ValueError("Unsupported job type")
-        result = review_python.review(job["code"], agent=job["agent"], cwd=job["cwd"], raise_on_failure=True)
+        result = review_python.review(
+            job["code"], cli=job["cli"], model=job["model"], cwd=job["cwd"], raise_on_failure=True)
         return {**lease, "result": result}
     except Exception as exc:
         logging.exception("Review job failed")
@@ -797,14 +798,6 @@ def acp_response(stream, request_id):
     raise ValueError("Antigravity did not start a session: its ACP server stopped or took too long.")
 
 
-def delete_antigravity_session(executable, identifier):
-    try:
-        subprocess.run([executable, "conversations", "clean", "--yes", identifier],
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logging.warning("Could not delete the Antigravity session %s: %s", identifier, exc)
-
-
 ANTIGRAVITY_MODELS_SECONDS = 60 * 60
 ANTIGRAVITY_MODELS_RETRY_SECONDS = 5 * 60
 _antigravity_models = {"next": 0.0, "models": []}
@@ -814,7 +807,7 @@ def list_antigravity_models(executable):
     """IDs of the models that the account can use, as `agy --model` takes them."""
     with tempfile.TemporaryDirectory(prefix=local_sessions.PING_DIR_PREFIX) as cwd:
         response = new_antigravity_session(executable, cwd)
-    delete_antigravity_session(executable, response["sessionId"])  # agy saves even an empty one
+    review_python.delete_agy_conversation(executable, response["sessionId"])  # saved though empty
     models = response.get("models")
     available = models.get("availableModels") if isinstance(models, dict) else None
     identifiers = [model.get("modelId") if isinstance(model, dict) else None
@@ -1327,8 +1320,7 @@ def ping_agent(runtime, model):
             conv_id = json.loads(proc.stdout).get("conversation_id")
         except (ValueError, AttributeError):
             conv_id = None
-        if isinstance(conv_id, str) and re.fullmatch(local_sessions.UUID, conv_id, re.I):
-            delete_antigravity_session(binary, conv_id)
+        review_python.delete_agy_conversation(binary, conv_id)
     if proc.returncode != 0:
         logging.warning("Ping %s (%s) failed: %s", runtime, model, (proc.stderr or proc.stdout).strip()[:200])
         return False
@@ -1353,7 +1345,7 @@ def cleanup_hidden_sessions():
         return
     found = local_sessions.find_session_runtimes(hidden)
     agy_bin = review_python._find_bin("agy")
-    codex_bin = review_python._find_bin("codex") or ai_usage.bundled_codex()
+    codex_bin = review_python._find_codex()
     removed = 0
     for sid in hidden:
         if any(local_sessions.is_running(rt, sid) for rt in local_sessions.SESSION_RUNTIMES):

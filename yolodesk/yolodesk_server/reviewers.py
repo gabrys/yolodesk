@@ -61,9 +61,9 @@ def run_python_review(review_cmd: list[str], script: str) -> dict[str, str]:
         "explanation": "",
         "deny_reason": f"{deny_reason} {SIMPLE_SCRIPT_HINT}",
     }
-# Reviewer candidates: review mode -> (CLI, usage provider, model). Models
-# match REVIEW_MODELS, CLAUDE_CODE_MODEL, CODEX_MODEL, COPILOT_MODEL and OPENROUTER_MODELS in
-# yolodesk-agent/review_python.py. agy no longer offers GPT models, so there is no agy GPT reviewer.
+# Reviewer candidates: name -> (CLI, usage provider, model). Review jobs carry the CLI, one of
+# REVIEWER_CLIS in yolodesk-agent/review_python.py, and the model. Free Copilot plans only offer
+# "auto". agy no longer offers GPT models, so there is no agy GPT reviewer.
 REVIEW_CANDIDATES: dict[str, tuple[str, str, str]] = {
     "claude": ("agy", "agy", "claude-sonnet-5-5-medium"),
     "gemini": ("agy", "agy", "gemini-4-hydrogen-low"),

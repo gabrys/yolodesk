@@ -31,7 +31,13 @@ from yolodesk_server.common import (
 )
 from yolodesk_server.openrouter import OpenRouterStore
 from yolodesk_server.projects import ProjectStore
-from yolodesk_server.reviewers import choose_review_agent, normalize_review, review_history, run_python_review
+from yolodesk_server.reviewers import (
+    REVIEW_CANDIDATES,
+    choose_review_agent,
+    normalize_review,
+    review_history,
+    run_python_review,
+)
 from yolodesk_server.rules import Rule, RuleStore, merge_labels, rule_decision_reason, rule_label
 from yolodesk_server.shell import (
     GITDIR_TOKEN,
@@ -117,7 +123,7 @@ class ApprovalHub:
         self.projects = ProjectStore(self.rules.path.with_name("projects.json"))
         self.openrouter = OpenRouterStore(self.rules.path.with_name("openrouter.json"))
         self.remote_review = remote_review
-        # `--agent <name>` is appended per review by choose_review_agent().
+        # The CLI and model of the chosen reviewer are appended per review.
         self.review_cmd: list[str] = [
             sys.executable,
             str(Path(__file__).resolve().parents[2] / "yolodesk-agent" / "review_python.py"),
@@ -1017,7 +1023,8 @@ class ApprovalHub:
                 self._cond.notify_all()
                 self._notify_ui()
                 return self._public_view(record)
-            review_cmd = [*self.review_cmd, "--agent", agent]
+            cli, _, model = REVIEW_CANDIDATES[agent]
+            review_cmd = [*self.review_cmd, "--cli", cli, "--model", model]
             cwd = str(context.get("cwd") or "")
             if cwd:
                 review_cmd += ["--cwd", cwd]
@@ -1135,10 +1142,13 @@ class ApprovalHub:
                     except OSError:
                         target["_review_job"] = job
                         raise
+                    agent = target["review"]["agent"]
+                    # A job queued before an update may name a reviewer that is gone; the agent reports it.
+                    cli, _, model = REVIEW_CANDIDATES.get(agent, (agent, "", ""))
                     return {
                         "id": job["id"], "type": "review_python",
                         "lease": leased["lease"], "lease_until": leased["lease_until"],
-                        "agent": target["review"]["agent"], "code": target["python_script"],
+                        "agent": agent, "cli": cli, "model": model, "code": target["python_script"],
                         "cwd": str(cwds[0] or "") if cwds and len(cwds) == 1 else "",
                     }
                 if wake_in <= 0:
