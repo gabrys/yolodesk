@@ -45,6 +45,10 @@ class TempDirTestCase(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        # The VM running the tests may have OpenRouter turned off.
+        marker = patch.object(ai_usage, "OPENROUTER_OFF_MARKER", self.tmp / "openrouter-off")
+        marker.start()
+        self.addCleanup(marker.stop)
 
 
 class PresetTests(TempDirTestCase):
