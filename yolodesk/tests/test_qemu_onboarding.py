@@ -589,7 +589,8 @@ class QemuOnboardingTests(unittest.TestCase):
         )
         browser.click("#project-form button", "Create project")
         wait_for(
-            lambda: server.vm_status()["onboarding_state"] == "complete", timeout=30, what="the setup to complete",
+            lambda: server.vm_status()["onboarding_state"] == "complete",
+            timeout=180, what="the setup to complete after the VM's first full report",
         )
         wait_for(lambda: browser.evaluate("location.pathname") == "/sessions", timeout=10, what="the Sessions tab")
 

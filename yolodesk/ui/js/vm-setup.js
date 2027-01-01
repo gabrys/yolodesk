@@ -55,6 +55,8 @@ let vmOnboardingState = '';
 // The running VM's agent has sent its first full report: its host, and the agents installed and
 // signed in there. Kept while the VM runs, so that a late report does not hide a form being filled.
 let vmAgentReported = false;
+// The first project has just been created: the setup ends once the agent has reported.
+let vmSetupFinishing = false;
 let vmSetupRenderSignature = '';
 
 function setVmSetupRam(value) {
@@ -381,6 +383,12 @@ function updateVmOnboarding() {
       <p class="meta">GitHub is connected. Waiting for the first full report from the VM, usually about a minute…</p>
       ${logs}`);
     fetchKnownHosts();  // asked again on every poll
+    return;
+  }
+
+  if (vmReady && vmSetupFinishing) {
+    vmSetupFinishing = false;
+    completeVmOnboarding();
     return;
   }
 

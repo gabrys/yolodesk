@@ -191,8 +191,8 @@ async function fetchKnownHosts() {
     defaultKnownHost = typeof data.default === 'string' ? data.default : '';
     vmKnownHost = typeof data.vm === 'string' ? data.vm : '';
     if (!vmAgentReported && vmStatus?.state === 'ready' && data.measured?.includes(vmKnownHost)) {
+      await fetchUsage();  // New session, where the setup ends, then starts with the right agents.
       vmAgentReported = true;
-      fetchUsage();  // New session, where the setup ends, then starts with the right agents.
       if (activeTab === 'setup') updateVmOnboarding();
     }
     if (activeTab === 'projects') renderProjectsList();
@@ -392,7 +392,8 @@ async function submitProjectForm(event) {
       // Sessions then opens on the new project, with its New session form.
       sessionProjectFilter = normalizeProjectKey(name);
       prefSet(SESSION_PROJECT_FILTER_KEY, sessionProjectFilter);
-      completeVmOnboarding();
+      vmSetupFinishing = true;
+      updateVmOnboarding();
     }
   } catch (error) {
     if (errEl) errEl.textContent = String(error);

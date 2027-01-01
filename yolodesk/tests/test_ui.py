@@ -317,6 +317,55 @@ class UiTest(unittest.TestCase):
         self.browser.click("#project-form button", "Save")
         wait_for(lambda: self.hub.projects.list_projects()[0]["repos"] == ["me/old"],
                  timeout=15, what="the other project")
+
+    def test_setup_ends_after_the_first_full_report(self) -> None:
+        status = {
+            "state": "ready", "onboarding_state": "active", "logs": [], "settings": {},
+            "github_auth_saved": True, "system_disk_exists": True, "data_disk_exists": True,
+        }
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.hostname = "vm:default"
+        vm.status.side_effect = lambda: dict(status)
+        vm.set_onboarding_state.side_effect = lambda state: status.update(onboarding_state=state)
+        vm.auth_status.return_value = {}
+        vm.login_status.return_value = {}
+        vm.repos_status.return_value = {"vm_ready": True, "repos": []}
+        vm.list_github_repos.return_value = []
+        usage = UsageCache()
+
+        def report(**measured) -> None:
+            usage.ingest({"hostname": "vm:default", "measured_at": time.time(), "runtimes": ["codex", "pi"],
+                          "local_models": ["nope"], **measured}, sessions=[])
+
+        report()  # an agent's first reports come without usage
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage, vm_manager=vm_manager))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/setup")
+
+        def title() -> str:
+            return self.browser.evaluate("document.querySelector('#setup-onboarding h2')?.textContent || ''")
+
+        wait_for(lambda: title() == "Configure accounts", timeout=10, what="the accounts step")
+        self.browser.evaluate("finishVmSetupAccounts(), undefined")
+        # The project can be created without waiting for the agent.
+        wait_for(lambda: self.browser.evaluate(
+            "Boolean(document.getElementById('project-host-select')?.value)"), timeout=10, what="the project form")
+        self.browser.evaluate("document.getElementById('project-name-input').value = 'Demo'")
+        self.browser.click("#project-form button", "Create project")
+        wait_for(lambda: title() == "Checking the coding agents", timeout=10, what="the wait for the agent")
+        self.assertEqual(status["onboarding_state"], "active")
+
+        report(usage_measured_at=time.time(), providers={
+            "codex": {"name": "Codex", "groups": [], "error": "Not signed in"}})
+        wait_for(lambda: self.browser.evaluate("location.pathname") == "/sessions", timeout=15, what="the Sessions tab")
+        self.assertEqual(status["onboarding_state"], "complete")
+        self.assertEqual(self.browser.evaluate("""[...document.querySelectorAll(
+            '#new-session-form input[name=runtime]')]
+            .filter(input => !input.closest('label').hidden).map(input => input.value)"""), ["nope"])
+
     def test_setup_hides_vm_logs_when_ready_for_github(self) -> None:
         self.browser.open(f"{self.url}/setup")
         wait_for(
