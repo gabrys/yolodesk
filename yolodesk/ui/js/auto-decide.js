@@ -3,8 +3,8 @@
 // activity over the page stops the countdown; once there has been none for
 // AUTO_IDLE_MS, a countdown of AUTO_DECIDE_MS starts. When it fires and the
 // next request takes its place, that one gets its own countdown, so a long
-// queue is decided one request at a time. Python scripts wait for a
-// person, as the server itself applies clear verdicts of the AI review; requests
+// queue is decided one request at a time. Python scripts first
+// wait for the AI review, whose clear verdicts the server applies itself; requests
 // queued by an ask-deny rule are denied with that rule's reason; other requests, including those queued by
 // an ask-allow rule, are accepted for 12h (exact call). Typing a reason cancels the shown request's
 // auto-decision for good.
@@ -108,9 +108,8 @@ function autoAction(req, target, subIndex) {
     return { key: base + '@ask', reqId: req.id, subIndex,
              decision: 'denied', allowAlways: null, verb: 'Auto-deny' };
   }
-  // A script under review, left to a person by the AI review, or appealed.
-  if (target.python_script != null) return null;
-  return { key: base, reqId: req.id, subIndex, once: Boolean(target.one_time),
+  if (target.review?.status === 'running') return null;
+  return { key: base, reqId: req.id, subIndex, once: Boolean(target.one_time) || target.python_script != null,
            decision: 'approved', allowAlways: 'exact', verb: 'Auto-accept' };
 }
 

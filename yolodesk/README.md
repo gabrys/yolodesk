@@ -86,8 +86,9 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   for the [Yolodesk Agent](../yolodesk-agent/README.md), which runs the selected
   reviewer CLI and reports its verdict. A rejection applies at once, and so does an
   acceptance with high confidence, even if an `ask-deny` rule or the working directory
-  queued the script. An acceptance with low confidence and a failed review wait for you.
-  The agent can appeal a rejection to you with `yscript appeal`. Agents submit script files from `/tmp`
+  queued the script. The agent can appeal a rejection to you with `yscript appeal`.
+  Appeals, acceptances with low confidence and failed reviews wait for you, and if nobody
+  responds, the countdown accepts them. Agents submit script files from `/tmp`
   with `yscript review` and run the accepted code by its ID; see
   [Submitted scripts](docs/yolodesk-shell.md#submitted-scripts).
 - **History, AI usage, and Sessions** in the Web UI. Sessions shows up to 20

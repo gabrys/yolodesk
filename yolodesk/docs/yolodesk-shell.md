@@ -53,14 +53,14 @@ python3 -I <(yscript get ID) --flag value  # needs its own approval
   accepted, so later changes to the file have no effect.
 - `yscript review` queues the script for an AI review, like long inline Python. A
   rejection, or an acceptance with high confidence, applies at once; the rest waits for
-  you, without a countdown. Rules never decide it. After PENDING, the same command keeps
+  you, and if nobody responds, the countdown accepts it. Rules never decide it. After PENDING, the same command keeps
   waiting for the same decision.
 - Until then, the submission has a review ID of 8 characters. `yscript get` does not take
   it, so a valid ID there always means accepted code.
 - When the AI review rejects a script, the agent gets a ready
   `yscript appeal` command with the review ID. Yolodesk still has the code, so the agent
   only says why it is safe or needed. The appeal goes straight to you, without another AI
-  review and without a countdown. This also works for long inline Python, which then runs
+  review, and the countdown accepts it too. This also works for long inline Python, which then runs
   with `yscript get`. Your own decisions are final and cannot be appealed.
 - Acceptance lasts 12 hours or until Yolodesk restarts, which also drops scripts
   still waiting for a decision. The **Rules** tab lists

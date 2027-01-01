@@ -147,7 +147,7 @@ with room to spare go first. The agent runs one review at a time.
 
 The script goes to the reviewer's cloud provider, even if a local model wrote
 it. The reviewer also rates its confidence as high or low. Yolodesk applies a
-rejection, or an acceptance with high confidence, at once; the rest waits for you.
+rejection, or an acceptance with high confidence, at once; the rest waits for you or the countdown.
 The request card and the Log show the verdict and the confidence.
 
 ## Test the connection

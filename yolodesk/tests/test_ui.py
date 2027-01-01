@@ -75,7 +75,9 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: "high confidence" in (self.browser.evaluate(
             "document.querySelector('#queue-content .verdict-head')?.textContent") or ""),
             timeout=10, what="the confidence in the queue")
-        self.assertIsNone(self.browser.evaluate("autoCurrent"), "a reviewed script left in the queue needs a person")
+        self.assertEqual(self.browser.evaluate("autoCurrent.verb"), "Auto-accept")
+        self.assertIsNone(self.browser.evaluate(
+            "autoAction({id: 'x', status: 'pending'}, {python_script: 'x', review: {status: 'running'}}, null)"))
         self.hub.decide_request(record["id"], "denied")
         wait_for(lambda: self.browser.evaluate(
             "document.querySelector('.log-card .dl-ai-review')?.textContent") == "AI review: accept (high)",
@@ -114,7 +116,7 @@ class UiTest(unittest.TestCase):
         self.browser.evaluate("document.querySelector('.filter-clear').click()")
         cards(3, "the cleared filters")
 
-    def test_appeal_waits_for_a_person(self) -> None:
+    def test_appeal_is_accepted_by_the_countdown(self) -> None:
         verdict = {"decision": "denied", "explanation": "Prints.", "deny_reason": "Too <b>broad</b>."}
         with mock.patch("yolodesk_server.approvals.run_python_review", return_value=verdict):
             review_id = self.hub.submit_script("print(1)", "/root", "/tmp/x.py")["id"]
@@ -127,7 +129,9 @@ class UiTest(unittest.TestCase):
             "document.querySelector('#queue-content .queue-request')?.textContent"), timeout=10, what="the card")
         self.assertIn("Rejected before the appeal: Too <b>broad</b>.", text)
         self.assertIn("Needed for the report.", text)
-        self.assertIsNone(self.browser.evaluate("autoCurrent"))
+        # Skip the wait for an idle operator and the countdown.
+        self.browser.evaluate("autoCurrent.deadline = Date.now(), undefined")
+        wait_for(lambda: self.hub.script_status(review_id)["status"] == "accepted", timeout=10, what="the acceptance")
 
     def test_vm_settings_form(self) -> None:
         saved = {"cpus": 4, "ram_gb": 40, "system_disk_gb": 100, "data_disk_gb": 120,
