@@ -51,7 +51,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   are allowed. Other commands there use `ask-allow`, like `git fetch` in `<gitdir>`,
   `git clone`, `git init` and `git ls-remote`, except `push`, `branch`, `config`,
   `stash drop`, `stash clear` and options before the command (`-c`, another `-C`),
-  which ask because they reach beyond the worktree. The rest ask, as does
+  which ask because they reach beyond the worktree, and most commands with `--force` or `-f`. The rest ask, as does
   `git config --global`.
   Yolodesk never writes to that file; only updates change it.
   The Rules tab marks them as "bundled" and can hide them. Copy and edit one to add your own rule;
