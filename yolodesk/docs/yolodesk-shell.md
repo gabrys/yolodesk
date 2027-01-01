@@ -126,9 +126,10 @@ comments, and escaped newlines. Invalid syntax is also rejected.
 
 The response to unsupported syntax is:
 
-> This command contains unsupported shell constructs. Rewrite it as a single
-> python3 -c '…' command, or run several commands separately if that makes
-> sense for the task.
+> This command contains unsupported shell constructs. To change files, use your
+> file-editing tool (e.g. Edit or apply_patch), not a script. Otherwise rewrite
+> it as a single python3 -c '…' command, or run several commands separately if
+> that makes sense for the task.
 
 Operators and the full original command remain available in the approval UI.
 Approvals never turn the parts into independent executions or change the shell's

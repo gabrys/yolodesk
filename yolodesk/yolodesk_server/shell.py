@@ -10,9 +10,10 @@ import shlex
 from typing import Any
 
 UNSUPPORTED_SHELL_REASON = (
-    "This command contains unsupported shell constructs. Rewrite it as a single "
-    "python3 -c '…' command, or run several commands separately if that makes "
-    "sense for the task."
+    "This command contains unsupported shell constructs. To change files, use your "
+    "file-editing tool (e.g. Edit or apply_patch), not a script. Otherwise rewrite "
+    "it as a single python3 -c '…' command, or run several commands separately if "
+    "that makes sense for the task."
 )
 PYTHON_C_EXTRAS_REASON = (
     "Inline Python must run as python3 -c '…' (or python3 -I -c '…') with no "
