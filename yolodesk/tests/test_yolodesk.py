@@ -1120,7 +1120,7 @@ class YolodeskTest(unittest.TestCase):
                 # Unsent terminal input survives leaving the session's view.
                 self.assertIn("  saveSessionDraft(selectedSession);\n  stopSessionPreview(selectedSession);", page_html)
                 self.assertIn("const draft = takeSessionDraft(selectedSession);", page_html)
-                # So does an unsent New session prompt, which Fork in… / Continue in… leaves out.
+                # So does an unsent New session prompt, which Fork session / Continue leaves out.
                 self.assertIn('oninput="handleNewSessionPromptInput(this)"', page_html)
                 self.assertIn("fillNewSessionPrompt(pendingContinueFrom ? continueDraft : newSessionDraft);", page_html)
                 self.assertIn("  continueDraft = null;\n  fillNewSessionPrompt(null);", page_html)
@@ -1138,7 +1138,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("reopenClosedSession(text)", page_html)
                 self.assertIn('class="session-reopen-key" onclick="reopenClosedSession(\'\')"', page_html)
                 self.assertIn(".session-activity--closed .session-status-icon", page_html)
-                self.assertIn("forkItem.textContent = closed ? 'Continue in…' : 'Fork in…';", page_html)
+                self.assertIn("forkItem.textContent = closed ? 'Continue' : 'Fork session';", page_html)
                 self.assertIn("ttydBtn.hidden = closed;", page_html)
                 # ttyd and Fork are in the session bar's menu; wide screens move Select there too.
                 self.assertLess(

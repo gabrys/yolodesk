@@ -993,11 +993,11 @@ class UiTest(unittest.TestCase):
                 labels = "[...document.querySelectorAll(\".session-card button\")].map(b => b.textContent.trim())"
                 shown = f"typeof usage !== \"undefined\" && usage?.runtimes?.length === {len(runtimes)} && {labels}"
                 buttons = wait_for(
-                    lambda: (found := self.browser.evaluate(shown)) and "Continue in…" in found
+                    lambda: (found := self.browser.evaluate(shown)) and "Continue" in found
                     and ("Reopen" in found) == reopen and found,
                     timeout=20, what="the closed session",
                 )
-                self.assertIn("Continue in…", buttons)
+                self.assertIn("Continue", buttons)
 
     def test_files_of_a_session_message_are_listed_kept_as_a_draft_and_sent(self) -> None:
         self.browser.open(f"{self.url}/sessions")
@@ -1154,6 +1154,12 @@ class UiTest(unittest.TestCase):
                             metadata: { project: 'Demo' } }, 'fork');
                         const empty = !field.value && !field.messageFiles.length;
                         if (!empty) return 'the draft is shown';
+                        // The create button stands in for the file button until something is typed.
+                        const visible = () => ['.session-file-btn', '.session-create-btn'].map(
+                            name => field.form.querySelector(name).checkVisibility()).join();
+                        if (visible() !== 'false,true') return 'empty: ' + visible();
+                        field.value = 'x';
+                        if (visible() !== 'true,false') return 'typed: ' + visible();
                         field.value = 'Fix this now';
                         changeMessageFiles(field, files);
                         setNewSessionDraft(null);

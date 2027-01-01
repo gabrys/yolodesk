@@ -19,7 +19,8 @@ function renderSessionsView(app) {
               onkeydown="handleSessionPromptKey(event)" oninput="handleNewSessionPromptInput(this)"></textarea>
             ${renderFileButton('new-session-prompt')}
             ${renderSendButton('Create session')}
-            <button id="new-session-create-btn" type="submit" class="session-create-btn">Create</button>
+            <button id="new-session-create-btn" type="submit" class="session-create-btn"
+              title="Create session" aria-label="Create session">${ICON_SEND}</button>
           </div></div>
           ${renderMessageFiles('new-session-prompt')}
         </form>
@@ -53,7 +54,7 @@ function renderSessionsView(app) {
                   onclick="closeSessionOverflow(); toggleSessionCopyMode()">Select</button>
                 <button id="session-ttyd" type="button" role="menuitem"
                   onclick="closeSessionOverflow(); openSessionTtyd(event)">Start ttyd <span aria-hidden="true">↗</span></button>
-                <button id="session-fork-item" type="button" role="menuitem" onclick="forkSelectedSession()">Fork in…</button>
+                <button id="session-fork-item" type="button" role="menuitem" onclick="forkSelectedSession()">Fork session</button>
               </div>
             </div>
           </div>
@@ -165,7 +166,7 @@ function renderSessionsView(app) {
   const forkItem = document.getElementById('session-fork-item');
   forkItem.hidden = !sessionId;
   // As on the session cards: a running session forks, a closed one continues.
-  forkItem.textContent = closed ? 'Continue in…' : 'Fork in…';
+  forkItem.textContent = closed ? 'Continue' : 'Fork session';
   // Select and ttyd stay usable while the session is busy; only Fork waits.
   forkItem.disabled = termBusy;
   // Copy mode swaps the bar's actions and the prompt for its own buttons (see the CSS).

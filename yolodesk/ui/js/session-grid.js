@@ -210,7 +210,7 @@ function renderGridTileOverflow(s, statusKind) {
       onclick="toggleSessionOverflow(this, event)">${ICON_MORE}</button>
     <div class="session-overflow-menu" role="menu"${menuOpen ? '' : ' hidden'}>
       <button type="button" role="menuitem" ${data} data-fork-mode="fork"
-        onclick="continueOrForkSession(this, event)"${disabledAttr}>Fork in…</button>
+        onclick="continueOrForkSession(this, event)"${disabledAttr}>Fork session</button>
       ${closeItem}
     </div>
   </div>`;

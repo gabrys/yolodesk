@@ -282,7 +282,7 @@ function initNewSessionForm() {
   fillNewSessionPrompt(pendingContinueFrom ? continueDraft : newSessionDraft);
 }
 
-// Unsent New session prompt, kept across tabs and page reloads. Fork in… / Continue in…
+// Unsent New session prompt, kept across tabs and page reloads. Fork session / Continue
 // neither shows nor replaces it: text typed there is kept apart, with pendingContinueFrom.
 // Both are { text, files } or null; see messageDraft().
 let newSessionDraft = loadNewSessionDraft();

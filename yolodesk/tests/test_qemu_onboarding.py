@@ -695,7 +695,7 @@ class QemuOnboardingTests(unittest.TestCase):
             field.value = 'Please say yes';
             field.dispatchEvent(new Event('input', { bubbles: true }));
         })()""")
-        browser.click("#new-session-create-btn", "Create")
+        browser.click("#new-session-create-btn", "")
 
         def session(running: bool = True) -> dict | None:
             return next((row for row in server.get("/api/ui/sessions")["sessions"]

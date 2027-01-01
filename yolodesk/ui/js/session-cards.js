@@ -216,7 +216,7 @@ function continueOrForkSession(button, event) {
 }
 
 function renderSessionCardActions(s, mode, primaryBtnHtml, disabled) {
-  const label = mode === 'fork' ? 'Fork in…' : 'Continue in…';
+  const label = mode === 'fork' ? 'Fork session' : 'Continue';
   const disabledAttr = disabled ? 'disabled' : '';
   const overflowKey = `${mode}/${s.runtime}/${s.session_id}`;
   const menuOpen = openSessionOverflowKey === overflowKey;

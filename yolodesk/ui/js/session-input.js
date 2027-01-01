@@ -10,10 +10,12 @@ const TOUCH_KEYBOARD = window.matchMedia('(pointer: coarse)').matches;
 const PROMPT_ENTER_HINT = TOUCH_KEYBOARD ? 'enter' : 'send';
 const SESSION_INPUT_PLACEHOLDER = TOUCH_KEYBOARD ? 'Message' : '↲ to send · Shift+↲ for a new line';
 
+const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3.5 22 12 3 20.5 3 14 14 12 3 10z"/></svg>';
+
 // Cancelling mousedown keeps the focus in the prompt, so the keyboard stays open.
 function renderSendButton(label) {
   return TOUCH_KEYBOARD ? `<button type="submit" class="session-send-btn" onmousedown="event.preventDefault()"
-    title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3.5 22 12 3 20.5 3 14 14 12 3 10z"/></svg></button>` : '';
+    title="${label}" aria-label="${label}">${ICON_SEND}</button>` : '';
 }
 
 function renderFileButton(fieldId) {

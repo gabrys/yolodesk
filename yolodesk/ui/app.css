@@ -327,19 +327,9 @@
   }
   .session-file-btn.uploading svg { animation: file-uploading 1s ease-in-out infinite alternate; }
   @keyframes file-uploading { to { opacity: 0.25; } }
-  .session-create-btn {
-    position: absolute; top: 50%; right: 37px; transform: translateY(-50%);
-    display: none; align-items: center; justify-content: center;
-    height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 5px;
-    background: #21262d; color: var(--text); font-size: 12px; line-height: 1; cursor: pointer;
-  }
-  .session-create-btn:hover { background: #30363d; }
-  .session-launch-form.has-continue .session-new-prompt-wrap .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-create-btn {
-    display: inline-flex;
-  }
-  .session-launch-form.has-continue .session-new-prompt-wrap .session-prompt:placeholder-shown:not(.has-files):enabled {
-    padding-right: 108px;
-  }
+  /* A continued session can start without a prompt: the create button replaces the file button while it is empty. */
+  .session-launch-form.has-continue .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-create-btn { display: inline-flex; }
+  .session-launch-form.has-continue .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-file-btn { display: none; }
   .session-overflow { position: relative; display: none; }
   .session-overflow[hidden] { display: none; }
   .session-overflow-toggle { min-width: 32px; padding: 6px; }
@@ -359,7 +349,7 @@
   }
   .session-overflow-menu button:hover { background: #21262d; }
   .session-card:has(.session-overflow-menu:not([hidden])) { position: relative; z-index: 15; }
-  /* The session bar keeps Close (and Done in copy mode); Select, ttyd and Fork in… are in its menu. */
+  /* The session bar keeps Close (and Done in copy mode); Select, ttyd and Fork session are in its menu. */
   .session-terminal-bar .session-overflow:not([hidden]) { display: inline-flex; }
   .session-terminal-bar .session-overflow-toggle:not([hidden]) { min-width: 32px; padding: 0 6px; }
   .session-terminal-bar .session-overflow-menu button:not([hidden]) { justify-content: flex-start; height: auto; padding: 7px 10px; }
@@ -367,7 +357,7 @@
     .session-continue-inline { display: none; }
     .session-overflow:not([hidden]) { display: inline-flex; }
   }
-  /* Delete is only in the menu of closed sessions, so wide screens show it too, without the inline Continue in… */
+  /* Delete is only in the menu of closed sessions, so wide screens show it too, without the inline Continue */
   .session-overflow-wide { display: inline-flex; }
   @media (min-width: 641px) {
     .session-overflow-wide .session-continue-item { display: none; }
@@ -771,13 +761,14 @@
     display: block; width: 100%; padding: 8px 38px 8px 8px; border: 0; overflow: hidden; resize: none;
     background: transparent; color: var(--text); font: inherit; font-size: 16px; line-height: 20px;
   }
-  /* Only rendered for on-screen keyboards, where Enter adds a line. It takes the corner from the file button. */
-  .session-send-btn {
+  /* The send button is only rendered for on-screen keyboards, where Enter adds a line. It takes the corner
+     from the file button. */
+  .session-send-btn, .session-create-btn {
     position: absolute; right: 4px; bottom: 4px; width: 28px; height: 28px; padding: 0;
     display: none; align-items: center; justify-content: center;
     border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .session-send-btn svg { width: 21px; height: 21px; fill: currentColor; }
+  .session-send-btn svg, .session-create-btn svg { width: 21px; height: 21px; fill: currentColor; }
   .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-send-btn { display: inline-flex; }
   /* Also while disabled: resizeSessionInput measures a draft before its field is enabled. */
   .session-prompt:is(:not(:placeholder-shown), .has-files):has(~ .session-send-btn) { padding-right: 69px; }
