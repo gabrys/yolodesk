@@ -1123,6 +1123,31 @@ class UiTest(unittest.TestCase):
             self.assertEqual(self.browser.evaluate(
                 "getComputedStyle(document.querySelector('#queue-content .parent-dir')).color"), "rgb(248, 81, 73)")
 
+    def test_late_answer_does_not_replace_a_newer_state(self) -> None:
+        with self._rules_page():
+            wait_for(lambda: self.browser.evaluate("typeof state !== 'undefined' && !state.initial"),
+                     timeout=15, what="the state", interval=0.05)
+            # Hold back an answer from before the request.
+            self.browser.evaluate("""(() => {
+                const realFetch = window.fetch;
+                window.fetch = async (...args) => {
+                    window.fetch = realFetch;
+                    const response = await realFetch(...args);
+                    const text = await response.text();
+                    window.heldBack = true;
+                    await new Promise(resolve => { window.release = resolve; });
+                    return new Response(text);
+                };
+                window.lateFetch = fetchState().then(() => { window.lateDone = true; });
+            })()""")
+            wait_for(lambda: self.browser.evaluate("window.heldBack"), timeout=15, what="the old answer", interval=0.05)
+            self._request("zed a")
+            self._wait_for_queue("the request")
+            self.browser.evaluate("autoCurrent.deadline = Date.now() + 60000, release(), undefined")
+            wait_for(lambda: self.browser.evaluate("window.lateDone"), timeout=15, what="the late answer", interval=0.05)
+            self.assertEqual(self.browser.evaluate("state.pending.length"), 1)
+            self.assertTrue(self.browser.evaluate("Boolean(autoCurrent?.deadline)"))
+
     def test_countdown_follows_the_ask_rule(self) -> None:
         for action, verb, status in (("ask-deny", "Auto-deny", "denied"), ("ask-allow", "Auto-accept", "approved")):
             with self.subTest(action=action):

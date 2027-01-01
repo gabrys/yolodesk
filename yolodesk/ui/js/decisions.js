@@ -2,10 +2,19 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// Answers can arrive out of order. An older one must not replace a newer state: a new request
+// would leave the queue for a moment, and its countdown would start again.
+let stateFetches = 0;
+let shownStateFetch = 0;
+
 async function fetchState() {
+  const number = ++stateFetches;
   const res = await fetch('/api/ui/state');
   if (!res.ok) throw new Error('Could not refresh approvals.');
-  state = await res.json();
+  const fetched = await res.json();
+  if (number < shownStateFetch) return;
+  shownStateFetch = number;
+  state = fetched;
   applyAgentPresets(state.agent_presets);
   render();
 }
