@@ -6,7 +6,7 @@ Na VM z 4 rdzeniami i7-8700 `llama-bench` zmierzył 38 tok./s przy czytaniu prom
 
 ## Kiedy preset jest widoczny
 
-Agent zgłasza `local_models: ["minicpm"]`, gdy na hoście jest `pi`, plik `pi_yolodesk_extension.js` i odpowiada `http://127.0.0.1:8037/props`. Bez tego New session nie pokazuje presetu. Uśpiony serwer też się liczy. Start sesji kończy się czytelnym błędem, gdy serwer nie działa albo śpi, a wolnych jest mniej niż 10,5 GB RAM.
+Agent zgłasza `local_models: ["minicpm"]`, gdy na hoście jest `pi`, plik `pi_yolodesk_extension.js` i odpowiada `http://127.0.0.1:8037/props`. Bez tego New session nie pokazuje presetu. Uśpiony serwer też się liczy. Start sesji kończy się czytelnym błędem, gdy serwer nie działa albo model się jeszcze pobiera lub ładuje.
 
 ## Instalacja na VM
 
@@ -16,7 +16,7 @@ Krok instaluje llama.cpp w przypiętej wersji, a Pi osobny krok `pi`. Model (9,1
 
 ## Pamięć
 
-Usługa `yolodesk-minicpm` trzyma tylko `llama-server`, na localhost. Startuje od razu, bez sprawdzania wolnej pamięci. Zajmuje około 10 GB RAM, a po 10 minutach bezczynności zasypia i oddaje pamięć. Budzi go następny prompt, w otwartej sesji też bez sprawdzania pamięci. Gdy pamięci zabraknie, system w pierwszej kolejności zatrzyma ten serwer, który potem uruchomi się ponownie.
+Usługa `yolodesk-minicpm` trzyma tylko `llama-server`, na localhost. Zajmuje około 10 GB RAM, a po 10 minutach bezczynności zasypia i oddaje pamięć. Budzi go następny prompt. Ani start serwera, ani start sesji nie sprawdza wolnej pamięci. Gdy pamięci zabraknie, system w pierwszej kolejności zatrzyma ten serwer, który potem uruchomi się ponownie.
 
 Serwer działa z `-lm none`. Z domyślnym mmap model byłby w pamięci dwa razy: jako plik i po przepakowaniu, razem ok. 15 GB.
 

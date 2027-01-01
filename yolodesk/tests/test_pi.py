@@ -125,7 +125,6 @@ class PiLaunchTests(PiTestCase):
             patch.object(yolodesk_agent.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
             patch.object(yolodesk_agent, "preview_tmux", side_effect=fake_tmux),
             patch.object(yolodesk_agent, "server_props", return_value=props),
-            patch.object(yolodesk_agent, "available_ram_gb", return_value=3.0),
             patch.object(yolodesk_agent.uuid, "uuid4", return_value=uuid.UUID(NEW_ID)),
         ):
             yolodesk_agent.launch_session({"id": "a" * 32, "runtime": "pi", **job})
@@ -156,11 +155,10 @@ class PiLaunchTests(PiTestCase):
             self.launch(action="start", prompt="", model="other")
 
 
-    def test_no_start_without_the_model_server_or_memory_to_wake_it(self):
+    def test_start_needs_the_model_server_which_may_sleep(self):
         with self.assertRaisesRegex(ValueError, "not ready"):
             self.launch(props=None, action="start", prompt="")
-        with self.assertRaisesRegex(ValueError, "needs 10.5 GB of free memory, but only 3.0 GB"):
-            self.launch(props={"is_sleeping": True}, action="start", prompt="")
+        self.launch(props={"is_sleeping": True}, action="start", prompt="")
 
     def test_session_of_the_removed_maple_resumes_on_minicpm(self):
         meta = local_sessions.session_metadata_path(SESSION_ID)
@@ -198,7 +196,7 @@ class LocalModelAvailabilityTests(PiTestCase):
                   patch.object(yolodesk_agent, "server_props",
                                side_effect=lambda model: props if model == "minicpm" else None)):
                 self.assertEqual(yolodesk_agent.local_models(), models)
-        with patch.dict(yolodesk_agent.LOCAL_SERVERS, {"minicpm": ("MiniCPM5", "http://127.0.0.1:1", 10.5)}):
+        with patch.dict(yolodesk_agent.LOCAL_SERVERS, {"minicpm": ("MiniCPM5", "http://127.0.0.1:1")}):
             self.assertIsNone(yolodesk_agent.server_props("minicpm"))
 
     def test_server_passes_on_models_of_active_hosts(self):

@@ -849,10 +849,10 @@ def copilot_permission_args():
 PI_EXTENSION = Path(__file__).resolve().with_name("pi_yolodesk_extension.js")
 
 
-# Local models with a llama-server each: label, address and the free memory (GB) to load it.
+# Local models with a llama-server each: label and address.
 # pi_yolodesk_extension.js uses the same addresses.
 LOCAL_SERVERS = {
-    "minicpm": ("MiniCPM5", "http://127.0.0.1:8037", 10.5),
+    "minicpm": ("MiniCPM5", "http://127.0.0.1:8037"),
 }
 
 
@@ -882,20 +882,10 @@ def local_models():
     return [model for model in ready if ready[model]]
 
 
-def available_ram_gb():
-    match = re.search(r"^MemAvailable:\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.M)
-    return int(match[1]) / 2**20
-
-
 def check_local_server(model):
-    label, _, ram_gb = LOCAL_SERVERS[model]
-    props = server_props(model)
-    if props is None:
-        raise ValueError(f"{label} is not ready: its server is down, or still downloading or loading the model.")
-    # An idle server gives its memory back and loads the model again for the next prompt.
-    if props.get("is_sleeping") and available_ram_gb() < ram_gb:
-        raise ValueError(f"{label} needs {ram_gb:g} GB of free memory, but only "
-                         f"{available_ram_gb():.1f} GB is available. Close other programs or give the VM more RAM.")
+    if server_props(model) is None:
+        raise ValueError(f"{LOCAL_SERVERS[model][0]} is not ready: its server is down, "
+                         "or still downloading or loading the model.")
 
 
 # A session's OpenRouter model: Pi's provider, then OpenRouter's own ID of the model.
