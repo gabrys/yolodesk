@@ -81,7 +81,6 @@ def build_report(usage):
         "sessions": local_sessions.collect(),
         "local_models": local_models(),
         "runtimes": installed_runtimes(),
-        "files": True,  # add_message_files()
         **(usage or {"usage_measured_at": None, "providers": {}}),
     }
 

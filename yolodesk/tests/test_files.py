@@ -64,10 +64,10 @@ class FileTests(unittest.TestCase):
     def add_files(self, text):
         return yolodesk_agent.add_message_files(self.url, {}, text)
 
-    def report(self, **fields):
+    def report(self):
         now = time.time()
         self.usage.ingest_report({
-            "hostname": "vm", "measured_at": now, "usage_measured_at": None, **INSTALLED, "providers": {}, **fields,
+            "hostname": "vm", "measured_at": now, "usage_measured_at": None, **INSTALLED, "providers": {},
             "sessions": [{"runtime": "codex", "cwd": "~", "name": "Work", "status": "", "updated_at": now,
                           "tmux_pane": PANE}],
         })
@@ -107,7 +107,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(list(self.tmp.glob("message-files/*")), [])
 
     def test_files_of_earlier_days_still_work(self):
-        self.report(files=True)
+        self.report()
         image_id = self.upload()
         text = f"[image]({image_id})"
         stored = self.tmp / "message-files"
@@ -128,21 +128,8 @@ class FileTests(unittest.TestCase):
             self.add_files(f"[image]({image_id})")
         self.assertTrue((self.tmp / "message-files" / TODAY / f"{image_id}.png").exists())
 
-    def test_agents_without_file_support_get_no_files(self):
-        self.report()
-        self.assertFalse(self.usage.snapshot()["files"])
-        text = f"[image]({self.upload()})"
-        launch = {"id": "a" * 32, "action": "start", "runtime": "codex", "prompt": text}
-        message = {"pane": PANE, "target": PANE, "text": text}
-        for path, body in (("launch", launch), ("input", message)):
-            status, result = self.post(f"/api/ui/sessions/{path}", body)
-            self.assertEqual((status, result["error"]), (409, "Update the Yolodesk Agent on vm to send files."))
-        self.report(files=True)
-        self.assertTrue(self.usage.snapshot()["files"])
-        self.assertEqual(self.post("/api/ui/sessions/launch", launch)[0], 202)
-
     def test_a_failed_fetch_tells_that_the_message_was_not_sent(self):
-        self.report(files=True)
+        self.report()
         message = {"pane": PANE, "target": PANE, "text": f"[image]({self.upload()})"}
         with ThreadPoolExecutor() as pool:
             sending = pool.submit(self.post, "/api/ui/sessions/input", message)

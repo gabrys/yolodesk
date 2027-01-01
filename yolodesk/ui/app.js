@@ -3473,9 +3473,7 @@ function renderFileButton(fieldId) {
 function updateFileButtons() {
   for (const button of document.querySelectorAll('.session-file-btn')) {
     const field = document.getElementById(button.dataset.field);
-    const unsupported = usage?.files === false && Boolean(sessionReport?.reported_at);
-    button.disabled = Boolean(!field || field.readOnly || unsupported);
-    button.title = unsupported ? 'Update the Yolodesk Agent to add files' : 'Add a file';
+    button.disabled = Boolean(!field || field.readOnly);
     button.classList.toggle('uploading', Boolean(field?.uploadingFile));
   }
 }

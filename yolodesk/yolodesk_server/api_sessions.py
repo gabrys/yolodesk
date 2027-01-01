@@ -27,8 +27,6 @@ from yolodesk_server.common import (
 )
 from yolodesk_server.files import FILE_LINK, FILE_MAX_BYTES, FileStore
 
-OLD_AGENT_FILES_ERROR = "Update the Yolodesk Agent on {} to send files."
-
 
 class SessionJobs:
     """Jobs waiting for an agent or for its result; each kind has its own condition."""
@@ -287,7 +285,6 @@ class SessionsApi(ApiHandler):
         request = {"id": job_id, "action": action, **data}
         if action != "delete_recent_many":
             request["runtime"] = runtime
-        has_files = FILE_LINK.search(data.get("prompt", ""))
         fingerprint = sha256(json.dumps({**request, "hostname": requested_host}, sort_keys=True).encode()).digest()
         with self.jobs.launch_condition:
             self.jobs.expire_launches()
@@ -360,8 +357,6 @@ class SessionsApi(ApiHandler):
                     status, result = HTTPStatus.ACCEPTED, {"id": duplicate}
                 elif not host_reported or time.time() - host_reported >= 120:
                     status, result = HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Waiting for a fresh session report."}
-                elif has_files and not self.usage.host_accepts_files(target_host):
-                    status, result = HTTPStatus.CONFLICT, {"error": OLD_AGENT_FILES_ERROR.format(target_host)}
                 elif action == "delete_recent_many" and not request["sessions"]:
                     status, result = HTTPStatus.NOT_FOUND, {"error": "These sessions are no longer in the list."}
                 elif action in ("resume", "delete_recent") and matched_row is None:
@@ -532,8 +527,6 @@ class SessionsApi(ApiHandler):
                     or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text)):
                 raise ValueError("Enter up to 1024 characters of terminal input.")
             text.encode("utf-8")
-            if FILE_LINK.search(text) and not self.usage.host_accepts_files(target_host):
-                raise ApiError(HTTPStatus.CONFLICT, OLD_AGENT_FILES_ERROR.format(target_host))
             action = {"text": text}
         with self.jobs.preview_condition:
             self.jobs.prune_previews()
