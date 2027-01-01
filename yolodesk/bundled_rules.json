@@ -9,7 +9,7 @@
   {"id": "bundled-uname", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "uname *"},
   {"id": "bundled-echo", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "echo *"},
   {"id": "bundled-grep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "grep *"},
-  {"id": "bundled-cat", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "cat *"},
+  {"id": "bundled-cat", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "cat *", "comment": "Easy to abuse: reads any file, such as ~/.ssh/id_rsa, even where the path rules make file tools ask. So do head, tail, grep (also the tool), rg, cut, nl, sed and awk."},
   {"id": "bundled-head", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "head *"},
   {"id": "bundled-tail", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "tail *"},
   {"id": "bundled-sleep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sleep *"},
