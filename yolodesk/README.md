@@ -45,10 +45,12 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   read the shared checkouts in `/home/flynn/git`; editing them there needs approval.
   Git commands must start with `git -C /absolute/path`, so that requests show the
   repository; others are denied, as is git run by path (`/usr/bin/git`). Read-only
-  `git -C` commands are allowed, as are `git commit` and `git rebase` (without `--exec`)
-  in the session's own worktrees and `git merge --ff-only` in the project's own
-  repositories (`<gitdir>`). The rest ask, as does `git config --global`. `git clone`,
-  `git init` and `git ls-remote` use `ask-allow`.
+  `git -C` commands are allowed, as is `git merge --ff-only` in the project's own
+  repositories (`<gitdir>`). In the session's own worktrees, `git add`, `rm`, `mv`,
+  `restore`, `reset`, `cherry-pick`, `revert`, `commit` and `rebase` (without `--exec`)
+  are allowed and other commands, including `git push`, use `ask-allow`, like
+  `git clone`, `git init` and `git ls-remote`. The rest ask, as does
+  `git config --global`.
   Yolodesk never writes to that file; only updates change it.
   The Rules tab marks them as "bundled" and can hide them. Copy and edit one to add your own rule;
   the usual precedence applies.

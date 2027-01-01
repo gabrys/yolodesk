@@ -2798,6 +2798,11 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /w/r commit -m x", "allow"), ("git -C /g commit -m x", "ask"),
             ("git -C /w/r rebase main", "allow"), ("git -C /g rebase main", "ask"),
             ("git -C /w/r rebase -x id main", "ask"), ("git -C /w/r rebase --exec=id main", "ask"),
+            *((f"git -C /w/r {c} x", "allow") for c in (
+                "add", "rm", "mv", "restore", "reset", "cherry-pick", "revert",
+                "status", "log", "diff", "show", "blame", "grep", "ls-files", "describe")),
+            ("git -C /g add x", "ask"), ("git -C /w/r push", "ask-allow"), ("git -C /w/r switch x", "ask-allow"),
+            ("git -C /w/r log --output=x", "ask"), ("git -C /w/r worktree add -B x /y", "ask"),
             ("env -C /w/r", "allow"), ("env -C /w/r rm x", None), ("env -C /other", None),
             ("git -C /w/r grep -Oid x", "ask"), ("git -C /g grep --open-files-in-pager=id x", "ask"),
         ):

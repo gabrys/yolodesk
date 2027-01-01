@@ -59,11 +59,17 @@ def rule_decision_reason(rule: "Rule") -> str:
 def rule_specificity(rule: "Rule") -> tuple[int, int]:
     """How narrowly a rule targets calls: exact calls over prefix rules over
     whole-tool rules, then by the literal (non-wildcard) length of the prefix,
-    so `git status *` (10) is more specific than `git *` (3)."""
+    so `git status *` (10) is more specific than `git *` (3). In command rules a
+    directory token counts as one character, so that `git -C <workdir>/* *` beats
+    `git -C /* *` but not `git -C /* log *`."""
     if rule.kind == "exact":
         return (2, 0)
     if rule.kind in {"command_prefix", "path_prefix", "domain"}:
-        return (1, len(rule.prefix.replace("*", "").strip()))
+        prefix = rule.prefix
+        if rule.kind == "command_prefix":
+            for token in DIRECTORY_TOKENS:
+                prefix = prefix.replace(token, "~")
+        return (1, len(prefix.replace("*", "").strip()))
     return (0, 0 if rule.tool == "*" else 1)
 
 
