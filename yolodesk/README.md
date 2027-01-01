@@ -39,14 +39,14 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   change. Longer Python scripts go to the AI review instead.
 - **Bundled rules.** Default rules ship in `bundled_rules.json`. Most cover common
   read-only commands, but some are broad: `docker *`, `sed *`, `awk *`,
-  `python3 -m unittest *`, `git -C /* worktree add *` and read/write access to
+  `python3 -m unittest *`, `python3 -m pytest *`, `git -C /* worktree add *` and read/write access to
   `/tmp` and to the session's own directory (`<workdir>`), where it keeps its worktrees.
   Elsewhere in `/home/flynn/yolo`, file tools can only read `AGENTS.md` and `files`. Any command
   ending in `--version` or `--help` is allowed too, and so is `rm` with options, such as `-r`, of
   paths in `<workdir>`. `cat`, `head`, `tail`, `cut`, `nl`, `tac`, `sort`, `uniq`, `diff`, `cmp`,
   `comm`, `file`, `od`, `zcat` and `jq .` may read only what file tools may read; `mkdir`, `rmdir`,
   `touch`, `cp` and `rm` of files work only where file tools may write, and `mv` in `<workdir>`.
-  `cp` may also copy any files into `<workdir>`.
+  `cp` may also copy any files into `<workdir>`. `python3 -m json.tool` follows both limits.
   Less usual forms of these commands ask. File tools can only
   read the shared checkouts in `/home/flynn/git`; editing them there needs approval.
   Git commands must start with `git -C /absolute/path`, so that requests show the

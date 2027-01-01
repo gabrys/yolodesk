@@ -2781,6 +2781,15 @@ class YolodeskTest(unittest.TestCase):
                 "mv x y", "rm x /etc/x")),
             ("cut -d: -f1 x", "allow"), ("nl -ba x", "allow"), ("date", "allow"), ("date -u +%F", "allow"),
             ("mkdir -p x/y", "allow"), ("git -C /r ls-tree -r HEAD", "allow"),
+            ("python3 -m pytest -q tests", "allow"), ("python3 -m json.tool", "allow"),
+            *((f"python3 -m json.tool {args}", "allow") for args in (
+                "x", "x y", "/home/flynn/git/r/x", "/home/flynn/git/r/x y", "--sort-keys", "--sort-keys x", "--sort-keys x y",
+                "--indent 2", "--indent 2 x")),
+            *((f"python3 -m json.tool {args}", None) for args in (
+                "/etc/x", "x /etc/x", "x /home/flynn/git/r/x", "--sort-keys x /home/flynn/git/r/x",
+                "--indent 2 x /home/flynn/git/r/x", "x y z")),
+            *((f"python3 -m json.tool {args}", "deny") for args in (
+                "-", "- x", "- /home/flynn/git/r/x", "--sort-keys -", "--sort-keys - x", "--indent 2 - x")),
             ("python3 -m unittest discover -s tests", "allow"), ("python3 -m http.server", None),
             ("python3 -W ignore -m unittest tests.test_x", "allow"), ("python3 -W ignore x.py", None),
             ("git -C /r merge-base main HEAD", "allow"), ("git -C /r describe --tags", "allow"),
