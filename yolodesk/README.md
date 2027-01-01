@@ -48,8 +48,10 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   `git -C` commands are allowed, as is `git merge --ff-only` in the project's own
   repositories (`<gitdir>`). In the session's own worktrees, `git add`, `rm`, `mv`,
   `restore`, `reset`, `cherry-pick`, `revert`, `commit` and `rebase` (without `--exec`)
-  are allowed and other commands, including `git push`, use `ask-allow`, like
-  `git clone`, `git init` and `git ls-remote`. The rest ask, as does
+  are allowed. Other commands there use `ask-allow`, like `git fetch` in `<gitdir>`,
+  `git clone`, `git init` and `git ls-remote`, except `push`, `branch`, `config`,
+  `stash drop`, `stash clear` and options before the command (`-c`, another `-C`),
+  which ask because they reach beyond the worktree. The rest ask, as does
   `git config --global`.
   Yolodesk never writes to that file; only updates change it.
   The Rules tab marks them as "bundled" and can hide them. Copy and edit one to add your own rule;
