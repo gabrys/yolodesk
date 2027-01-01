@@ -38,7 +38,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   like a call that no rule matched: the exact call for 12h, or once if its code may
   change. Longer Python scripts still wait for the AI review and follow its verdict.
 - **Bundled rules.** Default rules ship in `bundled_rules.json`. Most cover common
-  read-only commands, but some are broad: `docker *`, `sed *`,
+  read-only commands, but some are broad: `docker *`, `sed *`, `awk *`,
   `python3 -m unittest *`, `git -C /* worktree add *` and read/write access to
   `/tmp` and to the session's own directory (`<workdir>`), where it keeps its worktrees.
   Elsewhere in `/home/flynn/yolo`, file tools can only read `AGENTS.md` and `files`. Any command
@@ -55,6 +55,8 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   `stash drop`, `stash clear` and options before the command (`-c`, another `-C`),
   which ask because they reach beyond the worktree, and most commands with `--force` or `-f`. The rest ask, as does
   `git config --global`.
+  Allow rules that are easy to abuse, such as `sed *`, say how in their `comment`, which
+  Yolodesk itself ignores.
   Yolodesk never writes to that file; only updates change it.
   The Rules and Log tabs mark them as "bundled", and the Rules tab can hide them.
   Copy and edit one to add your own rule; the usual precedence applies.
