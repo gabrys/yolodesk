@@ -43,19 +43,19 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   `/tmp` and to the session's own directory (`<workdir>`), where it keeps its worktrees.
   Elsewhere in `/home/flynn/yolo`, file tools can only read `AGENTS.md` and `files`. Any command
   ending in `--version` or `--help` is allowed too, and so are `rm` and `rmdir` of one path
-  in `<workdir>`. File tools can only
+  in `<workdir>` and `cp` of any files into it. File tools can only
   read the shared checkouts in `/home/flynn/git`; editing them there needs approval.
   Git commands must start with `git -C /absolute/path`, so that requests show the
   repository; others are denied, as is git run by path (`/usr/bin/git`). Read-only
   `git -C` commands are allowed, as is `git merge --ff-only` in the project's own
   repositories (`<gitdir>`). In the session's own worktrees, `git add`, `rm`, `mv`,
-  `restore`, `reset`, `cherry-pick`, `revert`, `commit`, `merge --ff-only` and `rebase`
-  (without `--exec`) are allowed, and so is removing those worktrees. Other commands there
-  use `ask-allow`, like `git fetch` and `ls-remote` in `<gitdir>`, `git clone`, `git init`
-  and `git ls-remote`. Commands that reach beyond the worktree use `ask-deny`: `push`,
-  changes to branches, tags, remotes and `config`, `switch -C`, `checkout -B`,
-  `update-ref`, `gc`, `worktree prune`, `stash drop`, `stash clear`, `reflog expire` and
-  `delete`, and options before the command (`-c`, another `-C`), except
+  `restore`, `reset`, `cherry-pick`, `revert`, `commit`, `checkout`, `switch`,
+  `merge --ff-only` and `rebase` (without `--exec`) are allowed, and so is removing those
+  worktrees. Other commands there use `ask-allow`, like `git fetch` and `ls-remote` in
+  `<gitdir>`, `git clone`, `git init` and `git ls-remote`. Commands that reach beyond the
+  worktree use `ask-deny`: `push`, changes to branches, tags, remotes and `config`,
+  `switch -C`, `checkout -B`, `--ignore-other-worktrees`, `update-ref`, `gc`,
+  `worktree prune`, `stash drop`, `stash clear`, `reflog expire` and `delete`, and options before the command (`-c`, another `-C`), except
   `-c core.editor=true rebase`. So do most commands with `--force` or `-f`, all other
   `git -C` commands and `git config --global`.
   Allow rules that are easy to abuse, such as `sed *`, say how in their `comment`, which

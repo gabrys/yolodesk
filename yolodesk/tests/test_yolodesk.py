@@ -2822,7 +2822,7 @@ class YolodeskTest(unittest.TestCase):
             *((f"git -C /w/r {c} x", "allow") for c in (
                 "add", "rm", "mv", "restore", "reset", "cherry-pick", "revert",
                 "status", "log", "diff", "show", "blame", "grep", "ls-files", "describe")),
-            ("git -C /g add x", "ask-deny"), ("git -C /w/r switch x", "ask-allow"), ("git -C /w/r stash", "ask-allow"),
+            ("git -C /g add x", "ask-deny"), ("git -C /w/r stash", "ask-allow"),
             ("git -C /w/r push", "ask-deny"), ("git -C /w/r branch -D x", "ask-deny"), ("git -C /w/r config a.b c", "ask-deny"),
             ("git -C /w/r stash drop", "ask-deny"), ("git -C /w/r stash clear", "ask-deny"),
             ("git -C /w/r -C /g reset --hard", "ask-deny"), ("git -C /w/r -c alias.x=!id x", "ask-deny"),
@@ -2838,7 +2838,16 @@ class YolodeskTest(unittest.TestCase):
                 "tag v1", "tag -d v1", "remote add x y", "remote set-url origin x", "update-ref -d refs/heads/x",
                 "switch -C main", "switch --force-create main", "checkout -B main", "worktree prune", "gc",
                 "reflog expire --all", "reflog delete x", "branch -a -D x", "branch x", "config a.b c")),
-            *((f"git -C /w/r {c}", "ask-allow") for c in ("switch -c x", "checkout -b x", "ls-remote origin")),
+            ("git -C /w/r ls-remote origin", "ask-allow"),
+            ("cp /g/a /w/r/a", "allow"), ("cp -r /g/a /g/b /w/r", "allow"), ("cp /w/a /g/a", None),
+            ("cp /g/a /w/../g/b", None), ("cp -t /g /w/a", "ask-deny"), ("cp -rt /g /w/a", "ask-deny"),
+            ("cp -t/g /w/a", "ask-deny"), ("cp --target-directory=/g /w/a", "ask-deny"), ("cp /w/b -t /g /w/a", "ask-deny"),
+            *((f"git -C /w/r {c}", "allow") for c in (
+                "switch x", "switch -c x", "checkout x", "checkout -b x", "checkout HEAD -- a")),
+            *((f"git -C /w/r {c} {f} x", "ask-deny") for c in ("switch", "checkout") for f in (
+                "-f", "--force", "--ignore-other-worktrees")),
+            ("git -C /w/r switch x --discard-changes", "ask-deny"),
+            ("git -C /g switch x", "ask-deny"), ("git -C /g checkout x", "ask-deny"),
             # Reading is fine in every repository.
             *((f"git -C {d} {c}", "allow") for d in ("/w/r", "/g", "/other") for c in (
                 "branch -a", "branch -r", "branch -v", "branch -vv", "branch --list x", "tag -l", "tag --list v1", "remote -v",
