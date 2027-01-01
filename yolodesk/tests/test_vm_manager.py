@@ -248,6 +248,13 @@ class CreateRepoTests(unittest.TestCase):
                 release.set()
 
 
+class GuestUnitTests(unittest.TestCase):
+    def test_tmux_does_not_wait_for_cloud_init(self):
+        # cloud-init ends after multi-user.target, which waits for the tmux service.
+        ordering = [line for line in vm_manager._tmux_setup_script().splitlines() if line.startswith("After=")]
+        self.assertEqual(ordering, ["After=home-flynn.mount"])
+
+
 class FirstUseSetupTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

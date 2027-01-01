@@ -152,7 +152,9 @@ chmod 0644 /etc/tmux.conf
 cat > /etc/systemd/system/flynn-tmux.service <<'EOF'
 [Unit]
 Description=Persistent tmux session for flynn
-After=cloud-final.service
+# Not after cloud-final.service, which itself starts after multi-user.target: to break that cycle
+# systemd sometimes left cloud-final out, and Yolodesk waited in vain for cloud-init to finish.
+After=home-flynn.mount
 StartLimitIntervalSec=0
 
 [Service]
