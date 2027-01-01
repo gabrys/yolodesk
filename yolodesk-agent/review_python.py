@@ -16,6 +16,8 @@ import time
 from typing import Any
 import uuid
 
+import ai_usage
+
 # Gemini through agy often takes 35-90s even for tiny scripts. Keep this below
 # REVIEW_LEASE_SECONDS and the run_python_review timeout in yolodesk/yolodesk_server.
 REVIEW_TIMEOUT_SECONDS = 120
@@ -26,6 +28,14 @@ REVIEW_MODELS = {
 # Reviews run on the Claude Code subscription instead of agy quota.
 CLAUDE_CODE_AGENT = "claude-code"
 CLAUDE_CODE_MODEL = "sonnet"
+# Reviews run on the Codex (ChatGPT) subscription.
+CODEX_AGENT = "codex"
+CODEX_MODEL = "gpt-6-luna"
+CODEX_SCHEMA_FILE = "verdict_schema.json"  # in the run directory; Codex takes only a file
+# Everything that could act on the machine or load the user's setup.
+CODEX_DISABLED_FEATURES = (
+    "shell_tool", "unified_exec", "hooks", "apps", "plugins", "image_generation", "view_image",
+)
 # Reserve reviewer on the Copilot subscription. Free plans only offer "auto".
 COPILOT_AGENT = "copilot"
 COPILOT_MODEL = "auto"
@@ -45,6 +55,7 @@ VERDICT_SCHEMA = json.dumps({
         "deny_reason": {"type": "string"},
     },
     "required": ["decision", "explanation", "deny_reason"],
+    "additionalProperties": False,  # required by OpenAI
 })
 
 
@@ -81,6 +92,20 @@ def _reviewer_cmd(agent: str, prompt: str) -> tuple[list[str] | None, str]:
             "--output-format", "json", "--json-schema", VERDICT_SCHEMA,
             prompt,
         ], "claude"
+    if agent == CODEX_AGENT:
+        codex_bin = _find_bin("codex") or ai_usage.bundled_codex()
+        if not codex_bin:
+            return None, "codex"
+        # No shell, MCP servers, hooks or saved session. The sandbox is set
+        # because /etc/codex/config.toml on VMs turns it off.
+        return [
+            codex_bin, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+            "--skip-git-repo-check", "--sandbox", "read-only", "--web-search", "disabled", "--no-subagents",
+            *(arg for feature in CODEX_DISABLED_FEATURES for arg in ("--disable", feature)),
+            "--model", CODEX_MODEL, "--effort", "low",
+            "--output-schema", CODEX_SCHEMA_FILE, "--color", "never",
+            "--", prompt,
+        ], "codex"
     if agent == COPILOT_AGENT:
         copilot_bin = _find_bin("copilot")
         if not copilot_bin:
@@ -235,6 +260,8 @@ def review(
         if agent in OPENROUTER_MODELS:
             _check_openrouter_model(cmd[0], OPENROUTER_MODELS[agent])
         with tempfile.TemporaryDirectory(prefix="yolodesk-review-") as run_dir:
+            if agent == CODEX_AGENT:
+                (Path(run_dir) / CODEX_SCHEMA_FILE).write_text(VERDICT_SCHEMA)
             proc = subprocess.run(
                 cmd,
                 cwd=run_dir,
@@ -313,9 +340,9 @@ def main() -> int:
         action="store_true",
         help="Print verbose diagnostic logs to stderr.",
     )
-    parser.add_argument("--agent", choices=(*REVIEW_MODELS, CLAUDE_CODE_AGENT, COPILOT_AGENT,
+    parser.add_argument("--agent", choices=(*REVIEW_MODELS, CLAUDE_CODE_AGENT, CODEX_AGENT, COPILOT_AGENT,
                                             *OPENROUTER_MODELS), default="claude",
-                        help="Model family used by agy, claude-code for `claude -p`, copilot, or or-... for "
+                        help="Model family used by agy, claude-code for `claude -p`, codex, copilot, or or-... for "
                              "OpenRouter through Pi (default: claude).")
     parser.add_argument("--cwd", help="Working directory the script will run in (shown to the reviewer).")
     args = parser.parse_args()

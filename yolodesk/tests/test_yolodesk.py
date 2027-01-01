@@ -1502,7 +1502,7 @@ class YolodeskTest(unittest.TestCase):
         signed_out = {"error": "Not logged in", "groups": []}
         data = {"providers": {"agy": signed_out, "claude": group(16), "copilot": group(78)}}
         self.assertEqual(picks(data), {"claude-code", "copilot"})
-        self.assertIn("Unavailable: claude, gemini.", choose_review_agent("claude-code", data)[1])
+        self.assertIn("Unavailable: claude, gemini, codex.", choose_review_agent("claude-code", data)[1])
         # Not even when the others are full or have already reviewed.
         data["providers"].update(claude=group(95), copilot=group(95))
         self.assertEqual(picks(data), {"copilot"})
@@ -1511,6 +1511,22 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(picks({"providers": {"claude": group(16)}}), {"claude-code"})
         # Nobody available: a reviewer is still picked, so the failure is reported.
         self.assertTrue(picks({"providers": {"agy": signed_out, "claude": signed_out, "copilot": signed_out}}))
+
+    def test_codex_reviews_code_of_other_agents(self) -> None:
+        def group(used: float) -> dict:
+            return {"error": None, "groups": [
+                {"name": "x", "models": ["*"], "windows": [{"label": "5h", "used_percent": used}]}]}
+
+        def picks(runtime: str, codex: dict) -> set[str]:
+            tied: list[str] = []
+            data = {"providers": {"agy": group(10), "claude": group(10), "codex": codex}}
+            choose_review_agent(runtime, data, choice=lambda o: tied.extend(o) or o[0])
+            return set(tied)
+
+        self.assertEqual(picks("claude-code", group(10)), {"gemini", "codex"})
+        self.assertEqual(picks("codex", group(10)), {"claude", "gemini", "claude-code"})
+        self.assertEqual(picks("claude-code", group(90)), {"gemini"})
+        self.assertEqual(picks("claude-code", {"error": "Not logged in", "groups": []}), {"gemini"})
 
     def test_copilot_is_a_reserve_reviewer(self) -> None:
         def group(used: float) -> dict:

@@ -1054,6 +1054,7 @@ function reviewBy(review) {
   if (agent === 'claude') return ' by agy (Claude)';
   if (agent === 'gemini') return ' by agy (Gemini)';
   if (agent === 'claude-code') return ' by Claude Code';
+  if (agent === 'codex') return ' by Codex';
   if (agent === 'copilot') return ' by Copilot';
   const paid = { 'or-gpt': 'GPT', 'or-claude': 'Claude', 'or-kimi': 'Kimi' }[agent];
   if (paid) return ` by OpenRouter (${paid})`;

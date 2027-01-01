@@ -191,7 +191,7 @@ directory plus `aap`).
 
 Python reviews and the AI-usage page need the
 [Yolodesk Agent](../yolodesk-agent/README.md): a user service on the machine
-that runs the reviewer CLIs (`agy`, `claude`, `copilot`, `pi`). It claims review jobs from
+that runs the reviewer CLIs (`agy`, `claude`, `codex`, `copilot`, `pi`). It claims review jobs from
 `/api/agent/v1/jobs`, runs `review_python.py` locally, reports the verdict, and
 pushes usage snapshots. Without a running agent, such a script shows up in
 the queue after 45 seconds without a verdict, and after 5 minutes its review

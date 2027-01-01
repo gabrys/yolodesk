@@ -56,6 +56,32 @@ class ReviewerResponseTests(unittest.TestCase):
             result = review_python.review("print(1)", agent="claude-code")
         self.assertIn("claude was not found", result["deny_reason"])
 
+    def test_codex_runs_without_tools_or_user_config(self):
+        payload = {"decision": "accept", "explanation": "Prints 1.", "deny_reason": ""}
+
+        def run(cmd, **kwargs):
+            schema = json.loads((Path(kwargs["cwd"]) / cmd[cmd.index("--output-schema") + 1]).read_text())
+            self.assertIs(schema["additionalProperties"], False)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with patch.object(review_python, "_find_bin", return_value="codex"), patch.object(
+            review_python.subprocess, "run", side_effect=run,
+        ) as called:
+            self.assertEqual(review_python.review("print(1)", agent="codex"), payload)
+        cmd = called.call_args.args[0]
+        self.assertEqual(cmd[:2], ["codex", "exec"])
+        for flag in ("--ephemeral", "--ignore-user-config", "--ignore-rules"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+        disabled = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--disable"}
+        self.assertLessEqual({"shell_tool", "unified_exec", "hooks", "apps", "plugins"}, disabled)
+        self.assertEqual(cmd[cmd.index("--model") + 1], REVIEW_CANDIDATES["codex"][2])
+        with patch.object(review_python, "_find_bin", return_value=None), patch.object(
+            review_python.ai_usage, "bundled_codex", return_value=None,
+        ):
+            result = review_python.review("print(1)", agent="codex")
+        self.assertIn("codex was not found", result["deny_reason"])
+
     def test_copilot_runs_without_tools_and_deletes_its_session(self):
         payload = {"decision": "accept", "explanation": "Prints 1.", "deny_reason": ""}
         with TemporaryDirectory() as home:

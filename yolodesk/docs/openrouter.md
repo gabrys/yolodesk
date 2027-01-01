@@ -46,6 +46,7 @@ Szacunek, nie pomiar. Typowy skrypt: 2 tys. tokenów wejścia i 1 tys. wyjścia 
 | `claude` | Claude Sonnet 5.5 przez agy | $2 / $10 | $0 (równowartość $0,014) | $0 (równowartość $0,08) | limit Antigravity |
 | `gemini` | Gemini 4 Hydrogen przez agy | $1,50 / $7,50 | $0 (równowartość $0,011) | $0 (równowartość $0,06) | limit Antigravity |
 | `claude-code` | Claude Sonnet | $2 / $10 | $0 (równowartość $0,014) | $0 (równowartość $0,08) | limit Claude Code |
+| `codex` | GPT-6 Luna | nieznana | $0 | $0 | limit Codeksa |
 | `copilot` | wybiera Copilot | nieznana | $0 | $0 | limit Copilota |
 
 Równowartość to cena tych samych tokenów w OpenRouterze, bez instrukcji systemowych dodawanych przez CLI. Cena Kimi zależy od dostawcy, do którego trafi zapytanie. Budżet $10 wystarcza na ok. 600–700 typowych recenzji tygodniowo, o ile nie zużywają go sesje.

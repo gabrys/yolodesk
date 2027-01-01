@@ -131,8 +131,8 @@ starts the time window of the limit and uses a small part of it.
 ## Script reviews
 
 Yolodesk picks a reviewer based on which agent wrote the script and how much of
-each limit is left. Antigravity (Claude or Gemini) and Claude Code are the
-usual reviewers, with Copilot in reserve. If Pi has an OpenRouter key, GPT,
+each limit is left. Antigravity (Claude or Gemini), Claude Code and Codex
+are the usual reviewers, with Copilot in reserve. If Pi has an OpenRouter key, GPT,
 Claude and Kimi can review through it too, but as they are
 [billed per review](../yolodesk/docs/openrouter.md#ai-review), subscriptions
 with room to spare go first. The agent runs one review at a time.
