@@ -1261,9 +1261,29 @@ class UiTest(unittest.TestCase):
         self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-tile svg').length"), 2)
         self.browser.evaluate(f"{body}.querySelector('.attachment-tile:has(img)').click()")
         self.assertEqual(shown("querySelector(':scope > img')?.naturalWidth"), 40)
+        # From file to file with the buttons and the arrow keys, which stop at the ends.
+        names = self.browser.evaluate("sessionAttachments().map(file => file.name)")
+        position = "document.querySelector('#attachments-dialog .attachment-steps span').textContent"
+        title = "document.getElementById('attachments-title').textContent"
+        start = names.index("wykres-ż.svg")
+        self.assertEqual(self.browser.evaluate(position), f"{start + 1} / 3")
+        for _ in names:
+            self.browser.evaluate("document.querySelector('.attachment-steps [data-step=\"-1\"]').click()")
+        self.assertEqual(self.browser.evaluate(title), names[0])
+        self.assertTrue(self.browser.evaluate("document.querySelector('[data-step=\"-1\"]').disabled"))
+        place = ("(r => [r.x, r.y])(document.querySelector('.attachment-steps [data-step=\"1\"]')"
+                 ".getBoundingClientRect())")
+        before = self.browser.evaluate(place)
+        for name in [*names[1:], names[-1]]:
+            for kind in ("keyDown", "keyUp"):
+                self.browser.call("Input.dispatchKeyEvent", type=kind, key="ArrowRight", code="ArrowRight",
+                                  windowsVirtualKeyCode=39)
+            self.assertEqual(self.browser.evaluate(title), name)
+            self.assertEqual(self.browser.evaluate(place), before)
+        self.assertEqual(self.browser.evaluate("document.activeElement.dataset.step"), "-1")
         self.browser.click("#attachments-dialog .vm-actions button", "All files")
         self.assertEqual(shown("querySelector('.attachment-tile img')?.naturalWidth"), 40)
-        self.assertEqual(self.browser.evaluate("opened"), ["wykres-ż.svg"])
+        self.assertEqual(self.browser.evaluate("opened.filter(name => name.endsWith('.svg'))"), ["wykres-ż.svg"])
         self.browser.evaluate("document.querySelector('#attachments-dialog .session-grid-open').click()")
         self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-item').length"), 3)
         self.browser.evaluate("document.querySelector('#attachments-dialog .attachments-close').click()")

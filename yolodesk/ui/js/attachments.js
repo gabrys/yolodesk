@@ -42,12 +42,47 @@ const ATTACHMENT_IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
 
 // What the dialog shows, a file or the gallery: its requests, and the object URL of the file's content.
 let attachmentView = null;
-// Images loaded for the gallery, { blob, url } by attachmentKey(), kept while the dialog is open.
+// Loaded images, { blob, url } by attachmentKey(), kept while the dialog is open.
 const attachmentImages = new Map();
 
 function attachmentKey(file) {
   return JSON.stringify([selectedSession?.attachments?.session_id, file.name, file.size, file.modified]);
 }
+
+function keepAttachmentImage(file, blob) {
+  const key = attachmentKey(file);
+  if (!attachmentImages.has(key)) attachmentImages.set(key, { blob, url: URL.createObjectURL(blob) });
+  return attachmentImages.get(key);
+}
+
+// Previous and next file, in the order of the list.
+function renderAttachmentSteps(name) {
+  const files = sessionAttachments();
+  const index = files.findIndex(file => file.name === name);
+  if (index < 0 || files.length < 2) return '';
+  const button = (step, label, sign) => `<button type="button" class="ghost" data-step="${step}"
+    onclick="stepAttachment(${step})" title="${label}" aria-label="${label}"${files[index + step] ? '' : ' disabled'}>${sign}</button>`;
+  return `<div class="attachment-steps">${button(-1, 'Previous file', '‹')}
+    <span>${index + 1} / ${files.length}</span>${button(1, 'Next file', '›')}</div>`;
+}
+
+function stepAttachment(step) {
+  const files = sessionAttachments();
+  const index = files.findIndex(file => file.name === attachmentView?.name);
+  const file = index < 0 ? null : files[index + step];
+  if (!file) return;
+  openAttachment(file.name);
+  // The dialog was drawn anew; at either end only the other button can take the focus.
+  const steps = document.querySelector('#attachments-dialog .attachment-steps');
+  (steps?.querySelector(`[data-step="${step}"]:enabled`) || steps?.querySelector('button:enabled'))?.focus();
+}
+
+document.addEventListener('keydown', event => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step || !attachmentView?.name || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  stepAttachment(step);
+});
 
 function endAttachmentView() {
   attachmentView?.controller.abort();
@@ -62,8 +97,9 @@ function closeAttachments() {
   attachmentImages.clear();
 }
 
-function showAttachmentDialog(title, body, { actions = '', tools = '', gallery = false } = {}) {
+function showAttachmentDialog(title, body, { actions = '', tools = '', gallery = false, preview = false } = {}) {
   const dialog = document.getElementById('attachments-dialog');
+  dialog.classList.toggle('attachments-preview', preview);
   dialog.classList.toggle('attachments-gallery', gallery);
   dialog.innerHTML = `
     <div class="attachments-head">
@@ -143,9 +179,7 @@ function loadAttachmentThumbs(dialog, files) {
       try {
         const blob = await fetchAttachment(attachments, file.name, view.controller.signal);
         if (attachmentView !== view) return;
-        const image = { blob, url: URL.createObjectURL(blob) };
-        attachmentImages.set(attachmentKey(file), image);
-        show(tile, image);
+        show(tile, keepAttachmentImage(file, blob));
       } catch (e) {}
     }
     loading = false;
@@ -170,9 +204,11 @@ async function openAttachment(name) {
   const attachments = selectedSession?.attachments;
   if (!attachments) return;
   endAttachmentView();
-  const view = attachmentView = { controller: new AbortController(), url: null };
-  const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`,
-    { actions: '<button type="button" class="ghost" onclick="openAttachments()">All files</button>' });
+  const view = attachmentView = { controller: new AbortController(), url: null, name };
+  const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`, {
+    preview: true,
+    actions: `<button type="button" class="ghost" onclick="openAttachments()">All files</button>${renderAttachmentSteps(name)}`,
+  });
   const body = dialog.querySelector('.attachment-body');
   const showText = (tag, className, text) => {
     const element = document.createElement(tag);
@@ -187,6 +223,7 @@ async function openAttachment(name) {
     const text = blob.type.startsWith('text/') ? await blob.text() : null;
     if (attachmentView !== view) return;
     view.url = URL.createObjectURL(blob);
+    if (file && blob.type.startsWith('image/')) keepAttachmentImage(file, blob);
     if (text !== null) {
       showText('pre', '', text);
     } else if (blob.type.startsWith('image/')) {
