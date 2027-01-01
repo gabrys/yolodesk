@@ -11,7 +11,7 @@ const SESSION_INPUT_PLACEHOLDER = TOUCH_KEYBOARD ? 'Message' : '↲ to send · S
 // Cancelling mousedown keeps the focus in the prompt, so the keyboard stays open.
 function renderSendButton(label) {
   return TOUCH_KEYBOARD ? `<button type="submit" class="session-send-btn" onmousedown="event.preventDefault()"
-    title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>` : '';
+    title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3.5 22 12 3 20.5 3 14 14 12 3 10z"/></svg></button>` : '';
 }
 
 function renderFileButton(fieldId) {
