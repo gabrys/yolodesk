@@ -682,20 +682,11 @@ class ApprovalHub:
         elif record["status"] == "denied":
             self._script_rejected(
                 record["review_id"], record["decision"]["reason"],
-                self._denied_by_review(record, record["decision"]["labels"]))
+                "auto" in record["decision"]["labels"])
 
     def _script_rejected(self, review_id: str, reason: str, can_appeal: bool) -> None:
         self._reviews[review_id].update(
             until=time.time() + SCRIPT_TTL_SECONDS, rejected={"reason": reason, "can_appeal": can_appeal})
-
-    def _denied_by_review(self, target: dict[str, Any], labels: list[str]) -> bool:
-        """Whether a denial only applied the AI review's verdict: nobody clicked, and no
-        ask-deny rule or working directory asked for the operator."""
-        ask_rule_id = target.get("ask_rule_id")
-        return (
-            "lazy" in labels and (target.get("review") or {}).get("decision") == "denied"
-            and (not ask_rule_id or self.rules.action_of(ask_rule_id) == "ask-allow")
-        )
 
     def _reveal_request(self, req_id: str) -> None:
         with self._cond:
@@ -873,9 +864,12 @@ class ApprovalHub:
         sub_index: int | None = None,
         lazy: bool = False,
         scope: str = "all",
+        auto: bool = False,
     ) -> dict[str, Any] | None:
         """Decide from the UI; `lazy` marks an automatic decision made because
         the operator did not react (labels the decision "lazy", not "click").
+        `auto` marks a verdict of the AI review that the server applies itself;
+        of all denials, the agent can appeal only such a one.
         A rule created by the decision applies to `scope`: "all", "project" or "session"."""
         if decision_status not in {"approved", "denied"}:
             raise ValueError("invalid_decision")
@@ -926,11 +920,10 @@ class ApprovalHub:
             review = target.get("review")
             own_labels = merge_labels(
                 ["ai-review"] if isinstance(review, dict) and review.get("status") == "done" and review.get("decision") else [],
-                ["lazy" if lazy else "click"],
+                ["auto" if auto else "lazy" if lazy else "click"],
                 [] if created_rule is None else ["new-12h" if created_rule.get("kind") == "exact" else "new-rule"],
             )
-            if (decision_status == "denied" and record["tool"] != YSCRIPT_TOOL
-                    and self._denied_by_review(target, own_labels)):
+            if auto and decision_status == "denied" and record["tool"] != YSCRIPT_TOOL:
                 review_id = self._new_review_id(target["python_script"], "python3 -c", record.get("context") or {})
                 self._script_rejected(review_id, reason.strip(), True)
                 reason = f"{reason.strip()} {APPEAL_HINT.format(review_id=review_id)}".strip()
@@ -1040,7 +1033,8 @@ class ApprovalHub:
             self._notify_ui()
 
         def _finish() -> None:
-            # Only record the verdict; the user decides in the UI.
+            # Only record the verdict: a local review, unlike one by the Yolodesk Agent,
+            # also reports its own failure as a rejection.
             verdict = run_python_review(review_cmd, script)
             with self._cond:
                 self._finish_review(record, target, {"status": "done", **verdict})
@@ -1065,6 +1059,18 @@ class ApprovalHub:
             for entry in [record, *(record.get("subcommands") or [])]
         ):
             record["ui_visible_after"] = 0.0
+
+    def _apply_review(self, record: dict[str, Any], target: dict[str, Any]) -> None:
+        """Apply a rejection, or an acceptance with high confidence. The rest waits for the
+        operator: other acceptances, failed reviews and appeals."""
+        review = target["review"]
+        if record.get("appeal") or review["status"] != "done":
+            return
+        if review["decision"] == "approved" and review.get("confidence") != "high":
+            return
+        self.decide_request(
+            record["id"], review["decision"], review["deny_reason"] or "Auto-accepted after review",
+            sub_index=None if target is record else target["index"], auto=True)
 
     def _review_jobs(self):
         for record in self._requests.values():
@@ -1126,6 +1132,8 @@ class ApprovalHub:
                         available = record, target, job
                 if available is not None:
                     record, target, job = available
+                    # After `cd`, a script does not run in the directory of the call.
+                    cwds = target.get("cwds", [(record.get("context") or {}).get("cwd")])
                     leased = {
                         **job, "lease": uuid.uuid4().hex,
                         "lease_until": min(now + REVIEW_LEASE_SECONDS, job["expires_at"]),
@@ -1140,7 +1148,7 @@ class ApprovalHub:
                         "id": job["id"], "type": "review_python",
                         "lease": leased["lease"], "lease_until": leased["lease_until"],
                         "agent": target["review"]["agent"], "code": target["python_script"],
-                        "cwd": str((record.get("context") or {}).get("cwd") or ""),
+                        "cwd": str(cwds[0] or "") if cwds and len(cwds) == 1 else "",
                     }
                 if wake_in <= 0:
                     return None
@@ -1176,6 +1184,7 @@ class ApprovalHub:
                     record["ui_visible_after"] = visible_after
                     del job["completed"]
                     raise
+                self._apply_review(record, target)
                 self._cond.notify_all()
                 self._notify_ui()
                 return HTTPStatus.OK

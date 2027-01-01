@@ -333,7 +333,7 @@ def review(
         "explanation": explanation.strip(),
         "deny_reason": deny_reason.strip(),
     }
-    # Only informative, and not every reviewer CLI enforces the schema, so the verdict counts without it.
+    # Not every reviewer CLI enforces the schema. Yolodesk leaves an acceptance without it to the operator.
     confidence = verdict_obj.get("confidence")
     if confidence in ("high", "low"):
         verdict["confidence"] = confidence

@@ -5,6 +5,7 @@ const DECISION_LABEL_INFO = {
   'prior': ['prior accept', 'An earlier Accept (12h) of this exact call matched'],
   'ai-review': ['AI review', 'Decided with an AI review of the script'],
   'click': ['click', 'The operator clicked'],
+  'auto': ['auto', 'The verdict of the AI review was applied at once'],
   'lazy': ['lazy', 'No operator reaction: applied automatically after 30s'],
   'new-12h': ['+ 12h', 'This decision accepted this exact call for 12h (linked below)'],
   'new-rule': ['+ rule', 'This decision created a permanent rule (linked below)'],

@@ -21,8 +21,8 @@ matches.
   run in tmux, so they don't depend on an open browser tab.
 - **Approvals.** Agent hooks send tool calls to Yolodesk over AAP (Agent
   Approval Protocol). Saved rules for commands, paths, domains and tools decide
-  the routine ones; the rest wait for you. Longer inline Python scripts also
-  get an advisory AI review.
+  the routine ones; the rest wait for you. Longer inline Python scripts get
+  an AI review, which decides the clear cases.
 - **AI usage.** See how much of each provider's limits you have used, and how
   fast.
 - **Android app.** The same UI, plus notifications for waiting approvals.

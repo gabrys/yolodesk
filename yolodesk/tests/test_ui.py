@@ -75,6 +75,7 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: "high confidence" in (self.browser.evaluate(
             "document.querySelector('#queue-content .verdict-head')?.textContent") or ""),
             timeout=10, what="the confidence in the queue")
+        self.assertIsNone(self.browser.evaluate("autoCurrent"), "a reviewed script left in the queue needs a person")
         self.hub.decide_request(record["id"], "denied")
         wait_for(lambda: self.browser.evaluate(
             "document.querySelector('.log-card .dl-ai-review')?.textContent") == "AI review: accept (high)",
@@ -119,7 +120,7 @@ class UiTest(unittest.TestCase):
             review_id = self.hub.submit_script("print(1)", "/root", "/tmp/x.py")["id"]
             request = self.hub._pending_script(review_id)["id"]
             wait_for(lambda: self.hub.get_request(request)["review"]["status"] == "done", timeout=10, what="the review")
-        self.hub.decide_request(request, "denied", verdict["deny_reason"], lazy=True)
+        self.hub.decide_request(request, "denied", verdict["deny_reason"], auto=True)
         self.hub.appeal_script(review_id, "Needed for the report.")
         self.browser.open(self.url + "/history")
         text = wait_for(lambda: self.browser.evaluate(

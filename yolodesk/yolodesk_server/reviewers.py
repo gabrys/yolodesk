@@ -25,7 +25,7 @@ def normalize_review(data: Any) -> dict[str, str]:
         or (decision == "reject" and not deny_reason.strip())
     ):
         raise ValueError("Invalid review output; expected decision, explanation and deny_reason")
-    # Only shown in the UI. Older agents do not send it, and reviewers may leave it out.
+    # Reviewers may leave it out. An acceptance without it waits for the operator.
     confidence = data.get("confidence")
     extra = {"confidence": confidence} if confidence in ("high", "low") else {}
     if decision == "accept":

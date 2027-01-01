@@ -3,9 +3,9 @@
 // activity over the page stops the countdown; once there has been none for
 // AUTO_IDLE_MS, a countdown of AUTO_DECIDE_MS starts. When it fires and the
 // next request takes its place, that one gets its own countdown, so a long
-// queue is decided one request at a time. Python scripts are auto-decided
-// only after a review (its verdict is applied); requests queued by an ask-deny rule
-// are denied with that rule's reason; other requests, including those queued by
+// queue is decided one request at a time. Python scripts wait for a
+// person, as the server itself applies clear verdicts of the AI review; requests
+// queued by an ask-deny rule are denied with that rule's reason; other requests, including those queued by
 // an ask-allow rule, are accepted for 12h (exact call). Typing a reason cancels the shown request's
 // auto-decision for good.
 // The Android app (User-Agent token "yolodesk-app/<version>") defaults
@@ -24,7 +24,7 @@ const AUTO_IDLE_MS = 10000;
 const AUTO_DECIDE_MS = 30000;
 const autoCancelled = new Set();
 const autoFired = new Set();
-let autoCurrent = null;  // {key, reqId, subIndex, decision, allowAlways, verb, review, deadline|null}
+let autoCurrent = null;  // {key, reqId, subIndex, decision, allowAlways, verb, once, deadline|null}
 let lastActivity = Date.now();
 
 function prefGet(key) {
@@ -105,19 +105,12 @@ function autoAction(req, target, subIndex) {
   // An ask-deny rule wants a person's consent: without one, the call is denied. So is a call
   // whose rule is gone; only an ask-allow rule leaves it to the defaults below.
   if (target.ask_rule_id && askRule(target)?.action !== 'ask-allow') {
-    return { key: base + '@ask', reqId: req.id, subIndex, review: null,
+    return { key: base + '@ask', reqId: req.id, subIndex,
              decision: 'denied', allowAlways: null, verb: 'Auto-deny' };
   }
-  if (target.appeal) return null;  // only a person decides an appeal
-  if (target.python_script != null) {
-    const r = target.review;
-    if (!(r && r.status === 'done' && r.decision)) return null;
-    const approved = r.decision === 'approved';
-    return { key: base + '@' + r.finished_at, reqId: req.id, subIndex, review: r,
-             decision: approved ? 'approved' : 'denied', allowAlways: null,
-             verb: approved ? 'Auto-accept' : 'Auto-deny' };
-  }
-  return { key: base, reqId: req.id, subIndex, review: null, once: Boolean(target.one_time),
+  // A script under review, left to a person by the AI review, or appealed.
+  if (target.python_script != null) return null;
+  return { key: base, reqId: req.id, subIndex, once: Boolean(target.one_time),
            decision: 'approved', allowAlways: 'exact', verb: 'Auto-accept' };
 }
 
@@ -192,13 +185,9 @@ async function autoDecideTick() {
   const inputId = reasonInputId(a.reqId, a.subIndex);
   const input = document.getElementById(inputId);
   const typed = input ? input.value : (reasonDrafts.get(inputId) || '');
-  const by = reviewBy(a.review);
-  let reason;
   // An empty reason lets the server use the ask rule's.
-  if (!a.review && a.decision === 'denied') reason = typed;
-  else if (!a.review) reason = `Auto-accepted ${a.once ? 'once' : 'for 12h'} after ${AUTO_DECIDE_MS / 1000}s`;
-  else if (a.decision === 'approved') reason = `Auto-accepted after review${by}`;
-  else reason = typed || a.review.deny_reason || a.review.summary || `Auto-denied after review${by}`;
+  const reason = a.decision === 'denied' ? typed
+    : `Auto-accepted ${a.once ? 'once' : 'for 12h'} after ${AUTO_DECIDE_MS / 1000}s`;
   try {
     await fetch('/api/ui/requests/' + encodeURIComponent(a.reqId) + '/decision', {
       method: 'POST',

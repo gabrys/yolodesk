@@ -128,6 +128,8 @@ class ParserTests(unittest.TestCase):
 
 
 class HubTests(HubCase):
+    REASON = "Too broad. Prefer simple, explicit scripts."
+
     def test_accepted_script_runs_repeatedly_without_arguments(self):
         self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
         submitted = self.hub.submit_script(CODE, "/root", "/tmp/x.py")
@@ -232,18 +234,62 @@ class HubTests(HubCase):
         self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"), rejected)
         self.assertEqual(self.hub.appeal_script(review_id, "Please."), rejected)
 
-    def review_denies(self, req_id, sub_index=None):
-        """The AI review rejects a script and the countdown applies it."""
+    def review(self, req_id, decision, **verdict):
+        """The Yolodesk Agent reports a verdict on the only script under review."""
         job = self.hub.claim_review_job(wait=0)
-        verdict = {"decision": "reject", "explanation": "Prints.", "deny_reason": "Too broad."}
+        verdict = {"decision": decision, "explanation": "Prints.",
+                   "deny_reason": "Too broad." if decision == "reject" else "", **verdict}
         self.assertEqual(self.hub.submit_review_result(job["id"], {"lease": job["lease"], "result": verdict}), 200)
-        return self.hub.decide_request(req_id, "denied", "Too broad.", sub_index=sub_index, lazy=True)
+        return self.hub.get_request(req_id)
+
+    def review_denies(self, req_id):
+        decided = self.review(req_id, "reject")
+        self.assertEqual((decided["status"], decided["decision"]["labels"]), ("denied", ["ai-review", "auto"]))
+        return decided
+
+    def test_clear_verdicts_apply_at_once(self):
+        inline = "python3 -c 'a = 1\nb = 2\nc = 3\nprint(a)'"
+        self.rules.add_rule(Rule(id="ask", kind="command_prefix", tool="run", prefix="python3 *", action="ask-deny"))
+        for decision, extra, status in (
+            ("accept", {"confidence": "high"}, "approved"), ("accept", {"confidence": "low"}, "pending"),
+            ("accept", {}, "pending"), ("reject", {"confidence": "low"}, "denied"),
+            ("reject", {"confidence": "high"}, "denied"),
+        ):
+            for name, submit in (
+                ("yscript", lambda: self.submit(f"print({decision!r}, {extra!r})")),
+                ("inline", lambda: self.request(inline)["id"]),
+                ("directory", lambda: self.request(inline, cwd="/etc")["id"]),
+            ):
+                with self.subTest(name=name, decision=decision, extra=extra):
+                    record = self.review(submit(), decision, **extra)
+                    self.assertEqual(record["status"], status)
+                    self.hub.decide_request(record["id"], "denied")
+
+    def test_an_accepted_script_does_not_accept_the_other_commands(self):
+        script = "python3 -c 'a = 1\nb = 2\nc = 3\nprint(a)'"
+        record = self.review(self.request(f"{script} && zed x")["id"], "accept", confidence="high")
+        self.assertEqual(record["status"], "pending")
+        self.assertEqual([s["status"] for s in record["subcommands"]], ["approved", "pending"])
+
+    def test_a_failed_review_waits_for_the_operator(self):
+        req_id = self.submit()
+        job = self.hub.claim_review_job(wait=0)
+        self.hub.submit_review_result(job["id"], {"lease": job["lease"], "failed": True, "error": "x"})
+        self.assertEqual(self.hub.get_request(req_id)["status"], "pending")
+
+    def test_the_reviewer_gets_the_directory_after_cd(self):
+        script = "python3 -c 'a = 1\nb = 2\nc = 3\nprint(a)'"
+        for command, cwd in ((script, "/root"), (f"cd /home/u && {script}", "/home/u"), (f"cd /home/u; {script}", "")):
+            with self.subTest(command=command):
+                record = self.request(command)
+                self.assertEqual(self.hub.claim_review_job(wait=0)["cwd"], cwd)
+                self.hub.decide_request(record["id"], "denied")
 
     def test_an_appeal_goes_straight_to_the_operator(self):
         self.review_denies(self.submit())
         status = self.hub.submit_script(CODE, "/root", "/tmp/x.py")
         rid = status["id"]
-        self.assertEqual(status, {"id": rid, "status": "rejected", "reason": "Too broad.", "can_appeal": True})
+        self.assertEqual(status, {"id": rid, "status": "rejected", "reason": self.REASON, "can_appeal": True})
         for args in ((rid, ""), (rid, " "), (rid, None), (rid, "a" * 1001), (rid, "\0"), (ID, "x"), (None, "x")):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.hub.appeal_script(*args)
@@ -252,8 +298,10 @@ class HubTests(HubCase):
             self.assertEqual(self.hub.appeal_script(rid, "It is only\na test."), {"id": rid, "status": "pending"})
         record, = self.hub.ui_state()["pending"]
         self.assertEqual((record["python_script"], record["review"]), (CODE, None))
-        self.assertEqual(record["appeal"], {"justification": "It is only\na test.", "reason": "Too broad."})
+        self.assertEqual(record["appeal"], {"justification": "It is only\na test.", "reason": self.REASON})
         self.assertIsNone(self.hub.claim_review_job(wait=0))
+        self.hub.review_request(record["id"])  # asked for by hand, it still decides nothing
+        self.assertEqual(self.review(record["id"], "accept", confidence="high")["status"], "pending")
 
         self.hub.decide_request(record["id"], "denied", "No.")
         self.assertEqual(self.hub.appeal_script(rid, "Please."),
@@ -265,9 +313,9 @@ class HubTests(HubCase):
         script = f"python3 -c '{code}'"
         for command, sub_index in ((script, None), (f"cd /root && {script}", 1)):
             with self.subTest(command=command):
-                reason = self.review_denies(self.request(command)["id"], sub_index)["decision"]["reason"]
+                reason = self.review_denies(self.request(command)["id"])["decision"]["reason"]
                 rid = next(reversed(self.hub._reviews))
-                self.assertEqual(reason, f"Too broad. {APPEAL_HINT.format(review_id=rid)}")
+                self.assertEqual(reason, f"{self.REASON} {APPEAL_HINT.format(review_id=rid)}")
                 self.assertEqual(self.hub.appeal_script(rid, "Needed.")["status"], "pending")
                 self.hub.decide_request(self.hub._pending_script(rid)["id"], "approved")
                 script_id = self.hub.appeal_script(rid, "Needed.")["script_id"]
@@ -277,9 +325,6 @@ class HubTests(HubCase):
                 decided = self.hub.decide_request(
                     self.request(command)["id"], "denied", "No.", sub_index=sub_index)
                 self.assertEqual(decided["decision"]["reason"], "No.")
-        self.rules.add_rule(Rule(id="ask", kind="command_prefix", tool="run", prefix="python3 *", action="ask-deny"))
-        decided = self.review_denies(self.request(script)["id"])
-        self.assertEqual(decided["decision"]["reason"], "Too broad.")
 
     def test_rules_never_decide_a_submitted_script(self):
         self.rules.add_rule(Rule(id="all", kind="tool", tool="*"))
@@ -397,7 +442,7 @@ class EndToEndTests(HubCase):
         self.assertEqual(oct(self.socket.stat().st_mode & 0o777), "0o600")
         for decision, expected in (("denied", (1, "REJECTED: Too broad.\n")), ("approved", (0, "ACCEPTED."))):
             def decide():
-                while not (pending := self.hub.ui_state()["pending"]):
+                while not (pending := [r for r in list(self.hub._requests.values()) if r["status"] == "pending"]):
                     time.sleep(0.01)
                 record, = pending
                 self.hub.decide_request(record["id"], decision, "Too broad." if decision == "denied" else "")
@@ -431,7 +476,7 @@ class EndToEndTests(HubCase):
     def test_appeal_through_the_agent(self):
         req_id = self.submit()
         self.hub._requests[req_id]["review"] = {"status": "done", "decision": "denied", "deny_reason": "Too broad."}
-        self.hub.decide_request(req_id, "denied", "Too broad.", lazy=True)
+        self.hub.decide_request(req_id, "denied", "Too broad.", auto=True)
         status, output = self.yscript("review", str(self.script))
         rid, = self.hub._reviews
         self.assertEqual((status, output), (1, f"REJECTED: Too broad.\n{APPEAL_HINT.format(review_id=rid)}\n"))

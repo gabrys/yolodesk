@@ -36,7 +36,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   another one. If nobody responds, the countdown denies such calls. An `ask-allow`
   rule ("ask, allow by default") also queues the call, but the countdown accepts it,
   like a call that no rule matched: the exact call for 12h, or once if its code may
-  change. Longer Python scripts still wait for the AI review and follow its verdict.
+  change. Longer Python scripts go to the AI review instead.
 - **Bundled rules.** Default rules ship in `bundled_rules.json`. Most cover common
   read-only commands, but some are broad: `docker *`, `sed *`, `awk *`,
   `python3 -m unittest *`, `git -C /* worktree add *` and read/write access to
@@ -84,7 +84,10 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   `site:` queries.
 - **AI review of Python.** Yolodesk queues longer `python3 -c '…'` scripts
   for the [Yolodesk Agent](../yolodesk-agent/README.md), which runs the selected
-  reviewer CLI and reports its verdict. Agents submit script files from `/tmp`
+  reviewer CLI and reports its verdict. A rejection applies at once, and so does an
+  acceptance with high confidence, even if an `ask-deny` rule or the working directory
+  queued the script. An acceptance with low confidence and a failed review wait for you.
+  The agent can appeal a rejection to you with `yscript appeal`. Agents submit script files from `/tmp`
   with `yscript review` and run the accepted code by its ID; see
   [Submitted scripts](docs/yolodesk-shell.md#submitted-scripts).
 - **History, AI usage, and Sessions** in the Web UI. Sessions shows up to 20

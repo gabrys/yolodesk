@@ -48,10 +48,11 @@ BUNDLED_RULES_PATH = Path(__file__).resolve().parent.parent / "bundled_rules.jso
 #   prior     - an earlier Accept (12h exact-call rule) matched
 #   ai-review - a finished AI review of the script was available
 #   click     - the operator clicked
+#   auto      - the server applied the verdict of the AI review at once
 #   lazy      - no operator reaction; applied automatically after 30s
 #   new-12h   - this decision accepted this exact call for 12h (exact rule)
 #   new-rule  - this decision created a permanent rule
-DECISION_LABELS = ["rule", "prior", "ai-review", "click", "lazy", "new-12h", "new-rule"]
+DECISION_LABELS = ["rule", "prior", "ai-review", "click", "auto", "lazy", "new-12h", "new-rule"]
 
 
 def rule_decision_reason(rule: "Rule") -> str:
