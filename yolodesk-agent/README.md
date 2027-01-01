@@ -90,9 +90,8 @@ they are still running.
 - **Starting.** CLIs start in the home directory and get the project's
   repositories, as directories, in the first prompt.
 - **Workspaces.** Each session started from Yolodesk has its own directory,
-  `~/yolo/<session ID>`, with its metadata in `ysession.json`. If the project
-  has repositories, the first prompt points the session to `~/yolo/AGENTS.md`, which
-  tells it to change code only in git worktrees there, and to use the shared checkouts,
+  `~/yolo/<session ID>`, with its metadata in `ysession.json`. The
+  first prompt points the session to `~/yolo/AGENTS.md`, which tells it to change code only in git worktrees there, and to use the shared checkouts,
   such as `~/git/<owner>/<repo>`, for reading and for integrating finished work when you
   ask. It also asks for simple commands instead of complex Bash scripts, which AAP
   denies. This is an instruction, not a sandbox. Do not edit
@@ -111,7 +110,7 @@ they are still running.
     the bar of the open session. You can also click `attachments/<name>` in its terminal. Images
     (PNG, JPEG, GIF, WebP, SVG) and UTF-8 text open in Yolodesk; other files, HTML included, can
     only be downloaded, which the Android app does not support. `~/yolo/AGENTS.md` tells agents
-    about it, so sessions of projects without repositories do not know it.
+    about it.
   - The files stay on the agent's machine and can be opened only while the agent runs. The 100
     newest are listed; subdirectories, hidden files and symbolic links are not. Deleting a session
     deletes its attachments.

@@ -600,14 +600,17 @@ class SessionLaunchTests(unittest.TestCase):
                 cwd, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(cwd, str(Path.home()))
                 meta_dir = state_home / "yolo"
+                agy_workspace = f"{meta_dir}/<Conversation ID>"
+                agy_instructions = "\n\n" + yolodesk_agent.workspace_instructions(agy_workspace)
                 self.assertEqual(argv, [
                     "/usr/bin/fake",
-                    f'--prompt-interactive={{"hidden": true, "source": "cron"}}\n\nCheck logs\n\n'
+                    f'--prompt-interactive={{"hidden": true, "source": "cron", "workspace": "{agy_workspace}"}}\n\n'
+                    "Check logs\n\n"
                     f'Session metadata file: {meta_dir}/<Conversation ID>/ysession.json\n'
                     "Before responding, save the exact JSON object from the first line above "
                     "to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your "
                     "Conversation ID from user_information. You can also read this file later "
-                    "to check updated session metadata.",
+                    "to check updated session metadata." + agy_instructions,
                 ])
 
                 yolodesk_agent.launch_session({
@@ -621,12 +624,12 @@ class SessionLaunchTests(unittest.TestCase):
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(argv, [
                     "/usr/bin/fake",
-                    f'--prompt-interactive={{"project_name": "demo"}}\n\n'
+                    f'--prompt-interactive={{"project_name": "demo", "workspace": "{agy_workspace}"}}\n\n'
                     f'Session metadata file: {meta_dir}/<Conversation ID>/ysession.json\n'
                     "Save the exact JSON object from the first line above to this session's "
                     "metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your Conversation ID from "
                     "user_information, then reply briefly that you are ready. You can also read "
-                    "this file later to check updated session metadata.",
+                    "this file later to check updated session metadata." + agy_instructions,
                 ])
 
                 result = yolodesk_agent.launch_session({
@@ -638,17 +641,21 @@ class SessionLaunchTests(unittest.TestCase):
                     "metadata": {"project_name": "demo"},
                 })
                 first_id = "11111111-1111-4111-8111-111111111111"
+                first_workspace = f"{meta_dir}/{first_id}"
+                first_metadata = {"project_name": "demo", "workspace": first_workspace}
                 self.assertEqual(result, {
                     "pane": "123:%7", "target": "123:%7",
-                    "session": {"session_id": first_id, "metadata": {"project_name": "demo"}},
+                    "session": {"session_id": first_id, "metadata": first_metadata},
                 })
                 first_meta_path = state_home / "yolo" / first_id / "ysession.json"
-                self.assertEqual(json.loads(first_meta_path.read_text(encoding="utf-8")),
-                                 {"project_name": "demo"})
+                self.assertEqual(json.loads(first_meta_path.read_text(encoding="utf-8")), first_metadata)
+                self.assertTrue(first_meta_path.with_name("attachments").is_dir())
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(argv, [
                     "/usr/bin/fake", "--session-id", first_id, "--",
-                    f'{{"project_name": "demo"}}\n\nFix bug\n\nSession metadata file: {first_meta_path}',
+                    f'{{"project_name": "demo", "workspace": "{first_workspace}"}}\n\nFix bug\n\n'
+                    f"Session metadata file: {first_meta_path}\n\n"
+                    + yolodesk_agent.workspace_instructions(first_workspace),
                 ])
 
                 yolodesk_agent.launch_session({
@@ -661,12 +668,15 @@ class SessionLaunchTests(unittest.TestCase):
                 })
                 second_id = "22222222-2222-4222-8222-222222222222"
                 second_meta_path = state_home / "yolo" / second_id / "ysession.json"
+                second_workspace = f"{meta_dir}/{second_id}"
                 self.assertEqual(json.loads(second_meta_path.read_text(encoding="utf-8")),
-                                 {"hidden": True})
+                                 {"hidden": True, "workspace": second_workspace})
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(argv, [
                     "/usr/bin/fake", "--session-id", second_id, "--",
-                    f'{{"hidden": true}}\n\nSession metadata file: {second_meta_path}',
+                    f'{{"hidden": true, "workspace": "{second_workspace}"}}\n\n'
+                    f"Session metadata file: {second_meta_path}\n\n"
+                    + yolodesk_agent.workspace_instructions(second_workspace),
                 ])
 
                 yolodesk_agent.launch_session({
@@ -694,7 +704,8 @@ class SessionLaunchTests(unittest.TestCase):
                 })
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertTrue(argv[3].startswith(
-                    '--prompt-interactive={"model": "gemini-4-hydrogen-medium", "project": "demo"}\n\nHi\n\n'))
+                    '--prompt-interactive={"model": "gemini-4-hydrogen-medium", "project": "demo", '
+                    f'"workspace": "{agy_workspace}"}}\n\nHi\n\n'))
 
                 with self.assertRaises(ValueError):
                     yolodesk_agent.launch_session({

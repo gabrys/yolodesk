@@ -663,20 +663,17 @@ def reset_workspace_files():
 
 
 def add_workspace(metadata, identifier):
-    """Name the session's own directory in its metadata, if it has project directories to work on:
-    their checkouts are shared, so it changes code in worktrees in its own directory."""
-    if not metadata.get("directories"):
-        return metadata
+    """Name the session's own directory in its metadata. It holds the attachments, and worktrees
+    of the project's repositories, whose checkouts are shared."""
     return {**metadata, "workspace": str(local_sessions.WORKSPACE_ROOT / identifier)}
 
 
-def add_attachments_directory(metadata, identifier):
-    """So that sessions told about it in AGENTS.md can write there at once."""
-    if metadata.get("workspace"):
-        try:
-            local_sessions.attachments_directory(identifier).mkdir(mode=0o700, parents=True, exist_ok=True)
-        except OSError as exc:
-            logging.warning("Could not create the attachments of session %s: %s", identifier, exc)
+def add_attachments_directory(identifier):
+    """AGENTS.md tells sessions about it, so they can write there at once."""
+    try:
+        local_sessions.attachments_directory(identifier).mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        logging.warning("Could not create the attachments of session %s: %s", identifier, exc)
 
 
 def workspace_instructions(workspace):
@@ -964,7 +961,7 @@ def launch_session(job, add_files=lambda text, identifier: text):
             metadata = add_workspace(metadata, new_id or local_sessions.SESSION_ID_PLACEHOLDER)
             if new_id:
                 metadata_id = new_id
-                add_attachments_directory(metadata, new_id)
+                add_attachments_directory(new_id)
             reset_workspace_files()
         prompt = format_initial_prompt(prompt, metadata, new_id)
         try:
@@ -1082,7 +1079,7 @@ def report_launched_session(endpoint, credentials, job, result):
                         save_launch_model(identifier, model)
                     meta = local_sessions.read_session_metadata(identifier)
                     if metadata:
-                        add_attachments_directory(add_workspace(metadata, identifier), identifier)
+                        add_attachments_directory(identifier)
                     row = {**row, "metadata": meta, "name": local_sessions.metadata_title(meta) or row.get("name", "")}
                 request_json(opener, endpoint, credentials, {"id": job["id"], "session": row},
                              method="POST")

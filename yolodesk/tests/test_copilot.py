@@ -169,7 +169,9 @@ class CopilotSessionTests(unittest.TestCase):
         meta_path = local_sessions.session_metadata_path("11111111-1111-4111-8111-111111111111")
         self.assertEqual(argv, ["/usr/bin/copilot", "--allow-all", "--session-id",
                                 "11111111-1111-4111-8111-111111111111",
-                                f'--interactive={{"project_name": "demo"}}\n\nSession metadata file: {meta_path}'])
+                                f'--interactive={{"project_name": "demo", "workspace": "{meta_path.parent}"}}\n\n'
+                                f"Session metadata file: {meta_path}\n\n"
+                                + yolodesk_agent.workspace_instructions(meta_path.parent)])
         argv = self.launch({"id": "c" * 32, "action": "resume", "runtime": "copilot",
                             "session_id": SESSION_ID}, launched)
         self.assertEqual(argv, ["/usr/bin/copilot", "--allow-all", f"--resume={SESSION_ID}"])
