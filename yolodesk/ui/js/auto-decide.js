@@ -108,6 +108,7 @@ function autoAction(req, target, subIndex) {
     return { key: base + '@ask', reqId: req.id, subIndex, review: null,
              decision: 'denied', allowAlways: null, verb: 'Auto-deny' };
   }
+  if (target.appeal) return null;  // only a person decides an appeal
   if (target.python_script != null) {
     const r = target.review;
     if (!(r && r.status === 'done' && r.decision)) return null;

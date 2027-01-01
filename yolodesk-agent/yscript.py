@@ -2,10 +2,12 @@
 """Submit a temporary Python script for approval in Yolodesk, then run it by ID.
 
     yscript review /tmp/script.py          submit it and wait for the decision
+    yscript appeal ID "REASON"             ask the user to accept a rejected script
     python3 -I <(yscript get ID) [ARG]...  run an accepted script
 
-Yolodesk gives each code an ID of its own, so an accepted ID always means the
-same code until Yolodesk restarts. Requests go through the local Yolodesk Agent,
+A rejection shows the ID for an appeal (8 characters). An accepted script gets
+another ID (6 characters), which always means the same code until Yolodesk
+restarts. Requests go through the local Yolodesk Agent,
 which holds the server address and credentials.
 """
 
@@ -74,16 +76,17 @@ def read_script(name):
         raise YscriptError("the script is not UTF-8 text") from exc
 
 
-def wait_for_decision(script_id, status):
+def wait_for_decision(status):
+    review_id = valid_id(status.get("id"), 8)
     until = time.monotonic() + WAIT_SECONDS
     while status.get("status") == "pending":
         left = until - time.monotonic()
         if left <= 0:
             break
-        status = ask_agent({"op": "status", "id": script_id, "wait": min(POLL_SECONDS, left)})
+        status = ask_agent({"op": "status", "id": review_id, "wait": min(POLL_SECONDS, left)})
     state = status.get("status")
     if state == "accepted":
-        print(f"ACCEPTED. Run it with: python3 -I <(yscript get {script_id})")
+        print(f"ACCEPTED. Run it with: python3 -I <(yscript get {valid_id(status.get('script_id'))})")
         print("Arguments may follow the closing parenthesis, but each such call needs its own approval.")
         return 0
     if state == "pending":
@@ -91,15 +94,19 @@ def wait_for_decision(script_id, status):
         return 0
     if state == "rejected":
         print(f"REJECTED: {status.get('reason') or 'no reason given'}")
+        if status.get("can_appeal"):
+            print("If the script is safe and you need it as it is, you can appeal, saying why: "
+                  f"yscript appeal {review_id} 'REASON'")
         return 1
     print("UNKNOWN: not submitted, or expired. Submit it with yscript review.")
     return 1
 
 
-def valid_id(script_id):
-    if not isinstance(script_id, str) or not re.fullmatch(r"[0-9a-f]{6}", script_id):
-        raise YscriptError("invalid script ID")
-    return script_id
+def valid_id(value, length=6):
+    """IDs of accepted scripts have 6 characters, those of reviews 8."""
+    if not isinstance(value, str) or not re.fullmatch(rf"[0-9a-f]{{{length}}}", value):
+        raise YscriptError("invalid ID")
+    return value
 
 
 def fetch(script_id):
@@ -110,11 +117,14 @@ def fetch(script_id):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[0] not in {"review", "get"}:
+    if not argv or len(argv) != {"review": 2, "appeal": 3, "get": 2}.get(argv[0]):
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    command, value = argv
+    command, value = argv[:2]
     try:
+        if command == "appeal":
+            return wait_for_decision(ask_agent(
+                {"op": "appeal", "id": valid_id(value, 8), "justification": argv[2]}))
         if command == "get":
             data = fetch(value)
             sys.stdout.buffer.write(data)
@@ -122,7 +132,7 @@ def main(argv):
             return 0
         path, code = read_script(value)
         status = ask_agent({"op": "review", "code": code, "cwd": os.getcwd(), "path": path})
-        return wait_for_decision(valid_id(status.get("id")), status)
+        return wait_for_decision(status)
     except YscriptError as exc:
         if command == "get":
             # Python would run empty input and report success, so fail in its place.

@@ -78,7 +78,7 @@ REVIEW_POLL_SECONDS = 25.0
 # Well below the HTTP timeouts of the approval hooks (15 s for copilot_aap_hook.py).
 SESSION_WAIT_SECONDS = 5.0
 # Scripts submitted with `yscript review` (yolodesk-agent/yscript.py). The server
-# gives each code a random ID of its own, so what was accepted is exactly what runs.
+# gives each accepted code a random ID of its own, so what was accepted is exactly what runs.
 YSCRIPT_TOOL = "yscript"
 SCRIPT_MAX_BYTES = 100_000  # the reviewer gets its prompt as one argument (Linux: 128 KiB)
 SCRIPT_TTL_SECONDS = 12 * 3600
@@ -86,6 +86,12 @@ SCRIPT_MAX_PENDING = 20
 YSCRIPT_UNKNOWN_REASON = (
     "This script is not accepted, or its acceptance has expired. Submit it with "
     "yscript review FILE.py and use the command it prints."
+)
+APPEAL_MAX_CHARS = 1000
+# Added when the AI review denies a long `python3 -c` script; yscript.py prints the same for its own.
+APPEAL_HINT = (
+    "If the script is safe and you need it as it is, you can appeal, saying why: "
+    "yscript appeal {review_id} 'REASON'"
 )
 SUBAGENT_REASON = (
     "Built-in rule: agents may not start subagents. Do the work yourself in "
@@ -130,7 +136,8 @@ class ApprovalHub:
         # Decisions on `yscript review` scripts, kept for 12h or until a restart.
         self._script_ids: dict[bytes, str] = {}  # SHA-256 of the code -> ID, never reused for other code
         self._scripts: dict[str, dict[str, Any]] = {}  # accepted, by ID
-        self._rejected_scripts: dict[str, tuple[float, str]] = {}  # ID -> (until, reason)
+        # Review ID -> a code sent for review, the request about it and the rejection, if any.
+        self._reviews: dict[str, dict[str, Any]] = {}
         self._history: deque[str] = deque(maxlen=history_limit)
         self._subscribers: set[queue.Queue[str]] = set()
         self._queue_path = self.rules.path.with_name("queue.json")
@@ -480,8 +487,8 @@ class ApprovalHub:
         reveal.start()
 
     def _script_id(self, code: bytes) -> str:
-        """The ID of a code, the same until a restart. Random and not a counter, so that
-        an ID an agent remembers from before a restart does not name another script."""
+        """The ID that runs an accepted code, the same until a restart. Random and not a counter,
+        so that an ID an agent remembers from before a restart does not name another script."""
         digest = sha256(code).digest()
         if digest not in self._script_ids:
             used = set(self._script_ids.values())
@@ -489,6 +496,19 @@ class ApprovalHub:
                 pass
             self._script_ids[digest] = script_id
         return self._script_ids[digest]
+
+    def _new_review_id(self, code: str, path: str, context: dict[str, Any]) -> str:
+        """Keep a code under a new review ID, by which its request can be asked about and
+        appealed. Longer than the ID of an accepted script, so neither passes for the other."""
+        now = time.time()
+        self._reviews = {k: v for k, v in self._reviews.items() if v["until"] > now}
+        while (review_id := uuid.uuid4().hex[:8]) in self._reviews:
+            pass
+        self._reviews[review_id] = {
+            "code": code, "path": path, "context": dict(context), "until": now + SCRIPT_TTL_SECONDS,
+            "request": None, "rejected": None,
+        }
+        return review_id
 
     def _accepted_script(self, script_id: str) -> dict[str, Any] | None:
         script = self._scripts.get(script_id)
@@ -502,37 +522,33 @@ class ApprovalHub:
         ids = [word.script_id for part in parts for word in part.words if isinstance(word, YscriptWord)]
         return YSCRIPT_UNKNOWN_REASON if any(self._accepted_script(i) is None for i in ids) else ""
 
-    def _pending_script(self, script_id: str) -> dict[str, Any] | None:
-        for record in self._requests.values():
-            if record["tool"] == YSCRIPT_TOOL and record.get("script_id") == script_id:
-                self._check_expiry(record)
-                if record["status"] == "pending":
-                    return record
-        return None
+    def _pending_script(self, review_id: str) -> dict[str, Any] | None:
+        record = self._requests.get((self._reviews.get(review_id) or {}).get("request"))
+        if record is not None:
+            self._check_expiry(record)
+        return record if record is not None and record["status"] == "pending" else None
 
-    def _rejected_script(self, script_id: str) -> str | None:
-        now = time.time()
-        self._rejected_scripts = {k: v for k, v in self._rejected_scripts.items() if v[0] > now}
-        return self._rejected_scripts.get(script_id, (0, None))[1]
-
-    def _script_status(self, script_id: str) -> dict[str, Any]:
+    def _script_status(self, review_id: str) -> dict[str, Any]:
+        review = self._reviews.get(review_id)
+        if review is None or review["until"] <= time.time():
+            return {"id": review_id, "status": "unknown"}
+        script_id = self._script_ids.get(sha256(review["code"].encode("utf-8")).digest(), "")
         if self._accepted_script(script_id) is not None:
-            return {"id": script_id, "status": "accepted"}
-        if self._pending_script(script_id) is not None:
-            return {"id": script_id, "status": "pending"}
-        reason = self._rejected_script(script_id)
-        if reason is not None:
-            return {"id": script_id, "status": "rejected", "reason": reason}
-        return {"id": script_id, "status": "unknown"}
+            return {"id": review_id, "status": "accepted", "script_id": script_id}
+        if self._pending_script(review_id) is not None:
+            return {"id": review_id, "status": "pending"}
+        if review["rejected"] is not None:
+            return {"id": review_id, "status": "rejected", **review["rejected"]}
+        return {"id": review_id, "status": "unknown"}
 
-    def script_status(self, script_id: Any, wait: Any = 0) -> dict[str, Any]:
+    def script_status(self, review_id: Any, wait: Any = 0) -> dict[str, Any]:
         """Decision on a submitted script, waiting up to `wait` seconds for it."""
-        if not isinstance(script_id, str) or type(wait) not in (int, float):
+        if not isinstance(review_id, str) or type(wait) not in (int, float):
             raise ValueError("Invalid script status request")
         until = time.monotonic() + max(0.0, min(wait, REVIEW_POLL_SECONDS))
         with self._cond:
             while True:
-                status = self._script_status(script_id)
+                status = self._script_status(review_id)
                 left = until - time.monotonic()
                 if status["status"] != "pending" or left <= 0:
                     return status
@@ -569,68 +585,117 @@ class ApprovalHub:
             raise ValueError("Invalid path")
         cwd = os.path.normpath(cwd)
         with self._cond:
-            script_id = self._script_id(encoded)
-            status = self._script_status(script_id)
-            if status["status"] != "unknown":
-                return status
-            if sum(r["tool"] == YSCRIPT_TOOL and r["status"] == "pending"
-                   for r in self._requests.values()) >= SCRIPT_MAX_PENDING:
-                raise ValueError("Too many scripts are waiting for a decision")
+            # The same code again gets the newest decision on it.
+            for review_id in reversed(self._reviews):
+                if self._reviews[review_id]["code"] == code:
+                    status = self._script_status(review_id)
+                    if status["status"] != "unknown":
+                        return status
             context = {"cwd": cwd}
             if hostname and hostname.startswith("vm:"):
                 context["source_host"] = hostname
-            command = f"yscript review {shlex.quote(path)}"
-            record: dict[str, Any] = {
-                "id": str(uuid.uuid4()),
-                "tool": YSCRIPT_TOOL,
-                "raw_tool": YSCRIPT_TOOL,
-                "server": "",
-                "arguments": {"command": command},
-                "agent_reasoning": "",
-                "timeout": f"{SCRIPT_TTL_SECONDS}s",
-                "deadline_ts": time.monotonic() + SCRIPT_TTL_SECONDS,
-                "context": context,
-                "status": "pending",
-                "created_at": utc_now_iso(),
-                "decision": None,
-                "ask_rule_id": None,
-                "consumption": None,
-                "suggested_prefixes": [],
-                "command_tokens": [],
-                "command_prefixes": [],
-                "subcommands": [],
-                "python_script": code,
-                "script_id": script_id,
-                "path_mode": None,
-                "domains": [],
-                "domains_unresolved": False,
-                "review": None,
-                "in_queue": True,
-            }
+            self._check_script_limit()
+            return self._queue_script(self._new_review_id(code, path, context))
+
+    def appeal_script(self, review_id: Any, justification: Any) -> dict[str, Any]:
+        """Queue a script that the AI review rejected for the operator to decide, with the
+        agent's reason for needing it. Repeating the call returns the status."""
+        if not isinstance(review_id, str):
+            raise ValueError("Invalid review ID")
+        if not isinstance(justification, str) or not justification.strip():
+            raise ValueError("Say why the script is safe or needed")
+        if len(justification) > APPEAL_MAX_CHARS or "\0" in justification:
+            raise ValueError(f"The justification must be text of at most {APPEAL_MAX_CHARS} characters")
+        with self._cond:
+            status = self._script_status(review_id)
+            if status["status"] == "unknown":
+                raise ValueError("Unknown or expired review ID")
+            if not status.get("can_appeal"):
+                return status
+            self._check_script_limit()
+            return self._queue_script(
+                review_id, {"justification": justification.strip(), "reason": status["reason"]})
+
+    def _check_script_limit(self) -> None:
+        if sum(r["tool"] == YSCRIPT_TOOL and r["status"] == "pending"
+               for r in self._requests.values()) >= SCRIPT_MAX_PENDING:
+            raise ValueError("Too many scripts are waiting for a decision")
+
+    def _queue_script(self, review_id: str, appeal: dict[str, str] | None = None) -> dict[str, Any]:
+        """An appeal goes straight to the operator, without an AI review."""
+        review = self._reviews[review_id]
+        words = ["appeal", review_id, appeal["justification"]] if appeal else ["review", review["path"]]
+        record: dict[str, Any] = {
+            "id": str(uuid.uuid4()),
+            "tool": YSCRIPT_TOOL,
+            "raw_tool": YSCRIPT_TOOL,
+            "server": "",
+            "arguments": {"command": shlex.join(["yscript", *words])},
+            "agent_reasoning": "",
+            "timeout": f"{SCRIPT_TTL_SECONDS}s",
+            "deadline_ts": time.monotonic() + SCRIPT_TTL_SECONDS,
+            "context": dict(review["context"]),
+            "status": "pending",
+            "created_at": utc_now_iso(),
+            "decision": None,
+            "ask_rule_id": None,
+            "consumption": None,
+            "suggested_prefixes": [],
+            "command_tokens": [],
+            "command_prefixes": [],
+            "subcommands": [],
+            "python_script": review["code"],
+            "review_id": review_id,
+            "path_mode": None,
+            "domains": [],
+            "domains_unresolved": False,
+            "review": None,
+            "in_queue": True,
+        }
+        if appeal:
+            record["appeal"] = appeal
+        self._requests[record["id"]] = record
+        review.update(request=record["id"], until=time.time() + SCRIPT_TTL_SECONDS)
+        if not appeal:
             self._hide_during_review(record, time.time())
-            self._requests[record["id"]] = record
             self.review_request(record["id"])
-            self._save_queue()
-            self._notify_ui()
-            return {"id": script_id, "status": "pending"}
+        self._save_queue()
+        self._notify_ui()
+        return {"id": review_id, "status": "pending"}
 
     def _script_decided(self, record: dict[str, Any]) -> None:
         """Remember the decision on a submitted script."""
-        if record["tool"] != YSCRIPT_TOOL or record["status"] == "pending":
+        review = self._reviews.get(record.get("review_id"))
+        if record["tool"] != YSCRIPT_TOOL or review is None:
             return
-        # Always from the code, so that an ID never gets other code.
-        script_id = self._script_id(record["python_script"].encode("utf-8"))
-        until = time.time() + SCRIPT_TTL_SECONDS
         if record["status"] == "approved":
+            # Only now does the code get the ID that runs it.
+            script_id = self._script_id(review["code"].encode("utf-8"))
             script = self._accepted_script(script_id) or {
-                "id": script_id, "code": record["python_script"], "runs": 0,
-                "name": shlex.split(record["arguments"]["command"])[-1], "created_at": utc_now_iso(),
+                "id": script_id, "code": review["code"], "runs": 0,
+                "name": review["path"], "created_at": utc_now_iso(),
             }
+            until = time.time() + SCRIPT_TTL_SECONDS
             script.update(until=until, expires_at=utc_after_iso(SCRIPT_TTL_SECONDS))
             self._scripts[script_id] = script
-            self._rejected_scripts.pop(script_id, None)
+            review.update(until=until, rejected=None)
         elif record["status"] == "denied":
-            self._rejected_scripts[script_id] = (until, record["decision"]["reason"])
+            self._script_rejected(
+                record["review_id"], record["decision"]["reason"],
+                self._denied_by_review(record, record["decision"]["labels"]))
+
+    def _script_rejected(self, review_id: str, reason: str, can_appeal: bool) -> None:
+        self._reviews[review_id].update(
+            until=time.time() + SCRIPT_TTL_SECONDS, rejected={"reason": reason, "can_appeal": can_appeal})
+
+    def _denied_by_review(self, target: dict[str, Any], labels: list[str]) -> bool:
+        """Whether a denial only applied the AI review's verdict: nobody clicked, and no
+        ask-deny rule or working directory asked for the operator."""
+        ask_rule_id = target.get("ask_rule_id")
+        return (
+            "lazy" in labels and (target.get("review") or {}).get("decision") == "denied"
+            and (not ask_rule_id or self.rules.action_of(ask_rule_id) == "ask-allow")
+        )
 
     def _reveal_request(self, req_id: str) -> None:
         with self._cond:
@@ -864,6 +929,11 @@ class ApprovalHub:
                 ["lazy" if lazy else "click"],
                 [] if created_rule is None else ["new-12h" if created_rule.get("kind") == "exact" else "new-rule"],
             )
+            if (decision_status == "denied" and record["tool"] != YSCRIPT_TOOL
+                    and self._denied_by_review(target, own_labels)):
+                review_id = self._new_review_id(target["python_script"], "python3 -c", record.get("context") or {})
+                self._script_rejected(review_id, reason.strip(), True)
+                reason = f"{reason.strip()} {APPEAL_HINT.format(review_id=review_id)}".strip()
 
             if target_sub is not None:
                 target_sub["status"] = decision_status

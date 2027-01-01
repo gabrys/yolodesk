@@ -507,12 +507,13 @@ class QemuOnboardingTests(unittest.TestCase):
 
         # No reviewer CLI is signed in, so the script shows up without a verdict.
         request, = wait_for(submitted, timeout=80, what="the submitted script")
-        run = f"python3 -I <(yscript get {request['script_id']}) 'a b'"
-        self.assertIn("not accepted", server.guest(f"{run} 2>&1 || true"))
+        self.assertIn("invalid ID", server.guest(f"yscript get {request['review_id']} 2>&1 || true"))
         server.post(f"/api/ui/requests/{request['id']}/decision", {"decision": "approved"})
         wait_for(
             lambda: "ACCEPTED" in server.guest("cat /tmp/review.log"), timeout=30, what="yscript to report the decision",
         )
+        script, = server.get("/api/ui/state")["scripts"]
+        run = f"python3 -I <(yscript get {script['id']}) 'a b'"
         self.assertEqual(server.guest(f"echo 'print(1)' > /tmp/demo.py; {run}"), "accepted ['a b']")
 
     def _check_rules_export(self, server: Yolodesk, browser: Browser) -> None:

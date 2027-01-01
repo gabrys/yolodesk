@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 import uuid
 from yolodesk_server.approvals import (
+    APPEAL_HINT,
     DIRECTORY_HINT,
     DIRECTORY_RULE_ID,
     ApprovalHub,
@@ -65,8 +66,8 @@ class HubCase(unittest.TestCase):
         )[0]
 
     def submit(self, code=CODE, cwd="/root"):
-        script_id = self.hub.submit_script(code, cwd, "/tmp/x.py")["id"]
-        return self.hub._pending_script(script_id)["id"]
+        review_id = self.hub.submit_script(code, cwd, "/tmp/x.py")["id"]
+        return self.hub._pending_script(review_id)["id"]
 
     def accept(self, code=CODE, cwd="/root"):
         return self.hub.decide_request(self.submit(code, cwd), "approved")
@@ -129,11 +130,13 @@ class ParserTests(unittest.TestCase):
 class HubTests(HubCase):
     def test_accepted_script_runs_repeatedly_without_arguments(self):
         self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
-        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"), {"id": ID, "status": "pending"})
+        submitted = self.hub.submit_script(CODE, "/root", "/tmp/x.py")
+        self.assertEqual(submitted["status"], "pending")
         self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
-        self.assertIsNone(self.hub.fetch_script(ID))
         self.accept()
-        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py")["status"], "accepted")
+        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"),
+                         {"id": submitted["id"], "status": "accepted", "script_id": ID})
+        self.assertIsNone(self.hub.fetch_script(submitted["id"]))
         self.assertEqual(self.hub.fetch_script(ID), CODE)
         for command in (RUN, RUN, f"echo a | {RUN} | wc -l"):
             self.assertEqual(self.request(command)["status"], "approved", command)
@@ -173,12 +176,15 @@ class HubTests(HubCase):
             self.assertEqual(self.request(command)["status"], "pending")
         self.assertIsNone(self.hub.claim_review_job(wait=0))
 
-    def test_each_code_has_its_own_short_id(self):
+    def test_reviews_and_accepted_codes_have_ids_of_different_length(self):
         first, second = (self.hub.submit_script(code, "/root", "/tmp/x.py")["id"] for code in ("print(1)", "print(2)"))
-        self.assertRegex(first, "^[0-9a-f]{6}$")
+        self.assertRegex(first, "^[0-9a-f]{8}$")
         self.assertEqual(self.hub.submit_script("print(1)", "/other", "/tmp/y.py")["id"], first)
         self.assertNotEqual(first, second)
-        with patch.object(uuid, "uuid4", side_effect=[Mock(hex=first + "0"), Mock(hex="fedcba0")]):
+        self.hub.decide_request(self.hub._pending_script(first)["id"], "approved")
+        accepted = self.hub.script_status(first)["script_id"]
+        self.assertRegex(accepted, "^[0-9a-f]{6}$")
+        with patch.object(uuid, "uuid4", side_effect=[Mock(hex=accepted + "0"), Mock(hex="fedcba0")]):
             self.assertEqual(self.hub._script_id(b"print(3)"), "fedcba")
 
     def test_other_programs_ask_once(self):
@@ -211,21 +217,69 @@ class HubTests(HubCase):
 
     def test_an_id_never_gets_other_code(self):
         self.accept()
-        old = self.submit("print('old')")
-        self.hub._requests[old]["script_id"] = ID  # as if recorded before a restart
-        self.hub.decide_request(old, "approved")
+        self.accept("print('old')")
         self.assertEqual(self.hub.fetch_script(ID), CODE)
         other = self.hub.submit_script("print('old')", "/root", "/tmp/x.py")
         self.assertEqual(other["status"], "accepted")
-        self.assertEqual(self.hub.fetch_script(other["id"]), "print('old')")
+        self.assertEqual(self.hub.fetch_script(other["script_id"]), "print('old')")
 
     def test_repeated_submission_gets_the_same_decision(self):
         req_id = self.submit()
-        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py")["status"], "pending")
+        review_id = self.hub.submit_script(CODE, "/root", "/tmp/x.py")["id"]
         self.assertEqual(len(self.hub._requests), 1)
         self.hub.decide_request(req_id, "denied", "Deletes too much.")
-        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"),
-                         {"id": ID, "status": "rejected", "reason": "Deletes too much."})
+        rejected = {"id": review_id, "status": "rejected", "reason": "Deletes too much.", "can_appeal": False}
+        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"), rejected)
+        self.assertEqual(self.hub.appeal_script(review_id, "Please."), rejected)
+
+    def review_denies(self, req_id, sub_index=None):
+        """The AI review rejects a script and the countdown applies it."""
+        job = self.hub.claim_review_job(wait=0)
+        verdict = {"decision": "reject", "explanation": "Prints.", "deny_reason": "Too broad."}
+        self.assertEqual(self.hub.submit_review_result(job["id"], {"lease": job["lease"], "result": verdict}), 200)
+        return self.hub.decide_request(req_id, "denied", "Too broad.", sub_index=sub_index, lazy=True)
+
+    def test_an_appeal_goes_straight_to_the_operator(self):
+        self.review_denies(self.submit())
+        status = self.hub.submit_script(CODE, "/root", "/tmp/x.py")
+        rid = status["id"]
+        self.assertEqual(status, {"id": rid, "status": "rejected", "reason": "Too broad.", "can_appeal": True})
+        for args in ((rid, ""), (rid, " "), (rid, None), (rid, "a" * 1001), (rid, "\0"), (ID, "x"), (None, "x")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.hub.appeal_script(*args)
+
+        for _ in range(2):  # repeating the call keeps waiting
+            self.assertEqual(self.hub.appeal_script(rid, "It is only\na test."), {"id": rid, "status": "pending"})
+        record, = self.hub.ui_state()["pending"]
+        self.assertEqual((record["python_script"], record["review"]), (CODE, None))
+        self.assertEqual(record["appeal"], {"justification": "It is only\na test.", "reason": "Too broad."})
+        self.assertIsNone(self.hub.claim_review_job(wait=0))
+
+        self.hub.decide_request(record["id"], "denied", "No.")
+        self.assertEqual(self.hub.appeal_script(rid, "Please."),
+                         {"id": rid, "status": "rejected", "reason": "No.", "can_appeal": False})
+        self.assertEqual(self.hub.ui_state()["pending"], [])
+
+    def test_inline_python_denied_by_the_review_can_be_appealed(self):
+        code = "a = 1\nb = 2\nc = 3\nprint(a)"
+        script = f"python3 -c '{code}'"
+        for command, sub_index in ((script, None), (f"cd /root && {script}", 1)):
+            with self.subTest(command=command):
+                reason = self.review_denies(self.request(command)["id"], sub_index)["decision"]["reason"]
+                rid = next(reversed(self.hub._reviews))
+                self.assertEqual(reason, f"Too broad. {APPEAL_HINT.format(review_id=rid)}")
+                self.assertEqual(self.hub.appeal_script(rid, "Needed.")["status"], "pending")
+                self.hub.decide_request(self.hub._pending_script(rid)["id"], "approved")
+                script_id = self.hub.appeal_script(rid, "Needed.")["script_id"]
+                self.assertEqual(self.request(f"python3 -I <(yscript get {script_id})")["status"], "approved")
+                self.assertEqual(self.hub.fetch_script(script_id), code)
+                self.assertTrue(self.hub.revoke_script(script_id))
+                decided = self.hub.decide_request(
+                    self.request(command)["id"], "denied", "No.", sub_index=sub_index)
+                self.assertEqual(decided["decision"]["reason"], "No.")
+        self.rules.add_rule(Rule(id="ask", kind="command_prefix", tool="run", prefix="python3 *", action="ask-deny"))
+        decided = self.review_denies(self.request(script)["id"])
+        self.assertEqual(decided["decision"]["reason"], "Too broad.")
 
     def test_rules_never_decide_a_submitted_script(self):
         self.rules.add_rule(Rule(id="all", kind="tool", tool="*"))
@@ -343,8 +397,9 @@ class EndToEndTests(HubCase):
         self.assertEqual(oct(self.socket.stat().st_mode & 0o777), "0o600")
         for decision, expected in (("denied", (1, "REJECTED: Too broad.\n")), ("approved", (0, "ACCEPTED."))):
             def decide():
-                while (record := self.hub._pending_script(self.script_id())) is None:
+                while not (pending := self.hub.ui_state()["pending"]):
                     time.sleep(0.01)
+                record, = pending
                 self.hub.decide_request(record["id"], decision, "Too broad." if decision == "denied" else "")
             self.script.write_text(CODE + f"# {decision}\n", encoding="utf-8")
             thread = threading.Thread(target=decide)
@@ -372,6 +427,25 @@ class EndToEndTests(HubCase):
         with patch.object(yscript, "socket_path", return_value=path):
             with self.assertRaisesRegex(yscript.YscriptError, "Yolodesk is unreachable"):
                 yscript.ask_agent({"op": "get", "id": ID})
+
+    def test_appeal_through_the_agent(self):
+        req_id = self.submit()
+        self.hub._requests[req_id]["review"] = {"status": "done", "decision": "denied", "deny_reason": "Too broad."}
+        self.hub.decide_request(req_id, "denied", "Too broad.", lazy=True)
+        status, output = self.yscript("review", str(self.script))
+        rid, = self.hub._reviews
+        self.assertEqual((status, output), (1, f"REJECTED: Too broad.\n{APPEAL_HINT.format(review_id=rid)}\n"))
+        self.assertEqual(self.request(f"yscript appeal {rid} 'It is needed.'")["status"], "approved")
+        status, output = self.yscript("get", rid)
+        self.assertEqual(status, 1)
+        self.assertIn("invalid ID", output)
+        with patch.object(yscript, "WAIT_SECONDS", 0):
+            self.assertTrue(self.yscript("appeal", rid, "Needed.")[1].startswith("PENDING."))
+        self.hub.decide_request(self.hub._pending_script(rid)["id"], "approved")
+        self.assertIn(f"python3 -I <(yscript get {ID})", self.yscript("appeal", rid, "Needed.")[1])
+        for args in ((), ("appeal", rid), ("appeal",), ("get", rid, "x"), ("other", "x")):
+            with self.subTest(args=args):
+                self.assertEqual(self.yscript(*args), (2, ""))
 
     def script_id(self):
         return self.hub._script_ids.get(sha256(self.script.read_bytes()).digest(), "")

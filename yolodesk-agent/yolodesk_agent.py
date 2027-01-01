@@ -301,7 +301,9 @@ def work_attachments(base_url, credentials):
 def relay_yscript(base_url, credentials, request):
     """Pass one request of the local `yscript` command on to Yolodesk."""
     op = request.get("op") if isinstance(request, dict) else None
-    fields = {"review": ("code", "cwd", "path"), "status": ("id", "wait"), "get": ("id",)}.get(op)
+    fields = {
+        "review": ("code", "cwd", "path"), "appeal": ("id", "justification"), "status": ("id", "wait"), "get": ("id",),
+    }.get(op)
     if fields is None:
         return {"error": "Unknown request"}
     try:

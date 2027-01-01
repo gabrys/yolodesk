@@ -113,6 +113,21 @@ class UiTest(unittest.TestCase):
         self.browser.evaluate("document.querySelector('.filter-clear').click()")
         cards(3, "the cleared filters")
 
+    def test_appeal_waits_for_a_person(self) -> None:
+        verdict = {"decision": "denied", "explanation": "Prints.", "deny_reason": "Too <b>broad</b>."}
+        with mock.patch("yolodesk_server.approvals.run_python_review", return_value=verdict):
+            review_id = self.hub.submit_script("print(1)", "/root", "/tmp/x.py")["id"]
+            request = self.hub._pending_script(review_id)["id"]
+            wait_for(lambda: self.hub.get_request(request)["review"]["status"] == "done", timeout=10, what="the review")
+        self.hub.decide_request(request, "denied", verdict["deny_reason"], lazy=True)
+        self.hub.appeal_script(review_id, "Needed for the report.")
+        self.browser.open(self.url + "/history")
+        text = wait_for(lambda: self.browser.evaluate(
+            "document.querySelector('#queue-content .queue-request')?.textContent"), timeout=10, what="the card")
+        self.assertIn("Rejected before the appeal: Too <b>broad</b>.", text)
+        self.assertIn("Needed for the report.", text)
+        self.assertIsNone(self.browser.evaluate("autoCurrent"))
+
     def test_vm_settings_form(self) -> None:
         saved = {"cpus": 4, "ram_gb": 40, "system_disk_gb": 100, "data_disk_gb": 120,
                  "install_agents": ["codex", "openrouter"]}

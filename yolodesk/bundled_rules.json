@@ -289,5 +289,6 @@
   {"id": "bundled-env-pythonunbuffered", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "PYTHONUNBUFFERED=*"},
 
   {"id": "bundled-yscript-review", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "yscript review *"},
+  {"id": "bundled-yscript-appeal", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "yscript appeal *"},
   {"id": "bundled-yscript-python", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -I <yscript>"}
 ]

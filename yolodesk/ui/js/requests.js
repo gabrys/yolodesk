@@ -106,12 +106,13 @@ function renderCallBody(req, target, key, meta = '') {
   const command = `<pre class="call-cmd">${markParents(linkScripts(esc(info.text)))}</pre>`;
   // Inline code is part of the command; the code of a submitted script is not, so show both.
   const python = isPython(target);
-  const body = (!python || target.script_id ? command : '') + (python ? renderPythonScript(target.python_script) : '');
+  const body = (!python || target.tool === 'yscript' ? command : '') + (python ? renderPythonScript(target.python_script) : '');
+  const rejected = target.appeal ? `<div class="meta">Rejected before the appeal: ${esc(target.appeal.reason)}</div>` : '';
   const buttons = [python
     ? copyBtn(key + '-py', 'Copy script', target.python_script)
     : copyBtn(key + '-cmd', info.copyLabel, info.copyText)];
   if (target !== req) buttons.push(copyBtn(key + '-full', 'Copy full command', formatArgs(req)));
-  return body + `<div class="copy-bar">${buttons.join('')}${meta ? `<div class="meta copy-meta">${meta}</div>` : ''}</div>`;
+  return rejected + body + `<div class="copy-bar">${buttons.join('')}${meta ? `<div class="meta copy-meta">${meta}</div>` : ''}</div>`;
 }
 
 // Texts behind the copy buttons, by key, so they stay out of the HTML attributes.

@@ -175,6 +175,11 @@ class ApprovalsApi(ApiHandler):
             normalize_agent_hostname(payload.get("hostname"), default=None),
         ))
 
+    @route("POST", "/api/agent/v1/scripts/appeal")
+    def _appeal_script(self) -> None:
+        payload = self._read_agent_json()
+        self._send_json(HTTPStatus.OK, self.hub.appeal_script(payload.get("id"), payload.get("justification")))
+
     @route("POST", "/api/agent/v1/scripts/status")
     def _script_status(self) -> None:
         payload = self._read_agent_json()
