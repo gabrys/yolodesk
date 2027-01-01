@@ -111,6 +111,8 @@
   {"id": "bundled-git-workdir-rebase", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <workdir>/* rebase *"},
   {"id": "bundled-git-workdir-rebase-x", "kind": "command_prefix", "tool": "run", "action": "ask-deny", "prefix": "git -C <workdir>/* rebase * -x* *", "reason": "git rebase --exec runs another command after each commit. Rebase without it, then run the command separately."},
   {"id": "bundled-git-workdir-rebase-exec", "kind": "command_prefix", "tool": "run", "action": "ask-deny", "prefix": "git -C <workdir>/* rebase * --ex* *", "reason": "git rebase --exec runs another command after each commit. Rebase without it, then run the command separately."},
+  {"id": "bundled-git-workdir-worktree-remove", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <workdir>/* worktree remove <workdir>/*"},
+  {"id": "bundled-git-gitdir-worktree-remove", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <gitdir> worktree remove <workdir>/*"},
   {"id": "bundled-git-gitdir-merge-ff-only", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "git -C <gitdir> merge --ff-only *"},
 
   {"id": "bundled-gh-pr-view", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "gh pr view *"},
