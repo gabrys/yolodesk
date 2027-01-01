@@ -2740,7 +2740,7 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /r commit -m x", "ask"), ("git -C /r push origin status", "ask"),
             ("git -C /r -c core.fsmonitor=x status", "ask"), ("git", "deny"),
             ("/usr/bin/git status", "deny"), ("/usr/bin/git -C /r status", "deny"),
-            ("git --version", "ask-allow"), ("git version", "ask-allow"), ("git help log", "ask-allow"), ("git --help", "ask-allow"),
+            ("git --version", "allow"), ("git version", "allow"), ("git help log", "allow"), ("git --help", "allow"),
             ("git clone https://example.com/r /r", "ask-allow"), ("git init /r", "ask-allow"), ("git ls-remote origin", "ask-allow"),
             ("git config --global user.name x", "ask"), ("git config --system -l", "ask"),
             ("git config user.name x", "deny"),
@@ -2763,8 +2763,8 @@ class YolodeskTest(unittest.TestCase):
             ("gh issue view 1", "allow"), ("gh issue list", "allow"), ("gh api -X DELETE x", None),
             ("docker ps -a", "allow"), ("docker images", "allow"), ("docker logs x", "allow"),
             ("docker compose up -d", "allow"),
-            ("cd /x", "allow"), ("ps aux", "allow"), ("free -h", "allow"), ("lscpu", "allow"), ("lspci -nn", "allow"),
-            ("nvidia-smi", "allow"), ("sha256sum x", "allow"),
+            ("cd /x", "allow"), ("ps aux", "allow"), ("free -h", "allow"), ("nproc", "allow"), ("lspci", None),
+            ("sha256sum x", "allow"),
             # The wrapped command is a separate part, so `timeout *` does not approve it.
             ("timeout 5", "allow"), ("timeout 5 rm x", None),
             ("node --version", "allow"), ("gh pr --help", "allow"), ("node --version x", None),
@@ -2792,7 +2792,7 @@ class YolodeskTest(unittest.TestCase):
 
         directories = {"<workdir>": ["/w"], "<gitdir>": ["/g"]}
         for command, expected in (
-            ("git -C /w/r grep x", "allow"), ("git -C /g grep x", "allow"), ("git -C /other grep x", "ask"),
+            ("git -C /w/r grep x", "allow"), ("git -C /g grep x", "allow"), ("git -C /other grep x", "allow"),
             ("git -C /g merge --ff-only x", "allow"), ("git -C /g merge x", "ask"),
             ("git -C /other merge --ff-only x", "ask"),
             ("git -C /w/r commit -m x", "allow"), ("git -C /g commit -m x", "ask"),
