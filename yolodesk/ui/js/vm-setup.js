@@ -16,6 +16,7 @@ let vmTabEntered = false; // Until the first status after entering the VM tab.
 let vmLogsExpanded = false;
 let vmSettingsDirty = false;
 let vmSettingsSignature = '';
+let vmSettingsInitial = ''; // The form in the VM tab before any changes.
 let vmGitDirty = false;
 let vmBusy = false;
 // "start" / "stop" right after a click: the power button shows Starting / Stopping, disabled.
@@ -62,7 +63,7 @@ let vmSetupRenderSignature = '';
 function setVmSetupRam(value) {
   vmSetupRamGb = Number(value);
   vmSetupRamChosen = true;
-  vmSettingsDirty = true;
+  updateVmSettingsDirty();
   const output = document.getElementById('setup-ram-value');
   const overHalfHost = vmSetupRamOverHalfHost();
   if (output) {
@@ -124,14 +125,14 @@ function vmSetupRamOverHalfHost() {
 }
 
 function setVmSetupAgent(agent, enabled) {
-  vmSettingsDirty = true;
   if (enabled) vmSetupAgents.add(agent);
   else vmSetupAgents.delete(agent);
+  updateVmSettingsDirty();
 }
 
 function setVmSetupSize(id, value) {
-  vmSettingsDirty = true;
   vmSetupSizes[id] = Number(value);
+  updateVmSettingsDirty();
   const output = document.getElementById(`setup-${id}-value`);
   if (output) output.textContent = vmSetupSizeText(VM_SIZE_FIELDS.find(field => field.id === id));
 }
@@ -165,6 +166,13 @@ function vmSetupSettings() {
     ram_gb: vmSetupRamGb,
     install_agents: VM_SETUP_AGENTS.filter(vmSetupAgentChosen).map(agent => agent.id),
   };
+}
+
+// Changing a setting back counts as no change.
+function updateVmSettingsDirty() {
+  vmSettingsDirty = JSON.stringify(vmSetupSettings()) !== vmSettingsInitial;
+  const button = document.getElementById('vm-settings-save');
+  if (button) button.disabled = !vmSettingsDirty;
 }
 
 // Size and agents of the VM, in the first-use setup and in the VM tab. Disks can only grow.

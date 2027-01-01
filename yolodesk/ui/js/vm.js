@@ -46,10 +46,11 @@ function updateVmSettings() {
   vmSetupSizes = sizes;
   vmSetupRamChosen = true;
   vmSetupAgents = new Set(install_agents);
+  vmSettingsInitial = JSON.stringify(vmSetupSettings());
   root.innerHTML = `
     ${vmOptionsHtml(Math.max(vmSetupRamMax(), vmSetupRamGb))}
     <p class="meta">Changes apply when the VM next starts. Disks can only be made bigger. Agents you clear are uninstalled then, but keep their logins and sessions in case you add them back.</p>
-    <div class="vm-actions"><button type="button" class="approve" onclick="saveVmSettings()">Save settings</button></div>`;
+    <div class="vm-actions"><button id="vm-settings-save" type="button" class="approve" onclick="saveVmSettings()" disabled>Save settings</button></div>`;
 }
 
 async function saveVmSettings() {

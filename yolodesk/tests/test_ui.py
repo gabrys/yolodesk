@@ -174,6 +174,7 @@ class UiTest(unittest.TestCase):
                     sparse: root.textContent.includes("Disks are sparse"),
                     agents: [...root.querySelectorAll("input:checked")].map(box => box.id),
                     message: document.getElementById("vm-msg").textContent,
+                    can_save: !document.getElementById("vm-settings-save").disabled,
                 };
             })()""")
 
@@ -181,8 +182,13 @@ class UiTest(unittest.TestCase):
         self.assertEqual(view, {
             "sizes": [4, 40, 100, 120], "labels": ["4", "100 GB", "120 GB"], "max_cpus": 8, "min_disk": 100,
             "sparse": True, "agents": ["setup-agent-codex", "setup-pi", "setup-agent-openrouter"],
-            "message": "",
+            "message": "", "can_save": False,
         })
+        # Changing a setting and then changing it back leaves nothing to save.
+        for box in ("setup-agent-nope", "setup-agent-codex"):
+            for can_save in (True, False):
+                self.browser.evaluate(f"document.getElementById({json.dumps(box)}).click()")
+                self.assertEqual(form()["can_save"], can_save)
 
         def openrouter() -> list:
             return self.browser.evaluate("""[
@@ -208,9 +214,11 @@ class UiTest(unittest.TestCase):
         view = form()
         self.assertEqual(view["sizes"], [6, 12, 100, 200])
         self.assertEqual(view["labels"], ["6", "100 GB", "200 GB"])
+        self.assertTrue(view["can_save"])
         self.browser.click("#vm-settings button", "Save settings")
         view = wait_for(lambda: (now := form()) and now["message"] and now, timeout=10, what="the settings to be saved")
         self.assertEqual(view["message"], "Settings saved. Restart the VM to apply them.")
+        self.assertFalse(view["can_save"])
         self.assertEqual(view["sizes"], [6, 12, 100, 200])
         self.assertEqual(saved, {"cpus": 6, "ram_gb": 12, "system_disk_gb": 100, "data_disk_gb": 200,
                                  "install_agents": ["codex", "nope"]})
