@@ -617,17 +617,103 @@ class UiTest(unittest.TestCase):
                 const byElement = new Map([...sessionGridState.tiles.values()].map(t => [t.el, t.session.name]));
                 orders.push([...grid.querySelectorAll(".session-grid-tile")].map(el => byElement.get(el)).join(" "));
             };
-            show([], [live("a", 10), live("b", 20)]);
-            show([starting("c")], [live("a", 10), live("b", 20)]);
+            show([], [live("1", 10), live("2", 20)]);
+            show([starting("c")], [live("1", 10), live("2", 20)]);
             // Reported now, and less recently active than the others: it keeps its place.
-            show([], [live("a", 10), live("b", 5), { ...live("c", 30), launch_id: "c" }]);
-            show([starting("e"), starting("d")], [live("a", 10), live("b", 5), live("c", 30)]);
-            show([starting("e")], [live("a", 10), live("c", 30)]);
+            show([], [live("1", 10), live("2", 5), { ...live("3", 30), launch_id: "c" }]);
+            show([starting("e"), starting("d")], [live("1", 10), live("2", 5), live("3", 30)]);
+            // The last one started comes up first.
+            show([starting("d")], [live("1", 10), live("3", 30), { ...live("4", 40), launch_id: "e" }]);
             stopSessionsGrid();
             grid.remove();
             return orders;
         })()""")
-        self.assertEqual(orders, ["a b", "c a b", "c a b", "e d c a b", "e c a"])
+        self.assertEqual(orders, ["2 1", "c 2 1", "3 2 1", "e d 3 2 1", "d 4 3 1"])
+
+    def test_active_sessions_are_listed_newest_first_whatever_their_activity(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        order = self.browser.evaluate("""(() => {
+            window.fetch = () => new Promise(() => {});  // no poll replaces the state below
+            const now = Date.now() / 1000;
+            const live = (pane, activity, age) => ({ runtime: "claude", session_id: pane, name: pane, cwd: "~/x",
+                metadata: {}, status: "", hostname: "vm", tmux_pane: "123:%" + pane, activity, updated_at: now - age });
+            sessionReport = { reported_at: now, sessions: [
+                live("2", "ready", 1), live("10", "ready", 50), live("3", "working", 2), live("9", "working", 40),
+                live("4", "waiting_for_input", 30), live("5", "waiting_for_approval", 60)] };
+            pendingSessions = [{ id: "new", action: "start", runtime: "claude", name: "new", cwd: "~/x", metadata: {},
+                session_id: null, tmux_pane: null, created_at: now * 1000, pending: true }];
+            const list = document.createElement("div");
+            list.innerHTML = renderSessions();
+            return [...list.querySelectorAll(".session-section:first-child .session-name")]
+                .map(el => el.textContent).join(" ");
+        })()""")
+        self.assertEqual(order, "new 10 9 5 4 3 2")
+
+    def test_enter_alone_shows_the_session_as_working_until_reports_catch_up(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        self.browser.evaluate("""(() => {
+            const frame = { target: "t", screen: "", cols: 80, rows: 24 };
+            window.sent = [];
+            window.fetch = (url, options) => {
+                if (url !== "/api/ui/sessions/input") return new Promise(() => {});
+                window.sent.push(JSON.parse(options.body));
+                return Promise.resolve({ ok: true, json: async () => frame });
+            };
+            const now = Date.now() / 1000;
+            window.live = { runtime: "claude", session_id: "a", name: "a", cwd: "~/x", metadata: {}, status: "",
+                hostname: "vm", tmux_pane: "123:%1", activity: "waiting_for_input", updated_at: now };
+            sessionReport = { reported_at: now, sessions: [live] };
+            latestSessionReportAt = now;
+            openSessionPane(live, false);
+            selectedSession.frame = frame;
+        })()""")
+        shown = "document.querySelector('#session-terminal-title .session-status-bullet')?.title"
+        self.assertEqual(self.browser.evaluate(shown), "Waiting for input")
+        self.browser.evaluate("void sendSessionInput({ key: 'Down' })")
+        wait_for(lambda: self.browser.evaluate("sent.length === 1 && !selectedSession.sending"),
+                 timeout=10, what="the key")
+        self.assertEqual(self.browser.evaluate("sessionActivityState(live)"), "waiting_for_input")
+        self.browser.evaluate("void sendSessionInput({ text: '' })")
+        wait_for(lambda: self.browser.evaluate(shown) == "Working", timeout=10, what="the working status")
+        # The first newer report may be from a scan before Enter.
+        states = self.browser.evaluate("""[1, 2].map(age => {
+            expirePromptActivity({ reported_at: latestSessionReportAt + age, sessions: [live] });
+            return sessionActivityState(live);
+        })""")
+        self.assertEqual(states, ["working", "waiting_for_input"])
+
+    def test_closed_session_is_deleted_from_its_menu(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        icons = self.browser.evaluate("""(() => {
+            window.sent = [];
+            window.fetch = (url, options) => {
+                if (options?.body) window.sent.push(JSON.parse(options.body));
+                return new Promise(() => {});
+            };
+            const now = Date.now() / 1000;
+            sessionReport = { reported_at: now, sessions: [{ runtime: "claude", session_id: "a", name: "Old work",
+                cwd: "~/x", metadata: {}, status: "", hostname: "vm", updated_at: now }] };
+            render();
+            const icon = () => document.querySelector(".session-delete-toggle svg rect") ? "checkbox" : "trash";
+            const icons = [icon()];
+            setSessionDeleteMode(true);
+            icons.push(icon());
+            setSessionDeleteMode(false);
+            return icons;
+        })()""")
+        self.assertEqual(icons, ["checkbox", "trash"])
+        self.browser.click("#sessions-closed .session-overflow-toggle", "")
+        self.browser.click("#sessions-closed .session-overflow-menu button", "Delete")
+        request = self.browser.evaluate("sent.find(r => r.action)")
+        request.pop("id")
+        self.assertEqual(request, {"action": "delete_recent", "runtime": "claude", "session_id": "a"})
+        self.assertIn("Deleting…", self.browser.evaluate("document.getElementById('sessions-closed').textContent"))
 
     def test_closed_session_of_a_removed_agent_can_only_be_continued(self) -> None:
         usage = UsageCache()

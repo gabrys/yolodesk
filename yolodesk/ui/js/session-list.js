@@ -1,12 +1,17 @@
+// Active sessions are listed from the last one started or reopened. tmux numbers panes in the
+// order they open, so unlike the status or the last activity, this never changes while they run.
+function sessionPaneNumber(session) {
+  return Number(session.tmux_pane.split('%')[1]) || 0;
+}
+
 function getActiveLiveSessions(applyProjectFilter = true) {
   if (!sessionReport || sessionReport.error || !sessionReport.reported_at) return [];
   const liveReport = Date.now() - sessionReport.reported_at * 1000 < 120000;
   if (!liveReport) return [];
-  const ready = s => sessionActivityState(s) === 'ready' ? 1 : 0;
   return sessionReport.sessions
     .filter(s => !isReviewSession(s) && s.tmux_pane && !closingSessionFor(s)
       && (!applyProjectFilter || matchesSessionProjectFilter(s)))
-    .sort((a, b) => ready(a) - ready(b) || b.updated_at - a.updated_at);
+    .sort((a, b) => sessionPaneNumber(b) - sessionPaneNumber(a));
 }
 
 // With the preview on, it shows the live and starting sessions, so they get no cards here.

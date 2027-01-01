@@ -43,7 +43,7 @@ function renderSessionTime(activity) {
   return `<time datetime="${new Date(activity).toISOString()}" title="${esc(fmtDateTime(activity))}">${esc(fmtHumanTime(activity))}</time>`;
 }
 
-// Delete mode: the trash button in the Closed Sessions header turns it on, cards
+// Delete mode: the checkbox button in the Closed Sessions header turns it on, cards
 // then toggle selection, and "Delete (N)" deletes every selected session at once.
 let sessionDeleteMode = false;
 const sessionsToDelete = new Set();
@@ -223,15 +223,19 @@ function renderSessionCardActions(s, mode, primaryBtnHtml, disabled) {
   const inlineBtn = `<button type="button" class="ghost session-continue-inline"
     data-session-id="${esc(s.session_id)}" data-runtime="${esc(s.runtime)}" data-fork-mode="${mode}"
     onclick="continueOrForkSession(this, event)" ${disabledAttr}>${label}</button>`;
-  const overflowMenu = `<div class="session-overflow">
+  const deleteItem = mode === 'continue' ? `<button type="button" role="menuitem" class="text-danger"
+        data-session-id="${esc(s.session_id)}" data-runtime="${esc(s.runtime)}"
+        onclick="closeSessionOverflow(); launchSession({action: 'delete_recent', runtime: this.dataset.runtime, session_id: this.dataset.sessionId})">Delete</button>` : '';
+  const overflowMenu = `<div class="session-overflow${deleteItem ? ' session-overflow-wide' : ''}">
     <button type="button" class="ghost icon-btn session-overflow-toggle"
       data-overflow-key="${esc(overflowKey)}" aria-haspopup="menu" aria-expanded="${menuOpen}"
       aria-label="More session actions" title="More actions"
       onclick="toggleSessionOverflow(this, event)" ${disabledAttr}>${ICON_MORE}</button>
     <div class="session-overflow-menu" role="menu"${menuOpen ? '' : ' hidden'}>
-      <button type="button" role="menuitem"
+      <button type="button" role="menuitem" class="session-continue-item"
         data-session-id="${esc(s.session_id)}" data-runtime="${esc(s.runtime)}" data-fork-mode="${mode}"
         onclick="continueOrForkSession(this, event)">${label}</button>
+      ${deleteItem}
     </div>
   </div>`;
   return `<div class="session-action session-card-actions">${inlineBtn}${primaryBtnHtml}${overflowMenu}</div>`;
@@ -300,9 +304,9 @@ function renderSessionDeleteControls(sessions) {
   // With nothing to delete, an invisible stand-in keeps the header as tall as with the button.
   if (!sessionDeleteMode && !deletable.size) {
     return `<button type="button" class="ghost icon-btn session-delete-toggle" style="visibility:hidden"
-    disabled tabindex="-1" aria-hidden="true">${ICON_TRASH}</button>`;
+    disabled tabindex="-1" aria-hidden="true">${ICON_CHECKBOX}</button>`;
   }
-  // The trash button enters delete mode and turns red; clicked again it deletes the
+  // The checkbox button enters delete mode and turns into a red trash, which deletes the
   // selected sessions, or leaves delete mode when nothing is selected.
   const count = sessionsToDelete.size;
   const [cls, action, label] = !sessionDeleteMode
@@ -311,7 +315,7 @@ function renderSessionDeleteControls(sessions) {
       ? ['del-btn', 'deleteSelectedSessions()', `Delete ${count} selected session${count === 1 ? '' : 's'}`]
       : ['del-btn', 'setSessionDeleteMode(false)', 'Cancel deleting'];
   return `<button type="button" class="${cls} icon-btn session-delete-toggle" onclick="${action}"
-    title="${esc(label)}" aria-label="${esc(label)}">${ICON_TRASH}</button>`;
+    title="${esc(label)}" aria-label="${esc(label)}">${sessionDeleteMode ? ICON_TRASH : ICON_CHECKBOX}</button>`;
 }
 
 function canDeleteClosedSession(s) {

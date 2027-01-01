@@ -243,17 +243,13 @@ function renderSessionsGrid(gridEl) {
     const [oldKey, tile] = handoff;
     gridState.tiles.delete(oldKey);
     gridState.tiles.set(s.tmux_pane, tile);
-    gridState.order = gridState.order.map(key => key === oldKey ? s.tmux_pane : key);
     tile.pane = s.tmux_pane;
     tile.pending = false;
     tile.statusEl.textContent = 'Loading preview…';
     added = true;
   }
-  // Put new tiles first, like the session list; existing ones keep their relative order while watching.
-  const nextOrder = [
-    ...[...byKey.keys()].filter(key => !gridState.order.includes(key)),
-    ...gridState.order.filter(key => byKey.has(key)),
-  ];
+  // The same order as in the session list.
+  const nextOrder = [...byKey.keys()];
   for (const [key, tile] of [...gridState.tiles.entries()]) {
     if (!byKey.has(key)) {
       tile.resizeObserver?.disconnect();
@@ -308,8 +304,9 @@ function renderSessionsGrid(gridEl) {
         headMarkup: '',
       };
       gridState.tiles.set(key, tile);
-      body.insertBefore(article, body.children[index] || null);
     }
+    // Only a tile out of place moves, e.g. when sessions come up in another order than started.
+    if (body.children[index] !== tile.el) body.insertBefore(tile.el, body.children[index] || null);
     tile.session = session;
     updateGridTileHeader(tile, session);
   }

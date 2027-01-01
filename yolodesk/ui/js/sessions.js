@@ -1,6 +1,6 @@
 let sessionReport;
 let latestSessionReportAt = 0;
-// Panes just sent a prompt, shown as working until agent reports catch up:
+// Panes just sent a prompt or Enter, shown as working until agent reports catch up:
 // `${runtime}/${pane}` -> { sessionId, at, reports }.
 const sessionPromptActivity = new Map();
 const PROMPT_ACTIVITY_TTL = 2 * 60 * 1000;

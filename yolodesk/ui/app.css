@@ -367,6 +367,11 @@
     .session-continue-inline { display: none; }
     .session-overflow:not([hidden]) { display: inline-flex; }
   }
+  /* Delete is only in the menu of closed sessions, so wide screens show it too, without the inline Continue in… */
+  .session-overflow-wide { display: inline-flex; }
+  @media (min-width: 641px) {
+    .session-overflow-wide .session-continue-item { display: none; }
+  }
   button.session-action, .session-action > button, .session-overflow-toggle { line-height: 16px; min-height: var(--session-action-height); }
   .session-trash-icon {
     display: block; width: 15px; height: 15px; fill: none;

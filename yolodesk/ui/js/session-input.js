@@ -156,14 +156,14 @@ async function sendSessionInput(action) {
     if (selectedSession !== selection) return;
     if (!response.ok) throw new Error(result.error);
     if (!key) {
-      if (action.text?.trim()) {
-        markSessionPrompted(selection.runtime, selection.pane, selection.sessionId || '');
-      }
+      // Text is sent with Enter; Enter alone may answer a question, which also starts work.
+      markSessionPrompted(selection.runtime, selection.pane, selection.sessionId || '');
       field.value = '';
       resizeSessionInput(field);
     }
     status.textContent = '';
     renderSessionFrame(selection, result, true);
+    if (!key) render();
   } catch (error) {
     selection.pendingKeys.length = 0;
     if (selectedSession === selection) status.textContent = error.message;
