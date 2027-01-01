@@ -894,16 +894,36 @@ class UiTest(unittest.TestCase):
         self.browser.call("Input.insertText", text="two")
         self.assertEqual(self.browser.evaluate("document.getElementById('session-input').value"), "one\ntwo")
         self.assertEqual(self.browser.evaluate("sent.length"), 0)
-        # The text, the file button and the send button are side by side.
+        # The file button and the send button are side by side in the corner.
         self.assertTrue(self.browser.evaluate("""(() => {
-            const field = document.getElementById("session-input");
             const [file, send] = [".session-file-btn", ".session-send-btn"]
                 .map(name => document.querySelector(".session-input " + name).getBoundingClientRect());
-            const box = field.getBoundingClientRect();
-            return box.right - parseFloat(getComputedStyle(field).paddingRight) <= file.left
-                && file.right <= send.left && send.right <= box.right
+            const box = document.getElementById("session-input").getBoundingClientRect();
+            return file.right <= send.left && send.right <= box.right
                 && file.top === send.top && send.top >= box.top && send.bottom <= box.bottom;
         })()"""))
+        # Only a single line and scrolled text stay beside the buttons. Other text takes the full width,
+        # and the buttons get a row of their own when its last line would reach them.
+        layouts = self.browser.evaluate("""(() => {
+            const field = document.getElementById("session-input");
+            const layout = text => {
+                field.value = text;
+                resizeSessionInput(field);
+                const style = getComputedStyle(field);
+                return [style.paddingRight, style.paddingBottom, field.offsetHeight,
+                    field.scrollHeight > field.clientHeight];
+            };
+            let long = "one\\nx";
+            while (layout(long)[1] === "12px" && long.length < 1000) long += " x";
+            const layouts = [layout("one"), layout("one\\ntwo"), layout(long), layout(long + "\\ntwo"),
+                layout("one\\n".repeat(50))];
+            layouts[4].splice(2, 1);  // depends on the window's height
+            layout("one\\ntwo");
+            return layouts;
+        })()""")
+        self.assertEqual(layouts, [
+            ["69px", "8px", 38, False], ["8px", "12px", 62, False], ["8px", "32px", 82, False],
+            ["8px", "12px", 82, False], ["69px", "8px", True]])
         box = self.browser.evaluate(
             f"(r => ({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }}))({button}.getBoundingClientRect())")
         for event in ("mousePressed", "mouseReleased"):

@@ -61,6 +61,7 @@ function renderSessionsView(app) {
         <div class="session-terminal-content"></div>
       </section>`;
     initNewSessionForm();
+    promptResizeObserver.observe(document.getElementById('new-session-prompt'));
   }
   const overlayOpen = Boolean(selectedSession);
   document.getElementById('session-launch').hidden = overlayOpen;
@@ -199,6 +200,7 @@ function renderSessionsView(app) {
         </form>
         ${renderMessageFiles('session-input')}`;
     updateFileButtons();
+    promptResizeObserver.observe(document.getElementById('session-input'));
     const draft = takeSessionDraft(selectedSession);
     if (draft) fillMessage(document.getElementById('session-input'), draft);
     document.getElementById('session-terminal-close').focus({ preventScroll: true });

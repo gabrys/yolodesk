@@ -409,13 +409,53 @@ function reattachClosedSelection(selection, pane, hostname, prompted) {
   refreshSessionPreview(selection);
 }
 
+// A new width, as after rotating a phone, wraps the text differently.
+const promptResizeObserver = new ResizeObserver(entries => requestAnimationFrame(() => {
+  for (const { target } of entries) if (target.isConnected) resizeSessionInput(target);
+}));
+
+// Fits the height to the text. The stylesheet's right padding keeps every line clear of the buttons in
+// the bottom right corner; longer text takes the full width instead, with room for them only at the end.
 function resizeSessionInput(field) {
-  // An empty field's scrollHeight counts its wrapped placeholder (hidden on phones, squeezed by the keys).
-  if (!field.value) {
-    field.style.height = '';
-    return;
+  // Back to the stylesheet's padding, which also fits an empty field: its placeholder has other buttons.
+  field.style.height = field.style.paddingRight = field.style.paddingBottom = '';
+  // A hidden field has no width to wrap at; the observer calls again once it is shown.
+  if (!field.value || !field.offsetWidth) return;
+  const style = getComputedStyle(field);
+  const px = name => parseFloat(style[name]);
+  const border = px('borderTopWidth') + px('borderBottomWidth');
+  const fullWidth = field.offsetWidth - px('borderLeftWidth') - px('borderRightWidth') - 2 * px('paddingLeft');
+  const buttonsWidth = px('paddingRight') - px('paddingLeft');
+
+  // A textarea does not tell where its last line ends, so a copy of the text is measured.
+  const copy = document.createElement('div');
+  copy.style.cssText = 'position: absolute; visibility: hidden; white-space: pre-wrap; overflow-wrap: break-word;';
+  for (const name of ['font', 'lineHeight', 'letterSpacing', 'tabSize']) copy.style[name] = style[name];
+  const end = document.createElement('span');
+  end.style.display = 'inline-block';
+  copy.append(field.value, end);
+  const textHeight = (width, endWidth) => {
+    copy.style.width = width + 'px';
+    end.style.width = endWidth + 'px';
+    return copy.getBoundingClientRect().height;
+  };
+  document.body.append(copy);
+  const narrow = textHeight(fullWidth - buttonsWidth, 0);
+  const wide = textHeight(fullWidth, 0);
+  const buttonsFit = textHeight(fullWidth, buttonsWidth) === wide;
+  copy.remove();
+
+  let height = narrow + px('paddingTop') + px('paddingBottom') + border;
+  if (narrow > 1.5 * px('lineHeight')) {
+    // The buttons are taller than a line: 12px keeps them off the line above, 32px puts them below the text.
+    const paddingBottom = buttonsFit ? 12 : 32;
+    const wideHeight = wide + px('paddingTop') + paddingBottom + border;
+    // Scrolled text would pass under the buttons, so there it stays narrow.
+    if (!(wideHeight > px('maxHeight'))) {
+      height = wideHeight;
+      field.style.paddingRight = style.paddingLeft;
+      field.style.paddingBottom = paddingBottom + 'px';
+    }
   }
-  field.style.height = 'auto';
-  const border = field.offsetHeight - field.clientHeight;
-  field.style.height = (field.scrollHeight + border) + 'px';
+  field.style.height = height + 'px';
 }

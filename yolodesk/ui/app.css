@@ -777,7 +777,8 @@
   .session-input .session-send-btn { right: 11px; bottom: 11px; }
   .session-send-btn svg { width: 21px; height: 21px; fill: currentColor; }
   .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-send-btn { display: inline-flex; }
-  .session-prompt:is(:not(:placeholder-shown), .has-files):enabled:has(~ .session-send-btn) { padding-right: 69px; }
+  /* Also while disabled: resizeSessionInput measures a draft before its field is enabled. */
+  .session-prompt:is(:not(:placeholder-shown), .has-files):has(~ .session-send-btn) { padding-right: 69px; }
   .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 33px; }
   .session-input .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 39px; }
   .session-prompt::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
