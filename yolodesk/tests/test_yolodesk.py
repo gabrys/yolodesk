@@ -38,6 +38,7 @@ from yolodesk_server.shell import (
     _command_matches_prefix,
     _match_token_wildcard,
     command_tokens_and_prefixes,
+    exact_command_pattern,
     extract_python_c_script,
     parse_shell_command,
 )
@@ -3227,6 +3228,21 @@ class YolodeskTest(unittest.TestCase):
         self.hub.decide_request(request["id"], "approved", allow_always="prefix", prefix=text)
         self.assertEqual(self._scoped_request("zed /ro/y", "s2", "alpha")["status"], "approved")
         self.assertEqual(self._scoped_request("zed /ro/y", "s2", "beta")["status"], "pending")
+
+    def test_numbers_are_offered_as_num_token(self) -> None:
+        for command, tokens, text in (
+            ("head -n 20 x", ["head", "-n", "<num>", "x"], "head -n <num> x"),
+            ("zed 1 -5 5M a1 7", ["zed", "<num>", "-5", "5M", "a1", "<num>"], "zed <num> -5 5M a1 <num>"),
+            ("42 x", ["42", "x"], "42 x"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(command_tokens_and_prefixes(command)[0], tokens)
+                self.assertEqual(exact_command_pattern(command), text)
+        request = self._scoped_request("zed 12 x", "s1")
+        self.assertEqual(request["command_prefixes"], ["zed *", "zed <num> *", "zed <num> x *"])
+        self.hub.decide_request(request["id"], "approved", allow_always="prefix", prefix=request["command_prefixes"][1])
+        self.assertEqual(self._scoped_request("zed 13 y", "s1")["status"], "approved")
+        self.assertEqual(self._scoped_request("zed a y", "s1")["status"], "pending")
 
     def test_num_token_in_rules(self) -> None:
         for pattern, text, expected in (

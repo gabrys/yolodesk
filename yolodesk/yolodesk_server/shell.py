@@ -743,9 +743,19 @@ def _generalize_workdir(word: str) -> str:
     return f"{head}{WORKDIR_TOKEN}/*"
 
 
+def _generalize_words(words: list[str]) -> list[str]:
+    """The words as rules suggest them: arguments below the session directory as `<workdir>/*`
+    and whole numbers as `<num>`, since a rule for one process or pull request is of little use.
+    The program keeps its name."""
+    return [
+        word if i == 0 else NUM_TOKEN if re.fullmatch("[0-9]+", word) else _generalize_workdir(word)
+        for i, word in enumerate(words)
+    ]
+
+
 def _join_pattern(words: list[str]) -> str:
     """shlex.join, but without quoting a word just because of the tokens of rules."""
-    stand_ins = {token: f"yolodesk.token.{i}" for i, token in enumerate((WORKDIR_TOKEN + "/*", *DIRECTORY_TOKENS))}
+    stand_ins = {token: f"yolodesk.token.{i}" for i, token in enumerate((WORKDIR_TOKEN + "/*", *DIRECTORY_TOKENS, NUM_TOKEN))}
     for token, stand_in in stand_ins.items():
         words = [word.replace(token, stand_in) for word in words]
     text = shlex.join(words).replace(shlex.quote(YSCRIPT_TOKEN), YSCRIPT_TOKEN)
@@ -800,8 +810,8 @@ def command_tokens_and_prefixes(
     command: str, directories: Directories | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return (tokens, shlex-joined wildcard prefixes) for interactive prefix selection.
-    Arguments below the session directory become `<workdir>/*`: the names of worktrees differ
-    between sessions. The program itself keeps its path."""
+    Arguments below the session directory become `<workdir>/*`, as the names of worktrees differ
+    between sessions, and numbers become `<num>`. The program itself keeps its path."""
     if not command or not command.strip():
         return [], []
     try:
@@ -822,8 +832,7 @@ def command_tokens_and_prefixes(
     tokens: list[str] = []
     prefixes: list[str] = []
     prior_words: list[str] = []
-    for i, word in enumerate(words):
-        general = _generalize_workdir(word) if i else word
+    for word, general in zip(words, _generalize_words(words)):
         if general != word:
             prior_words.append(general)
             tokens.append(general)
@@ -841,7 +850,7 @@ def command_tokens_and_prefixes(
 
 def exact_command_pattern(command: str, directories: Directories | None = None) -> str:
     """The rule text that matches just this command (a `*` in it stays a wildcard), but with
-    arguments below the session directory as `<workdir>/*`, like the prefixes to pick."""
+    arguments generalized like in the prefixes to pick."""
     try:
         parts = parse_shell_command(command, allow_assignment=True)
     except ValueError:
@@ -849,7 +858,7 @@ def exact_command_pattern(command: str, directories: Directories | None = None) 
     if len(parts) != 1:
         return ""
     words = [shorten_directories(word, directories) for word in parts[0].words]
-    return _join_pattern([_generalize_workdir(word) if i else word for i, word in enumerate(words)])
+    return _join_pattern(_generalize_words(words))
 
 
 def suggest_command_prefixes(command: str) -> list[str]:

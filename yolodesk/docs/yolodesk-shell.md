@@ -109,7 +109,9 @@ whole-tool rules and limits to a project or session; a path that is denied or as
 
 `<num>` stands for a whole number without a sign: `5`, but not `-5`, `5M` or `1.5`.
 It may be a part of a word and repeat, as in `head -<num>`, `tail -n +<num> <read-allowed-path>` or
-`sed -n <num>,<num>p <read-allowed-path>`.
+`sed -n <num>,<num>p <read-allowed-path>`. Request cards offer `<num>` in place of arguments that
+are whole numbers, so a rule made from `kill 1234` covers every process. To
+allow just one number, type it in Free-form.
 
 Direct calls (`python3 /tmp/x.py`), shell scripts in these directories and code
 piped into Python or a shell are rejected with a hint, ahead of all rules. This
