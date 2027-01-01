@@ -91,6 +91,9 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   responds, the countdown accepts them. Agents submit script files from `/tmp`
   with `yscript review` and run the accepted code by its ID; see
   [Submitted scripts](docs/yolodesk-shell.md#submitted-scripts).
+- **Continued and forked sessions.** Before starting the new session, Yolodesk Agent saves
+  the earlier transcript in its workspace as `parent-session.md`, so the coding agent
+  does not have to search other sessions.
 - **History, AI usage, and Sessions** in the Web UI. Sessions shows up to 20
   local Codex, Claude Code, and Antigravity sessions reported by Yolodesk Agent.
 

@@ -154,7 +154,7 @@ function buildContinueSessionPrefix(meta) {
   return [
     `Continue the work from the ${runtimeLabel} session "${title}" (ID: ${id}).`,
     '',
-    'Locate and read its local session transcript to recover full context, decisions, and current state.',
+    'First read its transcript, named below, to recover full context, decisions, and current state.',
     ...(meta.workspace ? [
       `Its git worktrees, if it made any, are in ${meta.workspace}. Do not work in them: if you need its unmerged commits, start your own branch from its branch. Uncommitted changes exist only there.`,
     ] : []),

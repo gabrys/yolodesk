@@ -34,6 +34,7 @@ import uuid
 
 import ai_usage
 import local_sessions
+import parent_transcript
 import review_python
 import yscript
 
@@ -724,6 +725,23 @@ def format_initial_prompt(prompt, metadata, identifier):
     return "\n\n".join(parts)
 
 
+def add_parent_transcript(prompt, metadata, identifier, job_id):
+    """Save the transcript of the session that the new one continues and name the file in the
+    prompt, so that the new session need not search other sessions."""
+    parent = (metadata or {}).get("continued_from")
+    if parent is None:
+        return prompt
+    # Antigravity sessions have no ID yet. They may read this directory without asking.
+    path = (local_sessions.session_metadata_path(identifier).with_name(local_sessions.PARENT_TRANSCRIPT)
+            if identifier else local_sessions.WORKSPACE_ROOT / "files" / f"parent-session-{job_id[:8]}.md")
+    try:
+        parent_transcript.save_parent_transcript(parent, path)
+    except (OSError, parent_transcript.TranscriptError) as exc:
+        logging.warning("Could not save the transcript of the continued session: %s", exc)
+        return f"{prompt}\n\nThe transcript of the earlier session could not be saved: {exc}. Find it yourself by its ID."
+    return f"{prompt}\n\nTranscript of the earlier session, latest messages at the end: {path}"
+
+
 def start_codex_session(cwd):
     response = ai_usage.codex_app_request("thread/start", {"cwd": cwd, "ephemeral": False})
     thread = response.get("thread") if isinstance(response, dict) else None
@@ -980,6 +998,7 @@ def launch_session(job, add_files=lambda text, identifier: text):
                 add_attachments_directory(new_id)
             reset_workspace_files()
         prompt = format_initial_prompt(prompt, metadata, new_id)
+        prompt = add_parent_transcript(prompt, metadata, new_id, job_id)
         try:
             trust_session_directory(runtime, cwd)
         except (OSError, ValueError) as exc:

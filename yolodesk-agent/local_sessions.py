@@ -224,6 +224,8 @@ def state_dir():
 WORKSPACE_ROOT = Path.home() / "yolo"
 METADATA_FILE = "ysession.json"
 ATTACHMENTS = "attachments"
+# Copy of the transcript of the session that this one continues; see parent_transcript.py.
+PARENT_TRANSCRIPT = "parent-session.md"
 # Stands for the ID in the first prompt of an Antigravity session, which has no ID yet.
 SESSION_ID_PLACEHOLDER = "<Conversation ID>"
 
@@ -238,6 +240,7 @@ def remove_session_metadata(identifier):
     """Remove the metadata file, and the session's directory unless it holds anything else."""
     path = session_metadata_path(identifier)
     path.unlink(missing_ok=True)
+    path.with_name(PARENT_TRANSCRIPT).unlink(missing_ok=True)
     for directory in (path.parent / ATTACHMENTS, path.parent):
         try:
             directory.rmdir()
