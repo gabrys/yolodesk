@@ -15,7 +15,7 @@ import urllib.request
 
 from browser import BROWSERS, find_browser, mobile_browser, wait_for
 from yolodesk_server.approvals import ApprovalHub
-from yolodesk_server.rules import Rule, RuleStore
+from yolodesk_server.rules import BUNDLED_RULES_PATH, Rule, RuleStore
 from yolodesk_server.usage import UsageCache
 from yolodesk_server.web import make_handler
 
@@ -79,6 +79,39 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: self.browser.evaluate(
             "document.querySelector('.log-card .dl-ai-review')?.textContent") == "AI review: accept (high)",
             timeout=10, what="the confidence in the Log")
+
+        # One call decided by a bundled rule alone, one that also needed the user's own rule.
+        self.hub.rules = RuleStore(self.hub.rules.path, BUNDLED_RULES_PATH)
+        bundled, _ = self.hub.create_request({"tool": "Bash", "arguments": {"command": "node --version"}}, "bundled")
+        self.assertEqual(bundled["status"], "approved")
+        self.hub.rules.add_rule(Rule(id="own", kind="command_prefix", tool="run", prefix="mytool *"))
+        mixed, _ = self.hub.create_request(
+            {"tool": "Bash", "arguments": {"command": "node --version && mytool x"}}, "mixed")
+        self.assertEqual(mixed["status"], "approved")
+        self.browser.evaluate("fetchState()")
+
+        def cards(count: int, what: str) -> None:
+            wait_for(lambda: self.browser.evaluate("document.querySelectorAll('.log-card').length") == count,
+                     timeout=10, what=what)
+
+        def click(label: str) -> None:
+            self.browser.evaluate(f"""[...document.querySelectorAll('.filter-bar .sort-btn')]
+                .find(b => b.textContent === {json.dumps(label)}).click()""")
+
+        cards(3, "all Log entries")
+        self.browser.evaluate("document.getElementById('history-bundled').click()")
+        cards(2, "the Log without bundled rules")
+        click("AI high")
+        cards(1, "high confidence only")
+        click("Manual")
+        cards(1, "high confidence decided by hand")
+        click("AI low")
+        cards(0, "low confidence only")
+        self.browser.open(self.url + "/history")
+        wait_for(lambda: self.browser.evaluate(
+            "document.getElementById('history-bundled')?.checked") is False, timeout=10, what="the saved filters")
+        self.browser.evaluate("document.querySelector('.filter-clear').click()")
+        cards(3, "the cleared filters")
 
     def test_vm_settings_form(self) -> None:
         saved = {"cpus": 4, "ram_gb": 40, "system_disk_gb": 100, "data_disk_gb": 120,

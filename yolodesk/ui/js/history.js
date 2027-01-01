@@ -13,9 +13,27 @@ const HISTORY_SOURCE_MODES = [
   ['ai-review', 'AI review', 'Python scripts with AI review'],
   ['rule', 'Rule', 'Matched a permanent rule or 12h acceptance'],
 ];
+const HISTORY_CONFIDENCE_MODES = [
+  ['all', 'Any', 'With or without an AI review'],
+  ['high', 'AI high', 'The AI reviewer had high confidence in its verdict'],
+  ['low', 'AI low', 'The AI reviewer had low confidence in its verdict'],
+];
 
 function defaultHistoryFilters() {
-  return { status: 'all', source: 'all' };
+  return { status: 'all', source: 'all', confidence: 'all', bundled: true };
+}
+
+// Rules that decided a request or parts of it.
+function appliedRuleIds(req) {
+  const d = req.decision || {};
+  return [...new Set([d.rule_id, ...(d.rule_ids || []), ...(req.subcommands || []).map(sc => sc.rule_id)].filter(Boolean))];
+}
+
+// Whether bundled rules alone decided a request, without the user's rules or clicks.
+function decidedByBundledRules(req, bundledIds) {
+  const labels = req.decision?.labels || [];
+  const ids = appliedRuleIds(req);
+  return labels.length > 0 && labels.every(l => l === 'rule') && ids.length > 0 && ids.every(id => bundledIds.has(id));
 }
 
 function loadHistoryFilters() {
@@ -25,6 +43,8 @@ function loadHistoryFilters() {
     if (raw && typeof raw === 'object') {
       if (HISTORY_STATUS_MODES.some(([m]) => m === raw.status)) filters.status = raw.status;
       if (HISTORY_SOURCE_MODES.some(([m]) => m === raw.source)) filters.source = raw.source;
+      if (HISTORY_CONFIDENCE_MODES.some(([m]) => m === raw.confidence)) filters.confidence = raw.confidence;
+      if (raw.bundled === false) filters.bundled = false;
     }
   } catch (e) {}
   return filters;
