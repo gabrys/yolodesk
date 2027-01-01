@@ -29,6 +29,9 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 PANE = "1:%1"
 TODAY = date.today().isoformat()
 
+# What every agent report says about its host.
+INSTALLED = {"runtimes": ["codex", "claude", "antigravity", "copilot", "pi"], "local_models": []}
+
 
 class FileTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -64,7 +67,7 @@ class FileTests(unittest.TestCase):
     def report(self, **fields):
         now = time.time()
         self.usage.ingest_report({
-            "hostname": "vm", "measured_at": now, "usage_measured_at": None, "providers": {}, **fields,
+            "hostname": "vm", "measured_at": now, "usage_measured_at": None, **INSTALLED, "providers": {}, **fields,
             "sessions": [{"runtime": "codex", "cwd": "~", "name": "Work", "status": "", "updated_at": now,
                           "tmux_pane": PANE}],
         })

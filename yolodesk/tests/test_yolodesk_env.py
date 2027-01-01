@@ -16,9 +16,11 @@ from yolodesk_server.shell import (
     command_tokens_and_prefixes,
     extract_python_c_script,
     parse_shell_command,
-    split_compound_command,
     suggest_command_prefixes,
 )
+
+def split_command(command: str) -> list[str]:
+    return [part.text for part in parse_shell_command(command)]
 
 
 class CommandEnvironmentTests(unittest.TestCase):
@@ -35,13 +37,13 @@ class CommandEnvironmentTests(unittest.TestCase):
         ]
         for command, expected in cases:
             with self.subTest(command=command):
-                self.assertEqual(split_compound_command(command), expected)
+                self.assertEqual(split_command(command), expected)
 
     def test_assignments_are_split_in_each_chain_or_pipeline_part(self):
         for separator in (" && ", " || ", "; ", "\n", " | "):
             with self.subTest(separator=separator):
                 self.assertEqual(
-                    split_compound_command(
+                    split_command(
                         "FOO='a | b' cmd --flag" + separator + "OTHER=two next"
                     ),
                     ["FOO='a | b'", "cmd --flag", "OTHER=two", "next"],
@@ -49,7 +51,7 @@ class CommandEnvironmentTests(unittest.TestCase):
 
     def test_redirections_remain_with_the_command(self):
         self.assertEqual(
-            split_compound_command(
+            split_command(
                 "CI=1 pytest -q 2>&1 | LABEL=tests tail -1"
             ),
             ["CI=1", "pytest -q 2>&1", "LABEL=tests", "tail -1"],
@@ -150,7 +152,7 @@ class CommandEnvironmentTests(unittest.TestCase):
         # The script is taken from its own part, not from the command with its assignment.
         assigned = f"FOO=bar python3 -c {short}"
         self.assertIsNone(extract_python_c_script(assigned))
-        self.assertEqual(extract_python_c_script(split_compound_command(assigned)[1]),
+        self.assertEqual(extract_python_c_script(split_command(assigned)[1]),
                          'import os; print(os.environ["FOO"])')
 
     def test_assignment_arguments_are_not_treated_as_environment_prefixes(self):
@@ -225,7 +227,7 @@ class CommandEnvironmentTests(unittest.TestCase):
 
         # Absolute env path and redirections.
         self.assertEqual(
-            split_compound_command("/usr/bin/env FOO=1 /usr/bin/ls -la 2>&1 | tail -1"),
+            split_command("/usr/bin/env FOO=1 /usr/bin/ls -la 2>&1 | tail -1"),
             ["/usr/bin/env", "FOO=1", "/usr/bin/ls -la 2>&1", "tail -1"],
         )
 

@@ -40,7 +40,6 @@ from yolodesk_server.shell import (
     command_tokens_and_prefixes,
     extract_python_c_script,
     parse_shell_command,
-    split_compound_command,
 )
 from yolodesk_server.tools import (
     SESSION_METADATA_FILE_REASON,
@@ -50,6 +49,12 @@ from yolodesk_server.tools import (
 )
 from yolodesk_server.usage import UsageCache
 from yolodesk_server.web import make_handler
+
+def split_command(command: str) -> list[str]:
+    return [part.text for part in parse_shell_command(command)]
+
+# What every agent report says about its host.
+INSTALLED = {"runtimes": ["codex", "claude", "antigravity", "copilot", "pi"], "local_models": []}
 
 
 class YolodeskTest(unittest.TestCase):
@@ -395,7 +400,7 @@ class YolodeskTest(unittest.TestCase):
     def test_tmux_share_lifecycle(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [
                 {"runtime": "codex", "cwd": "", "name": pane, "status": "",
@@ -425,7 +430,7 @@ class YolodeskTest(unittest.TestCase):
         now = time.time()
         session_id = "7d40f948-6d68-4df6-a044-7fcd4c75c9dc"
         report = {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{
                 "runtime": "codex", "cwd": "/project", "name": "Session", "status": "",
@@ -459,7 +464,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(self._req("POST", agent, {"id": remove["id"], "removed": True})[0], 200)
         self.assertEqual(self._req("GET", "/api/ui/sessions")[1]["sessions"], [])
         self._req("PUT", "/api/agent/v1/report", {
-            **report, "measured_at": time.time() + 1, "usage_measured_at": time.time() + 1,
+            **report, "measured_at": time.time() + 1, "usage_measured_at": time.time() + 1, **INSTALLED,
             "sessions": [{**report["sessions"][0], "tmux_pane": "2:%0"}],
         })
         self.assertEqual(self._req("GET", "/api/ui/sessions")[1]["sessions"][0]["tmux_pane"], "2:%0")
@@ -469,7 +474,7 @@ class YolodeskTest(unittest.TestCase):
         ids = [f"7d40f948-6d68-4df6-a044-7fcd4c75c9d{i}" for i in range(4)]
         row = {"runtime": "codex", "cwd": "/project", "name": "Session", "status": "", "updated_at": now}
         report = {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{**row, "session_id": ids[0]}, {**row, "session_id": ids[1]},
                              {**row, "session_id": ids[2], "tmux_pane": "1:%1"}],
@@ -500,7 +505,7 @@ class YolodeskTest(unittest.TestCase):
         now = time.time()
         session_id = "7d40f948-6d68-4df6-a044-7fcd4c75c9dc"
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{
                 "runtime": "claude", "cwd": "/project", "name": "Session", "status": "",
@@ -591,7 +596,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(meta_row["metadata"], meta)
 
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": time.time(), "usage_measured_at": time.time(), "providers": {"codex": {
+            "measured_at": time.time(), "usage_measured_at": time.time(), **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [{
                 "runtime": "claude", "cwd": "/project", "name": "Reported", "status": "",
@@ -617,7 +622,7 @@ class YolodeskTest(unittest.TestCase):
     def test_launched_session_placeholder_keeps_reported_activity(self) -> None:
         def report(measured_at, sessions):
             self._req("PUT", "/api/agent/v1/report", {
-                "measured_at": measured_at, "usage_measured_at": measured_at, "providers": {"codex": {
+                "measured_at": measured_at, "usage_measured_at": measured_at, **INSTALLED, "providers": {"codex": {
                     "name": "Codex", "error": None, "agents": {}, "groups": [],
                 }}, "sessions": sessions,
             })
@@ -649,7 +654,7 @@ class YolodeskTest(unittest.TestCase):
     def test_launched_session_is_known_before_the_next_report(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [],
         })
@@ -696,7 +701,7 @@ class YolodeskTest(unittest.TestCase):
         identifier = "4" * 8 + "-0000-0000-0000-000000000000"
         self.hub.usage = UsageCache(None)
         self.hub.usage.ingest_report({
-            "measured_at": time.time(), "usage_measured_at": None, "providers": {}, "sessions": []})
+            "measured_at": time.time(), "usage_measured_at": None, **INSTALLED, "providers": {}, "sessions": []})
         with ThreadPoolExecutor() as pool:
             pending = pool.submit(self.hub.create_request, {
                 "tool": "Bash", "arguments": {"command": "zed a"},
@@ -711,7 +716,7 @@ class YolodeskTest(unittest.TestCase):
     def test_launch_session_always_starts_in_home_and_suggests_subdirs(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [],
         })
@@ -735,7 +740,7 @@ class YolodeskTest(unittest.TestCase):
     def test_tmux_preview_returns_the_agent_snapshot_for_the_selected_pane(self) -> None:
         now = time.time()
         self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "usage_measured_at": now, "providers": {"codex": {
+            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
                 "name": "Codex", "error": None, "agents": {}, "groups": [],
             }}, "sessions": [
                 {"runtime": "codex", "cwd": "", "name": "Session", "status": "",
@@ -814,7 +819,7 @@ class YolodeskTest(unittest.TestCase):
                 return json.load(response)
 
         def put(timestamp, provider, sessions=()):
-            body = {"measured_at": timestamp, "usage_measured_at": timestamp, "providers": {"codex": provider}, "sessions": list(sessions)}
+            body = {"measured_at": timestamp, "usage_measured_at": timestamp, **INSTALLED, "providers": {"codex": provider}, "sessions": list(sessions)}
             request = urllib.request.Request(
                 base + "/api/agent/v1/report", method="PUT", data=json.dumps(body).encode(),
             )
@@ -863,7 +868,7 @@ class YolodeskTest(unittest.TestCase):
         cache = UsageCache(None, clock=lambda: now)
 
         def report(usage_at, providers) -> None:
-            cache.ingest_report({"measured_at": now, "usage_measured_at": usage_at,
+            cache.ingest_report({"measured_at": now, "usage_measured_at": usage_at, **INSTALLED,
                                  "sessions": [], "providers": providers})
 
         report(None, {})
@@ -891,7 +896,7 @@ class YolodeskTest(unittest.TestCase):
         cache = UsageCache(None)
 
         def ingest(**group: object) -> None:
-            cache.ingest_report({"measured_at": time.time(), "usage_measured_at": time.time(), "sessions": [], "providers": {"agy": {
+            cache.ingest_report({"measured_at": time.time(), "usage_measured_at": time.time(), **INSTALLED, "sessions": [], "providers": {"agy": {
                 "name": "Antigravity", "error": None, "agents": {},
                 "groups": [{"name": "Gemini Models", "windows": [], **group}],
             }}})
@@ -909,12 +914,12 @@ class YolodeskTest(unittest.TestCase):
         cache = UsageCache(None, clock=lambda: now)
         providers = {"agy": {"name": "Antigravity", "error": None, "agents": {}, "groups": []}}
         for hostname, ago in (("fresh", 10), ("stale", 600)):
-            cache.ingest_report({"hostname": hostname, "measured_at": now - ago, "usage_measured_at": now - ago,
+            cache.ingest_report({"hostname": hostname, "measured_at": now - ago, "usage_measured_at": now - ago, **INSTALLED,
                                  "sessions": [], "providers": providers})
         self.assertEqual(cache.known_hosts(), ["fresh", "stale"])
         self.assertEqual(cache.active_hosts(), ["fresh"])
         # An agent's first reports come before its first usage measurement.
-        cache.ingest_report({"hostname": "new", "measured_at": now, "usage_measured_at": None,
+        cache.ingest_report({"hostname": "new", "measured_at": now, "usage_measured_at": None, **INSTALLED,
                              "sessions": [], "providers": {}})
         self.assertEqual(cache.active_hosts(), ["fresh", "new"])
         self.assertEqual(cache.measured_hosts(), ["fresh"])
@@ -1283,7 +1288,7 @@ class YolodeskTest(unittest.TestCase):
         def measured(at, error, wait):
             usage._state["hosts"] = {}
             usage.ingest({
-                "hostname": "vm:default", "measured_at": now, "usage_measured_at": at,
+                "hostname": "vm:default", "measured_at": now, "usage_measured_at": at, **INSTALLED,
                 "providers": {"codex": {"name": "Codex", "error": error,
                                         "groups": [] if error else [{"name": "Codex", "windows": []}]}},
             })
@@ -1810,56 +1815,40 @@ class YolodeskTest(unittest.TestCase):
             "&& tail -35 apps/server/app/static/app.css "
             "&& tail -35 docs/v0.6_checklist.md"
         )
-        parts = split_compound_command(cmd)
+        parts = split_command(cmd)
         self.assertEqual(len(parts), 3)
         self.assertTrue(parts[0].startswith("rg -n"))
         self.assertIn("layout_width|layout_left", parts[0])
         self.assertTrue(parts[1].startswith("tail -35"))
         self.assertTrue(parts[2].startswith("tail -35"))
 
-        # Subshell stays unsplit (fail-closed)
-        self.assertEqual(split_compound_command("echo $(rm -rf /) && ls"), ["echo $(rm -rf /) && ls"])
+        for rejected in (
+            "echo $(rm -rf /) && ls", "xyz &>out.log; cat out.log", 'echo "a>" & ls',
+            "for wdt in 600 1200; do chromium --headless=new; done",
+            "if grep -q a b; then echo ok; else echo no; fi",
+        ):
+            with self.subTest(command=rejected), self.assertRaises(UnsupportedShell):
+                split_command(rejected)
 
         # Redirections containing & must not be split as background operators
-        self.assertEqual(split_compound_command("xyz 2>&1"), ["xyz 2>&1"])
-        self.assertEqual(
-            split_compound_command("xyz 2>&1 && ls -la"),
-            ["xyz 2>&1", "ls -la"],
-        )
-        self.assertEqual(
-            split_compound_command("xyz &>out.log; cat out.log"),
-            ["xyz &>out.log; cat out.log"],
-        )
-        self.assertEqual(
-            split_compound_command('echo "a>" & ls'),
-            ['echo "a>" & ls'],
-        )
-
-        # Unsupported blocks stay intact; request validation rejects them.
-        self.assertEqual(
-            split_compound_command("for wdt in 600 1200; do chromium --headless=new; done"),
-            ["for wdt in 600 1200; do chromium --headless=new; done"],
-        )
-        self.assertEqual(
-            split_compound_command("if grep -q a b; then echo ok; else echo no; fi"),
-            ["if grep -q a b; then echo ok; else echo no; fi"],
-        )
+        self.assertEqual(split_command("xyz 2>&1"), ["xyz 2>&1"])
+        self.assertEqual(split_command("xyz 2>&1 && ls -la"), ["xyz 2>&1", "ls -la"])
 
         # `timeout` wrapper splits before `--` or before the first letter-prefixed argument
         self.assertEqual(
-            split_compound_command("timeout -x 124 30 command arg1"),
+            split_command("timeout -x 124 30 command arg1"),
             ["timeout -x 124 30", "command arg1"],
         )
         self.assertEqual(
-            split_compound_command("timeout 30 -- /usr/bin/ls -la && echo done"),
+            split_command("timeout 30 -- /usr/bin/ls -la && echo done"),
             ["timeout 30", "-- /usr/bin/ls -la", "echo done"],
         )
         self.assertEqual(
-            split_compound_command("timeout 30"),
+            split_command("timeout 30"),
             ["timeout 30"],
         )
         self.assertEqual(
-            split_compound_command("docker ps"),
+            split_command("docker ps"),
             ["docker ps"],
         )
 
@@ -2912,7 +2901,7 @@ class YolodeskTest(unittest.TestCase):
     def test_session_report_accepts_waiting_for_approval_activity(self) -> None:
         usage = UsageCache(None)
         usage.ingest_report({
-            "measured_at": time.time(), "usage_measured_at": time.time(),
+            "measured_at": time.time(), "usage_measured_at": time.time(), **INSTALLED,
             "providers": {"antigravity": {"name": "Antigravity", "groups": [], "error": None, "agents": {}}},
             "sessions": [{
                 "runtime": "antigravity",
@@ -2933,7 +2922,7 @@ class YolodeskTest(unittest.TestCase):
 
         def report(model: str) -> None:
             usage.ingest_report({
-                "measured_at": time.time(), "usage_measured_at": time.time(),
+                "measured_at": time.time(), "usage_measured_at": time.time(), **INSTALLED,
                 "providers": {"agy": {"name": "Antigravity", "error": None, "agents": {}, "groups": [
                     {"name": "Claude and GPT models", "windows": [{"label": "5h", "used_percent": 10}]},
                     {"name": "Gemini models", "windows": [{"label": "5h", "used_percent": 10}]},
@@ -2962,7 +2951,7 @@ class YolodeskTest(unittest.TestCase):
         identifier = "00000000-0000-0000-0000-000000000002"
         usage = UsageCache(None)
         usage.ingest_report({
-            "measured_at": time.time(), "usage_measured_at": time.time(),
+            "measured_at": time.time(), "usage_measured_at": time.time(), **INSTALLED,
             "providers": {"antigravity": {"name": "Antigravity", "groups": [], "error": None, "agents": {}}},
             "sessions": [{"runtime": "claude", "cwd": "~", "name": "S", "status": "Idle",
                           "updated_at": time.time(), "session_id": identifier,
@@ -3215,16 +3204,14 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(renamed["color"], 7)
         reloaded = ProjectStore(self.rules_path.with_name("projects.json"))
         self.assertEqual(reloaded.list_projects()[0]["color"], 7)
-        # Projects saved before colors existed load without one.
-        legacy_path = self.rules_path.with_name("legacy-projects.json")
-        legacy_path.write_text(json.dumps([{"id": "old", "name": "Old"}]), encoding="utf-8")
-        legacy = ProjectStore(legacy_path)
-        self.assertIsNone(legacy.list_projects()[0]["color"])
-        # ...and cannot be saved again until they get one.
-        with self.assertRaises(ValueError):
-            legacy.update_project("old", name="Renamed")
-        self.assertEqual(legacy.list_projects()[0]["name"], "Old")
-        self.assertEqual(legacy.update_project("old", name="Renamed", color=5).color, 5)
+        # Saved projects without a color get a random one among the least used, and keep it.
+        colorless_path = self.rules_path.with_name("colorless-projects.json")
+        colorless_path.write_text(json.dumps(
+            [{"id": "a", "name": "A"}, {"id": "b", "name": "B", "color": 99}]
+            + [{"id": str(color), "name": str(color), "color": color} for color in range(8)]), encoding="utf-8")
+        drawn = [p["color"] for p in ProjectStore(colorless_path).list_projects()]
+        self.assertEqual((set(drawn[:2]), drawn[2:]), ({8, 9}, list(range(8))))
+        self.assertEqual([p["color"] for p in ProjectStore(colorless_path).list_projects()], drawn)
         for bad in (10, -1, "3", True, 2.5, None, ""):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 self._req("PUT", f"/api/ui/projects/{project_id}", {"color": bad})

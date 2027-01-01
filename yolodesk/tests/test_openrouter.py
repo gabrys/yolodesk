@@ -36,6 +36,9 @@ KIMI = "~moonshotai/kimi-latest"
 KEY = "sk-or-v1-0123456789abcdef"
 SESSION_ID = "0cb916db-26aa-40f2-86b5-1ba81b225fd2"
 
+# What every agent report says about its host.
+INSTALLED = {"runtimes": ["codex", "claude", "antigravity", "copilot", "pi"], "local_models": []}
+
 
 class TempDirTestCase(unittest.TestCase):
     def setUp(self):
@@ -100,7 +103,7 @@ class BudgetTests(TempDirTestCase):
     def report(self, cache, spent, expected=50, **fields):
         window = {"label": "Weekly", "used_percent": None, "expected_percent": expected, "reset": None,
                   "spent_usd": spent}
-        cache.ingest({"hostname": "vm", "measured_at": self.now, "usage_measured_at": self.now, "providers": {
+        cache.ingest({"hostname": "vm", "measured_at": self.now, "usage_measured_at": self.now, **INSTALLED, "providers": {
             "openrouter": {"name": "OpenRouter", "error": None,
                            "groups": [{"name": "OpenRouter", "models": ["*"], "score": None, "windows": [window]}]},
         }, **fields})

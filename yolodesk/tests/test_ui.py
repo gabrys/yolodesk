@@ -640,7 +640,7 @@ class UiTest(unittest.TestCase):
             with self.subTest(runtimes=runtimes):
                 now = time.time()
                 usage.ingest({"hostname": "vm", "measured_at": now, "usage_measured_at": None, "providers": {},
-                              "runtimes": runtimes}, sessions=[session])
+                              "runtimes": runtimes, "local_models": []}, sessions=[session])
                 self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/sessions")
                 labels = "[...document.querySelectorAll(\".session-card button\")].map(b => b.textContent.trim())"
                 shown = f"typeof usage !== \"undefined\" && usage?.runtimes?.length === {len(runtimes)} && {labels}"

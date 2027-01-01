@@ -205,35 +205,17 @@ class UsageCache:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
             except FileNotFoundError:
                 loaded = None
-            if isinstance(loaded, dict):
-                self._state = self._upgrade_state(loaded)
-
-    @staticmethod
-    def _upgrade_state(state: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(state.get("hosts"), dict):
-            return state
-        measured_at = state.get("measured_at", 0)
-        providers = state.get("providers") if isinstance(state.get("providers"), dict) else {}
-        hosts: dict[str, Any] = {}
-        if measured_at or providers or "sessions" in state:
-            entry: dict[str, Any] = {"measured_at": measured_at, "providers": providers}
-            if "sessions" in state and isinstance(state["sessions"], list):
-                entry["sessions"] = [
-                    {**row, "hostname": row.get("hostname") or DEFAULT_AGENT_HOSTNAME}
-                    for row in state["sessions"] if isinstance(row, dict)
-                ]
-            hosts[DEFAULT_AGENT_HOSTNAME] = entry
-        return {"measured_at": measured_at, "providers": providers, "hosts": hosts}
-
-    @staticmethod
-    def _usage_measured_at(host_state: dict[str, Any]) -> float:
-        """When the host measured its usage; state saved by older versions has one time for all."""
-        return host_state.get("usage_measured_at", host_state.get("measured_at", 0))
+            # State in another format is dropped: agents soon report again.
+            if isinstance(loaded, dict) and isinstance(loaded.get("hosts"), dict) and all(
+                isinstance(host.get("runtimes"), list) and "usage_measured_at" in host
+                for host in loaded["hosts"].values()
+            ):
+                self._state = loaded
 
     @staticmethod
     def _merge_providers(hosts: dict[str, dict[str, Any]]) -> dict[str, Any]:
         merged: dict[str, Any] = {}
-        ordered = sorted(hosts.values(), key=UsageCache._usage_measured_at)
+        ordered = sorted(hosts.values(), key=lambda host_state: host_state["usage_measured_at"])
         for host_state in ordered:
             for key, record in host_state.get("providers", {}).items():
                 existing = merged.get(key)
@@ -285,9 +267,7 @@ class UsageCache:
         ):
             raise ValueError("Invalid measurement timestamp")
         # Usage is measured apart from the sessions: None before the first measurement.
-        if "usage_measured_at" not in data:
-            raise ValueError("Missing usage measurement timestamp; update Yolodesk Agent")
-        usage_measured_at = data["usage_measured_at"]
+        usage_measured_at = data.get("usage_measured_at")
         if usage_measured_at is not None and (
             type(usage_measured_at) not in (int, float)
             or not 0 < usage_measured_at <= self._clock() + AGENT_CLOCK_SKEW_SECONDS
@@ -312,7 +292,7 @@ class UsageCache:
             ):
                 raise ValueError("Invalid usage provider data")
 
-        local_models = data.get("local_models", [])
+        local_models = data.get("local_models")
         if (not isinstance(local_models, list) or len(local_models) > 16
                 or any(not isinstance(model, str) or not re.fullmatch(MODEL_PATTERN, model)
                        for model in local_models)):
@@ -322,11 +302,8 @@ class UsageCache:
                 or any(not isinstance(model, str) or len(model) > 100
                        or not re.fullmatch(OPENROUTER_MODEL_PATTERN, model) for model in openrouter_models)):
             raise ValueError("Invalid OpenRouter models")
-        # None: what is installed there is not known.
         runtimes = data.get("runtimes")
-        if runtimes is not None and (
-            not isinstance(runtimes, list) or any(runtime not in SESSION_RUNTIMES for runtime in runtimes)
-        ):
+        if not isinstance(runtimes, list) or any(runtime not in SESSION_RUNTIMES for runtime in runtimes):
             raise ValueError("Invalid runtimes")
 
         if "openrouter" in providers:
@@ -334,11 +311,11 @@ class UsageCache:
 
         with self._lock:
             hosts = dict(self._state.get("hosts", {}))
-            prev_host = hosts.get(hostname, {"measured_at": 0, "providers": {}})
+            prev_host = hosts.get(hostname, {"measured_at": 0, "usage_measured_at": 0, "providers": {}})
             if measured_at <= prev_host.get("measured_at", 0):
                 return
             records = dict(prev_host.get("providers", {}))
-            prev_usage_at = self._usage_measured_at(prev_host)
+            prev_usage_at = prev_host["usage_measured_at"]
             if usage_measured_at is None or usage_measured_at <= prev_usage_at:
                 # Nothing new: agents repeat the last usage until the next measurement.
                 usage_measured_at, providers = prev_usage_at, {}
@@ -468,7 +445,7 @@ class UsageCache:
         active = self.active_hosts()
         with self._lock:
             hosts = self._state.get("hosts", {})
-            return [hostname for hostname in active if self._usage_measured_at(hosts[hostname]) > 0]
+            return [hostname for hostname in active if hosts[hostname]["usage_measured_at"] > 0]
 
     def measured_since_login(self, hostname: str, provider: str, wait: dict[str, float]) -> bool:
         """Whether the host measured the provider after a login, given ManagedVM._usage_wait()."""
@@ -477,7 +454,7 @@ class UsageCache:
         with self._lock:
             host_state = self._state.get("hosts", {}).get(hostname, {})
         good = host_state.get("providers", {}).get(provider, {}).get("good") or {}
-        return (self._usage_measured_at(host_state) >= wait["signed_in_at"]
+        return (host_state.get("usage_measured_at", 0) >= wait["signed_in_at"]
                 or good.get("measured_at", 0) >= wait["usage_since"])
 
     def default_hostname(self) -> str:
@@ -563,11 +540,9 @@ class UsageCache:
             host_state for host_state in hosts.values()
             if now - host_state.get("measured_at", 0) < HOST_ACTIVE_SECONDS
         ]
-        local_models = sorted({model for host_state in active for model in host_state.get("local_models", [])})
-        # None unless every active host says what it has installed.
-        runtimes = None
-        if active and all(host_state.get("runtimes") is not None for host_state in active):
-            runtimes = sorted({runtime for host_state in active for runtime in host_state["runtimes"]})
+        local_models = sorted({model for host_state in active for model in host_state["local_models"]})
+        # None: no host is active, so what is installed is not known.
+        runtimes = sorted({runtime for host_state in active for runtime in host_state["runtimes"]}) if active else None
         provider_runtimes = {provider: runtime for provider, runtime, _ in AGENT_PRESETS.values()}
         providers = {}
         newest = 0

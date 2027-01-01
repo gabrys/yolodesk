@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import random
 import threading
 from typing import Any
 import uuid
@@ -28,13 +29,20 @@ PROJECT_COLOR_COUNT = 10
 _UNSET: Any = object()
 
 
-def normalize_project_color(raw: Any) -> int | None:
-    """A palette index chosen by the user, or None for a project shown without a color."""
+def normalize_project_color(raw: Any) -> int:
+    """A palette index chosen by the user."""
     if raw is None or raw == "":
-        return None
+        raise ValueError("Project color is required.")
     if isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw < PROJECT_COLOR_COUNT:
-        raise ValueError(f"Project color must be an integer from 0 to {PROJECT_COLOR_COUNT - 1} or null.")
+        raise ValueError(f"Project color must be an integer from 0 to {PROJECT_COLOR_COUNT - 1}.")
     return raw
+
+
+def random_unused_project_color(used: list[int]) -> int:
+    """A random palette color, preferring those the fewest other projects use.
+    Keep in step with randomUnusedProjectColor in ui/app.js, which picks it for new projects."""
+    uses = [used.count(color) for color in range(PROJECT_COLOR_COUNT)]
+    return random.choice([color for color, count in enumerate(uses) if count == min(uses)])
 
 
 def normalize_project_repos(raw: Any) -> list[str]:
@@ -45,8 +53,8 @@ def normalize_project_repos(raw: Any) -> list[str]:
 class Project:
     id: str
     name: str
+    color: int
     repos: list[str] = field(default_factory=list)
-    color: int | None = None
     hostname: str | None = None
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
@@ -66,10 +74,7 @@ class Project:
     def from_dict(cls, data: dict[str, Any]) -> "Project":
         name = normalize_project_name(data.get("name"))
         repos = normalize_project_repos(data.get("repos"))
-        try:
-            color = normalize_project_color(data.get("color"))
-        except ValueError:
-            color = None
+        color = normalize_project_color(data.get("color"))
         try:
             hostname = normalize_agent_hostname(data.get("hostname"), default=None)
         except ValueError:
@@ -108,6 +113,17 @@ class ProjectStore:
         if not isinstance(data, list):
             self._projects = []
             return
+        used: list[int] = []
+        colorless: list[dict[str, Any]] = []
+        for item in data:
+            if isinstance(item, dict):
+                try:
+                    used.append(normalize_project_color(item.get("color")))
+                except ValueError:
+                    colorless.append(item)
+        for item in colorless:
+            item["color"] = random_unused_project_color(used)
+            used.append(item["color"])
         loaded: list[Project] = []
         for item in data:
             if not isinstance(item, dict):
@@ -117,6 +133,8 @@ class ProjectStore:
             except ValueError:
                 continue
         self._projects = loaded
+        if colorless:
+            self._save()  # keep the drawn colors
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,9 +161,6 @@ class ProjectStore:
     def add_project(
         self, name: Any, repos: Any = None, color: Any = None, hostname: Any = None,
     ) -> Project:
-        """New projects need a color; only older ones may have none."""
-        if normalize_project_color(color) is None:
-            raise ValueError("Project color is required.")
         now = utc_now_iso()
         project = Project(
             id=uuid.uuid4().hex[:12],
@@ -165,26 +180,23 @@ class ProjectStore:
         self, project_id: str, name: Any = None, repos: Any = None,
         color: Any = _UNSET, hostname: Any = _UNSET,
     ) -> Project | None:
-        """Change the given fields. An omitted color is kept, but no save may leave the
-        project without one, so an older colorless project must get a color to be saved."""
+        """Change the given fields."""
         new_name = None if name is None else normalize_project_name(name)
         new_repos = None if repos is None else normalize_project_repos(repos)
-        new_color = None if color is _UNSET else normalize_project_color(color)
+        new_color = _UNSET if color is _UNSET else normalize_project_color(color)
         new_hostname = None if hostname is _UNSET else normalize_agent_hostname(hostname, default=None)
         with self._lock:
             for project in self._projects:
                 if project.id != project_id:
                     continue
-                resulting_color = project.color if color is _UNSET else new_color
-                if resulting_color is None:
-                    raise ValueError("Project color is required.")
                 if new_name is not None:
                     project.name = new_name
                 if new_repos is not None:
                     project.repos = new_repos
                 if hostname is not _UNSET:
                     project.hostname = new_hostname
-                project.color = resulting_color
+                if new_color is not _UNSET:
+                    project.color = new_color
                 project.updated_at = utc_now_iso()
                 self._save()
                 return project

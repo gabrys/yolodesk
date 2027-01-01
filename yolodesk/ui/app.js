@@ -1957,30 +1957,23 @@ function normalizeProjectKey(name) {
   return String(name || '').trim().toLowerCase();
 }
 
-function validProjectColor(color) {
-  return Number.isInteger(color) && color >= 0 && color < PROJECT_COLOR_COUNT ? color : null;
-}
-
-// Projects without a color, and names matching no project, look like tiles with no project.
+// Names matching no project look like tiles with no project.
 function projectColorClass(name) {
   const key = normalizeProjectKey(name);
   if (!key) return '';
   const project = (state.projects || []).find(p => normalizeProjectKey(p.name) === key);
-  const color = validProjectColor(project?.color);
-  return color === null ? '' : `project-color-${color}`;
+  return project ? `project-color-${project.color}` : '';
 }
 
 function leastUsedProjectColors() {
   const uses = new Array(PROJECT_COLOR_COUNT).fill(0);
-  for (const p of state.projects || []) {
-    const color = validProjectColor(p.color);
-    if (color !== null) uses[color] += 1;
-  }
+  for (const p of state.projects || []) uses[p.color] += 1;
   const least = Math.min(...uses);
   return uses.flatMap((n, i) => (n === least ? [i] : []));
 }
 
-// A random palette color, preferring those the fewest other projects use.
+// A random palette color, preferring those the fewest other projects use. Keep in step with
+// random_unused_project_color in yolodesk_server/projects.py, which picks it for saved projects without one.
 function randomUnusedProjectColor() {
   const candidates = leastUsedProjectColors();
   return candidates[Math.floor(Math.random() * candidates.length)];
@@ -4898,12 +4891,11 @@ function removeProjectRepo(index) {
 
 const PROJECT_COLOR_NAMES = ['Green', 'Teal', 'Blue', 'Indigo', 'Purple', 'Pink', 'Red', 'Orange', 'Amber', 'Lime'];
 
-// Every save needs a color. A new project starts on a random one; an older project
-// without a color starts with none picked, so it cannot be saved until one is.
+// A new project starts on a random color.
 let projectFormDefaultColor = null;
 
 function renderProjectColorPicker(project) {
-  const chosen = project ? validProjectColor(project.color) : projectFormDefaultColor;
+  const chosen = project ? project.color : projectFormDefaultColor;
   const lotteryColors = project ? null : new Set(leastUsedProjectColors());
   const swatch = (i, label) => {
     const lotteryClass = lotteryColors && !lotteryColors.has(i) ? ' not-in-random-draw' : '';

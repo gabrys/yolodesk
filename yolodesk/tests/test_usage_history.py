@@ -14,6 +14,9 @@ def series(*measurements):
         append_usage_point(points, percent, minute)
     return points
 
+# What every agent report says about its host.
+INSTALLED = {"runtimes": ["codex", "claude", "antigravity", "copilot", "pi"], "local_models": []}
+
 
 class AppendPointTests(unittest.TestCase):
     def test_keeps_changes_and_the_latest_measurement(self):
@@ -133,7 +136,7 @@ class UsageCacheHistoryTests(unittest.TestCase):
             {"label": "5h", "used_percent": 12, "duration_s": 5 * 3600, "window_reset": reset.isoformat()},
             {"label": "old", "used_percent": 3},
         ]
-        cache.ingest_report({"hostname": "dev", "measured_at": now, "usage_measured_at": now, "sessions": [], "providers": {
+        cache.ingest_report({"hostname": "dev", "measured_at": now, "usage_measured_at": now, **INSTALLED, "sessions": [], "providers": {
             "claude": {"name": "Claude", "error": None, "groups": [{"name": "All models", "windows": windows}]},
         }})
         reported = cache.snapshot()["data"]["providers"]["claude"]["groups"][0]["windows"]

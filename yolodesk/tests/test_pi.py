@@ -208,16 +208,14 @@ class LocalModelAvailabilityTests(PiTestCase):
         cache = UsageCache(clock=lambda: now[0])
 
         def report(**fields):
-            cache.ingest({"hostname": "vm", "measured_at": now[0], "usage_measured_at": None, "providers": {}, **fields})
+            cache.ingest({"hostname": "vm", "measured_at": now[0], "usage_measured_at": None, "providers": {},
+                          "runtimes": [], "local_models": [], **fields})
 
         report(local_models=["maple"])
         self.assertEqual(cache.snapshot()["local_models"], ["maple"])
         now[0] += HOST_ACTIVE_SECONDS + 1
         self.assertEqual(cache.snapshot()["local_models"], [])
-        report()  # an older agent
-        self.assertEqual(cache.snapshot()["local_models"], [])
-        now[0] += 1
-        for bad in ("maple", [1], ["a b"]):
+        for bad in (None, "maple", [1], ["a b"]):
             with self.assertRaisesRegex(ValueError, "Invalid local models"):
                 report(local_models=bad)
 
@@ -228,19 +226,15 @@ class LocalModelAvailabilityTests(PiTestCase):
             access.return_value = True  # the codex bundled with its app server
             self.assertEqual(yolodesk_agent.installed_runtimes(), ["codex", "claude", "antigravity"])
 
-    def test_server_passes_on_runtimes_once_every_active_host_reports_them(self):
+    def test_server_passes_on_runtimes_of_active_hosts(self):
         now = [1000.0]
         cache = UsageCache(clock=lambda: now[0])
 
         def report(hostname, **fields):
             cache.ingest({"hostname": hostname, "measured_at": now[0], "usage_measured_at": None, "providers": {},
-                          **fields})
+                          "local_models": [], **fields})
 
         self.assertIsNone(cache.snapshot()["runtimes"])
-        report("old")  # an older agent
-        report("vm", runtimes=["codex"])
-        self.assertIsNone(cache.snapshot()["runtimes"])
-        now[0] += HOST_ACTIVE_SECONDS + 1
         report("vm", runtimes=["codex"])
         self.assertEqual(cache.snapshot()["runtimes"], ["codex"])
         # Usage of an agent that no host has any more is left out.
@@ -254,7 +248,7 @@ class LocalModelAvailabilityTests(PiTestCase):
         report("laptop", runtimes=["claude", "codex"])
         self.assertEqual(cache.snapshot()["runtimes"], ["claude", "codex"])
         now[0] += 1
-        for bad in ("codex", ["other"], [1]):
+        for bad in (None, "codex", ["other"], [1]):
             with self.assertRaisesRegex(ValueError, "Invalid runtimes"):
                 report("vm", runtimes=bad)
 

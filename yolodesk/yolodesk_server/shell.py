@@ -648,14 +648,6 @@ def runs_unpinned_code(part: ShellCommand, here: str | None) -> bool:
     )
 
 
-def split_compound_command(command: str) -> list[str]:
-    """Return supported commands; preserve rejected input for legacy callers."""
-    try:
-        return [part.text for part in parse_shell_command(command)]
-    except UnsupportedShell:
-        return [command.strip()] if command.strip() else []
-
-
 def extract_python_c_script(command: str) -> str | None:
     """Return the inline script if command is `python[3] -c '<script>'`,
     optionally isolated: `python3 -I -c '<script>'` or `python3 -Ic '<script>'`."""
