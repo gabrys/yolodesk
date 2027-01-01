@@ -302,7 +302,8 @@ class SessionPaneTests(unittest.TestCase):
                 with closing(sqlite3.connect(path)) as db:
                     self.assertEqual(db.execute("SELECT title FROM conversation_summaries WHERE conversation_id = ?",
                                                 (identifier,)).fetchone()[0], "Hidden project")
-                    active = local_sessions.antigravity_rows(db, {identifier: "9:%20"})
+                    with patch.object(local_sessions, "run_listing", return_value=[]):
+                        active = local_sessions.antigravity_rows(db, {identifier: "9:%20"})
                     self.assertEqual((active[0]["name"], active[0]["tmux_pane"]), ("Hidden project", "9:%20"))
 
     def test_delete_recent_claude_session_sets_hidden_metadata_without_touching_transcript(self):

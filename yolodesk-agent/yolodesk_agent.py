@@ -5,6 +5,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import errno
 from functools import partial
 import http.client
 import json
@@ -338,6 +339,15 @@ def yscript_server(base_url, credentials, path=None):
         daemon_threads = True
 
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Another running agent keeps its socket; only one left behind is replaced.
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(5)
+        try:
+            probe.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass
+        else:
+            raise OSError(errno.EADDRINUSE, "Another agent is already listening", str(path))
     # Bound in a private directory first, so it is never reachable with wider permissions.
     private = Path(tempfile.mkdtemp(prefix=".yp", dir=path.parent))
     try:

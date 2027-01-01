@@ -25,12 +25,15 @@ class AgentReportTests(unittest.TestCase):
                 raise SystemExit(0)
 
         workers = ("work_reviews", "work_tmux_shares", "work_tmux_previews",
-                   "work_session_launches", "work_attachments", "run_every")
+                   "work_session_launches", "work_attachments", "work_yscript", "run_every")
         for name in workers:
             patcher = patch.object(yolodesk_agent, name)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # main() must not reach the Yolodesk, Pi or model servers of the machine running the tests.
         with patch.object(sys, "argv", ["yolodesk_agent.py"]), \
+                patch.object(yolodesk_agent, "local_models", return_value=[]), \
+                patch.object(yolodesk_agent, "openrouter_models", return_value=[]), \
                 patch.dict("os.environ", {"YOLODESK_URL": "http://127.0.0.1:1"}), \
                 patch.object(yolodesk_agent, "INTERVAL", 0.02), \
                 patch.object(yolodesk_agent.signal, "signal"), \

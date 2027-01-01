@@ -293,6 +293,10 @@ Run from this directory:
 python3 -m unittest discover -s tests -v
 ```
 
+Tests often run in a VM whose own Yolodesk Agent is in use. They must not touch it:
+replace its socket, tmux server, CLIs, model servers and files under the home
+directory with mocks or temporary paths.
+
 `tests/test_ui.py` clicks through the web UI in a mobile-sized Chromium or Chrome,
 against a server inside the test process. It is skipped when neither browser is
 installed, except in CI (`CI` is set), where that is an error. If a test fails, the

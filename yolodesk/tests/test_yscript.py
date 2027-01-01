@@ -358,6 +358,21 @@ class EndToEndTests(HubCase):
             self.script.write_text("print(3)", encoding="utf-8")
             self.assertTrue(self.yscript("review", str(self.script))[1].startswith("PENDING."))
 
+    def test_a_second_agent_does_not_take_the_socket(self):
+        with self.assertRaisesRegex(OSError, "already listening"):
+            yolodesk_agent.yscript_server("http://127.0.0.1:1", {}, self.socket)
+        with patch.object(yscript, "WAIT_SECONDS", 0):
+            self.assertTrue(self.yscript("review", str(self.script))[1].startswith("PENDING."))
+
+    def test_a_socket_left_behind_is_replaced(self):
+        path = self.tmp / "old.sock"
+        yolodesk_agent.yscript_server("http://127.0.0.1:1", {}, path).server_close()
+        self.assertTrue(path.exists())
+        self.serve(yolodesk_agent.yscript_server("http://127.0.0.1:1", {}, path))
+        with patch.object(yscript, "socket_path", return_value=path):
+            with self.assertRaisesRegex(yscript.YscriptError, "Yolodesk is unreachable"):
+                yscript.ask_agent({"op": "get", "id": ID})
+
     def script_id(self):
         return self.hub._script_ids.get(sha256(self.script.read_bytes()).digest(), "")
 
