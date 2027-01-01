@@ -155,14 +155,11 @@ In a VM, Copilot has no login of its own: Yolodesk passes it the GitHub CLI's
 token after the gh login in the VM tab and on every VM start, so gh must be
 signed in with an account that has Copilot. Failures are in the VM log.
 
-The `maple` agent preset runs a local CPU-only model in the Pi CLI, with every
-tool call approved through the same hook. It shows up in New session while the
-model server runs on the agent's host. A managed VM installs it when
-Maple is checked in the first-use setup or the VM tab; see [docs/maple.md](docs/maple.md).
-Update the server before the agent.
-
-The `minicpm` preset does the same with MiniCPM5, which is smarter, about three times
-slower and needs a VM with 16 GB of memory; see [docs/minicpm.md](docs/minicpm.md).
+The `minicpm` agent preset runs MiniCPM5, a local CPU-only model, in the Pi CLI, with
+every tool call approved through the same hook. It shows up in New session while the
+model server runs on the agent's host. A managed VM with at least 16 GB of memory
+installs it when MiniCPM5 is checked in the first-use setup or the VM tab; see
+[docs/minicpm.md](docs/minicpm.md). Update the server before the agent.
 
 The `nope` preset is for testing Yolodesk itself: a fake model in Pi that needs no
 account and answers every prompt with a refusal. Turn it on in the first-use

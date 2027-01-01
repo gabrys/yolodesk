@@ -852,7 +852,6 @@ PI_EXTENSION = Path(__file__).resolve().with_name("pi_yolodesk_extension.js")
 # Local models with a llama-server each: label, address and the free memory (GB) to load it.
 # pi_yolodesk_extension.js uses the same addresses.
 LOCAL_SERVERS = {
-    "maple": ("Maple", "http://127.0.0.1:8036", 6.5),
     "minicpm": ("MiniCPM5", "http://127.0.0.1:8037", 10.5),
 }
 
@@ -968,9 +967,9 @@ def pi_args(model=None, *, resume=False):
             raise ValueError("The self-test model is not installed on the agent.")
         selected = ["--model", "yolodesk-nope/nope"]
     elif not is_openrouter_model(model):
-        model = model if model in LOCAL_SERVERS else "maple"
-        check_local_server(model)
-        selected = ["--model", "yolodesk-minicpm/minicpm" if model == "minicpm" else "yolodesk/maple"]
+        # Also sessions of a local model that Yolodesk no longer has.
+        check_local_server("minicpm")
+        selected = ["--model", "yolodesk-minicpm/minicpm"]
     elif ai_usage.OPENROUTER_OFF_MARKER.exists():
         raise ValueError("OpenRouter is turned off. Choose it in the VM settings and restart the VM.")
     elif resume:

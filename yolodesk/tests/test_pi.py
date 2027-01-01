@@ -27,7 +27,7 @@ with patch.object(sys, "path", [str(AGENT), str(ROOT), *sys.path]):
 SESSION_ID = "0cb916db-26aa-40f2-86b5-1ba81b225fd2"
 NEW_ID = "11111111-1111-4111-8111-111111111111"
 PI_ARGS = ["/usr/bin/pi", "--no-extensions", "--extension", str(EXTENSION), "--no-mcp", "--no-approve", "--offline",
-           "--tools", "read,bash,edit,write", "--model", "yolodesk/maple"]
+           "--tools", "read,bash,edit,write", "--model", "yolodesk-minicpm/minicpm"]
 
 
 def message(role, **fields):
@@ -133,7 +133,7 @@ class PiLaunchTests(PiTestCase):
 
     def test_start_runs_in_home_with_the_gate(self):
         metadata = {"directories": [str(self.tmp)]}
-        cwd, argv = self.launch(action="start", prompt="Fix it", model="maple", metadata=metadata)
+        cwd, argv = self.launch(action="start", prompt="Fix it", model="minicpm", metadata=metadata)
         self.assertEqual(cwd, os.path.expanduser("~"))
         self.assertEqual(argv[:-1], [*PI_ARGS, "--session-id", NEW_ID, "--"])
         self.assertIn("\n\nFix it\n\nSession metadata file: ", argv[-1])
@@ -159,17 +159,15 @@ class PiLaunchTests(PiTestCase):
     def test_no_start_without_the_model_server_or_memory_to_wake_it(self):
         with self.assertRaisesRegex(ValueError, "not ready"):
             self.launch(props=None, action="start", prompt="")
-        with self.assertRaisesRegex(ValueError, "needs 6.5 GB of free memory, but only 3.0 GB"):
+        with self.assertRaisesRegex(ValueError, "needs 10.5 GB of free memory, but only 3.0 GB"):
             self.launch(props={"is_sleeping": True}, action="start", prompt="")
 
-    def test_minicpm_starts_and_resumes_on_its_own_server(self):
-        for job in ({"action": "start", "prompt": "Hi", "model": "minicpm", "metadata": {"project": "demo"}},
-                    {"action": "resume", "session_id": NEW_ID}):
-            with patch.object(sys.modules[__name__], "SESSION_ID", NEW_ID):
-                _, argv = self.launch(**job)
-            self.assertEqual(argv[argv.index("--model") + 1], "yolodesk-minicpm/minicpm")
-        with self.assertRaisesRegex(ValueError, "MiniCPM5 needs 10.5 GB"):
-            self.launch(props={"is_sleeping": True}, action="start", prompt="", model="minicpm")
+    def test_session_of_the_removed_maple_resumes_on_minicpm(self):
+        meta = local_sessions.session_metadata_path(SESSION_ID)
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"model": "maple"}))
+        _, argv = self.launch(action="resume", session_id=SESSION_ID)
+        self.assertEqual(argv[argv.index("--model") + 1], "yolodesk-minicpm/minicpm")
 
     def test_nope_needs_only_its_marker(self):
         marker = self.tmp / "nope"
@@ -191,17 +189,17 @@ class LocalModelAvailabilityTests(PiTestCase):
         marker.touch()
         missing = self.tmp / "missing"
         for pi, props, nope, models in (
-            ("/usr/bin/pi", {}, missing, ["maple"]), ("/usr/bin/pi", None, missing, []),
-            ("/usr/bin/pi", None, marker, ["nope"]), ("/usr/bin/pi", {}, marker, ["maple", "nope"]),
+            ("/usr/bin/pi", {}, missing, ["minicpm"]), ("/usr/bin/pi", None, missing, []),
+            ("/usr/bin/pi", None, marker, ["nope"]), ("/usr/bin/pi", {}, marker, ["minicpm", "nope"]),
             (None, {}, marker, []),
         ):
             with (patch.object(yolodesk_agent.shutil, "which", return_value=pi),
                   patch.object(yolodesk_agent, "NOPE_MARKER", nope),
                   patch.object(yolodesk_agent, "server_props",
-                               side_effect=lambda model: props if model == "maple" else None)):
+                               side_effect=lambda model: props if model == "minicpm" else None)):
                 self.assertEqual(yolodesk_agent.local_models(), models)
-        with patch.dict(yolodesk_agent.LOCAL_SERVERS, {"maple": ("Maple", "http://127.0.0.1:1", 6.5)}):
-            self.assertIsNone(yolodesk_agent.server_props("maple"))
+        with patch.dict(yolodesk_agent.LOCAL_SERVERS, {"minicpm": ("MiniCPM5", "http://127.0.0.1:1", 10.5)}):
+            self.assertIsNone(yolodesk_agent.server_props("minicpm"))
 
     def test_server_passes_on_models_of_active_hosts(self):
         now = [1000.0]
@@ -211,11 +209,11 @@ class LocalModelAvailabilityTests(PiTestCase):
             cache.ingest({"hostname": "vm", "measured_at": now[0], "usage_measured_at": None, "providers": {},
                           "runtimes": [], "local_models": [], **fields})
 
-        report(local_models=["maple"])
-        self.assertEqual(cache.snapshot()["local_models"], ["maple"])
+        report(local_models=["minicpm"])
+        self.assertEqual(cache.snapshot()["local_models"], ["minicpm"])
         now[0] += HOST_ACTIVE_SECONDS + 1
         self.assertEqual(cache.snapshot()["local_models"], [])
-        for bad in (None, "maple", [1], ["a b"]):
+        for bad in (None, "minicpm", [1], ["a b"]):
             with self.assertRaisesRegex(ValueError, "Invalid local models"):
                 report(local_models=bad)
 
@@ -306,10 +304,10 @@ console.log(JSON.stringify(seen));"""
 let usage = null;
 {source}
 const seen = [];
-for (usage of [null, {{data: null, local_models: []}}, {{data: null, local_models: ["maple"]}},
-               {{data: {{providers: {{}}}}, local_models: ["maple"]}},
+for (usage of [null, {{data: null, local_models: []}}, {{data: null, local_models: ["minicpm"]}},
+               {{data: {{providers: {{}}}}, local_models: ["minicpm"]}},
                {{data: null, runtimes: null}}, {{data: null, runtimes: ["codex"]}}, {{data: null, runtimes: []}}])
-  seen.push(["maple", "codex", "copilot"].map(agentPresetAvailable));
+  seen.push(["minicpm", "codex", "copilot"].map(agentPresetAvailable));
 console.log(JSON.stringify(seen));"""
         result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -327,10 +325,10 @@ class PiGateTests(PiTestCase):
             bodies.append(body)
             return {"id": "r1", "status": "denied"}
 
-        event = {"toolName": "read", "toolArgs": {"path": "a"}, "sessionId": SESSION_ID, "cwd": "/srv", "model": "maple"}
+        event = {"toolName": "read", "toolArgs": {"path": "a"}, "sessionId": SESSION_ID, "cwd": "/srv", "model": "minicpm"}
         copilot_aap_hook.decide(event, "http://127.0.0.1:1", "tok", runtime="pi", http=http)
         self.assertEqual(bodies[0]["context"],
-                         {"runtime": "pi", "session_id": SESSION_ID, "cwd": "/srv", "model": "maple"})
+                         {"runtime": "pi", "session_id": SESSION_ID, "cwd": "/srv", "model": "minicpm"})
         out = io.StringIO()
         with patch.object(copilot_aap_hook, "config_path", return_value=self.tmp / "missing.json"):
             copilot_aap_hook.main(io.StringIO(json.dumps(event)), out, runtime="pi")

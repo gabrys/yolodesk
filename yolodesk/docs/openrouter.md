@@ -24,7 +24,7 @@ Presety widać, gdy na hoście jest Pi, a OpenRouter jest włączony i przyjmuje
 
 Zapytania do OpenRoutera idą bez limitu długości odpowiedzi: usuwa go [`pi_yolodesk_extension.js`](../../yolodesk-agent/pi_yolodesk_extension.js). Pi prosi o maksimum modelu, np. ok. 940 tys. tokenów dla Kimi, a OpenRouter odrzuca zapytanie błędem 402, gdy środki nie pokrywają całego limitu, nawet jeśli odpowiedź byłaby krótka. Bez limitu w zapytaniu rezerwuje mniej.
 
-Zatwierdzanie przez AAP, katalog startowy i pliki sesji są takie jak dla [Maple](maple.md#zatwierdzanie-przez-aap).
+Zatwierdzanie przez AAP, katalog startowy i pliki sesji są takie jak dla [MiniCPM5](minicpm.md#zatwierdzanie-przez-aap).
 
 ## AI review
 

@@ -1,4 +1,4 @@
-// Pi extension of Yolodesk sessions: AAP approval gate, local models, self-test model,
+// Pi extension of Yolodesk sessions: AAP approval gate, local model, self-test model,
 // live session ID, no output limit for OpenRouter.
 //
 // Pi runs tools without asking, so this gate is the only one. yolodesk_agent.py passes
@@ -88,24 +88,17 @@ function livePath() {
 }
 
 export default function (pi) {
-  // A provider has one address, so each local model server gets its own.
-  for (const [provider, id, name, baseUrl] of [
-    ["yolodesk", "maple", "Maple (local)", process.env.YOLODESK_MAPLE_URL || "http://127.0.0.1:8036/v1"],
-    ["yolodesk-minicpm", "minicpm", "MiniCPM5 (local)",
-      process.env.YOLODESK_MINICPM_URL || "http://127.0.0.1:8037/v1"],
-  ]) {
-    pi.registerProvider(provider, {
-      name: "Yolodesk local model",
-      baseUrl,
-      apiKey: "local",
-      api: "openai-completions",
-      models: [{
-        id, name, reasoning: false, input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 32768, maxTokens: 8192,
-      }],
-    });
-  }
+  pi.registerProvider("yolodesk-minicpm", {
+    name: "Yolodesk local model",
+    baseUrl: process.env.YOLODESK_MINICPM_URL || "http://127.0.0.1:8037/v1",
+    apiKey: "local",
+    api: "openai-completions",
+    models: [{
+      id: "minicpm", name: "MiniCPM5 (local)", reasoning: false, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32768, maxTokens: 8192,
+    }],
+  });
   pi.registerProvider("yolodesk-nope", {
     name: "Yolodesk self-test",
     baseUrl: "http://127.0.0.1",  // required, never used

@@ -345,26 +345,18 @@ class FirstUseSetupTests(unittest.TestCase):
         self.assertTrue(self.vm.get_autostart())
         self.assertEqual(self.vm.status()["onboarding_state"], "active")
 
-    def test_maple_and_nope_run_only_when_chosen_where_the_agent_looks(self):
-        self.save(ram_gb=12, install_agents=["codex", "maple", "nope"])
+    def test_minicpm_and_nope_run_only_when_chosen_where_the_agent_looks(self):
+        self.save(ram_gb=16, install_agents=["codex", "minicpm", "nope"])
         steps = {step["name"]: step["run"] for step in self.boot_steps() if step["order"]}
-        self.assertEqual(list(steps), ["codex", "pi", "maple", "nope"])
+        self.assertEqual(list(steps), ["codex", "pi", "minicpm", "nope"])
         for step in vm_manager.BOOT_STEPS:
             subprocess.run(["bash", "-n"], input=vm_manager._boot_step_script(step), text=True, check=True)
             subprocess.run(["bash", "-n"], input=step["run"] + step.get("remove", ""), text=True, check=True)
-        self.assertIn("--host 127.0.0.1 --port 8036", steps["maple"])
-        agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
-        self.assertIn('"maple": ("Maple", "http://127.0.0.1:8036"', agent)
-        marker = steps["nope"].removeprefix("touch ")
-        self.assertIn(f"NOPE_MARKER = Path(\"{marker}\")", agent)
-
-    def test_minicpm_starts_after_maple_where_the_agent_looks(self):
-        self.save(ram_gb=16, install_agents=["minicpm", "maple"])
-        steps = {step["name"]: step for step in self.boot_steps()}
-        self.assertGreater(steps["minicpm"]["order"], steps["maple"]["order"])
-        self.assertIn("--host 127.0.0.1 --port 8037", steps["minicpm"]["run"])
+        self.assertIn("--host 127.0.0.1 --port 8037", steps["minicpm"])
         agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
         self.assertIn('"minicpm": ("MiniCPM5", "http://127.0.0.1:8037"', agent)
+        marker = steps["nope"].removeprefix("touch ")
+        self.assertIn(f"NOPE_MARKER = Path(\"{marker}\")", agent)
         # The UI greys the models out below the same limits.
         ui = (ROOT / "ui" / "js" / "vm-setup.js").read_text(encoding="utf-8")
         for model, (label, ram_gb) in vm_manager.LOCAL_MODEL_MIN_RAM_GB.items():
@@ -413,7 +405,7 @@ class FirstUseSetupTests(unittest.TestCase):
         for changes in (
             {"ram_gb": 0}, {"ram_gb": 257}, {"ram_gb": True}, {"cpus": 0}, {"system_disk_gb": 79},
             {"data_disk_gb": 5000}, {"install_agents": ["unknown"]}, {"install_agents": ["copilot", "copilot"]},
-            {"ram_gb": 7, "install_agents": ["maple"]}, {"ram_gb": 15, "install_agents": ["minicpm"]}, {"other": 1},
+            {"ram_gb": 15, "install_agents": ["minicpm"]}, {"other": 1},
         ):
             with self.subTest(changes), self.assertRaises(ValueError):
                 self.save(**changes)

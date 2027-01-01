@@ -32,7 +32,7 @@ VM_READY_TIMEOUT = 30 * 60  # includes downloading the published base image
 
 # Small enough for a modest host, and different from the UI's default.
 VM_RAM_GB = 2
-MAPLE_MIN_RAM_GB = 8
+MINICPM_MIN_RAM_GB = 16
 GIB_IN_KIB = 1024 ** 2
 
 # Records every title and description the setup card shows, however briefly, also across
@@ -244,12 +244,12 @@ def running_yolodesk(base_image_url: str):
         run_args = ["--device", "/dev/kvm", "-p", "127.0.0.1::8787", "-v", "/data",
                     "-e", f"YOLODESK_BASE_IMAGE_RELEASE_URL={base_image_url}"]
         # The slider ends at the host's memory. On a small host, report more, so that
-        # Maple's limit is within reach; the VM itself is started with VM_RAM_GB.
+        # MiniCPM5's limit is within reach; the VM itself is started with VM_RAM_GB.
         meminfo = Path("/proc/meminfo").read_text(encoding="utf-8").splitlines(keepends=True)
-        if int(meminfo[0].split()[1]) < (MAPLE_MIN_RAM_GB + 1) * GIB_IN_KIB:
+        if int(meminfo[0].split()[1]) < (MINICPM_MIN_RAM_GB + 1) * GIB_IN_KIB:
             fake_meminfo = tmp / "meminfo"
             fake_meminfo.write_text(
-                f"MemTotal: {16 * GIB_IN_KIB} kB\n" + "".join(meminfo[1:]), encoding="utf-8",
+                f"MemTotal: {(MINICPM_MIN_RAM_GB + 1) * GIB_IN_KIB} kB\n" + "".join(meminfo[1:]), encoding="utf-8",
             )
             run_args += ["--mount", f"type=bind,src={fake_meminfo},dst=/proc/meminfo,readonly"]
 
@@ -313,7 +313,7 @@ class QemuOnboardingTests(unittest.TestCase):
             self._yolodesk_and_browser(images.url) as (server, browser),
         ):
             self._open_first_use_options(server, browser)
-            self._check_maple_needs_ram(browser)
+            self._check_minicpm_needs_ram(browser)
             self._choose_options(browser)
             self._check_failed_download_keeps_choices(browser)
 
@@ -412,16 +412,16 @@ class QemuOnboardingTests(unittest.TestCase):
         self.assertRegex(view["ram_label"], rf"^{ram_gb} GB")
         return view
 
-    def _check_maple_needs_ram(self, browser: Browser) -> None:
-        """Maple is offered from 8 GB on, and its choice survives a detour below that."""
-        self.assertGreaterEqual(browser.evaluate(SETUP_VIEW_JS)["ram_max"], MAPLE_MIN_RAM_GB)
-        maple = self._set_ram(browser, MAPLE_MIN_RAM_GB)["agents"]["maple"]
-        self.assertEqual(maple, {"checked": False, "disabled": False})
-        browser.evaluate("document.getElementById('setup-agent-maple').click()")
-        maple = self._set_ram(browser, MAPLE_MIN_RAM_GB - 1)["agents"]["maple"]
-        self.assertEqual(maple, {"checked": False, "disabled": True})
-        maple = self._set_ram(browser, MAPLE_MIN_RAM_GB)["agents"]["maple"]
-        self.assertEqual(maple, {"checked": True, "disabled": False})
+    def _check_minicpm_needs_ram(self, browser: Browser) -> None:
+        """MiniCPM5 is offered from 16 GB on, and its choice survives a detour below that."""
+        self.assertGreaterEqual(browser.evaluate(SETUP_VIEW_JS)["ram_max"], MINICPM_MIN_RAM_GB)
+        minicpm = self._set_ram(browser, MINICPM_MIN_RAM_GB)["agents"]["minicpm"]
+        self.assertEqual(minicpm, {"checked": False, "disabled": False})
+        browser.evaluate("document.getElementById('setup-agent-minicpm').click()")
+        minicpm = self._set_ram(browser, MINICPM_MIN_RAM_GB - 1)["agents"]["minicpm"]
+        self.assertEqual(minicpm, {"checked": False, "disabled": True})
+        minicpm = self._set_ram(browser, MINICPM_MIN_RAM_GB)["agents"]["minicpm"]
+        self.assertEqual(minicpm, {"checked": True, "disabled": False})
 
     def _choose_options(self, browser: Browser) -> None:
         """Choose less RAM, Codex and the self-test model, which keeps the first boot short."""

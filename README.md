@@ -35,8 +35,7 @@ New sessions offer these presets, depending on what is installed and signed in:
 | `codex` | Codex |
 | `copilot` | GitHub Copilot CLI |
 | `gemini`, `agy-claude` | Antigravity with a Gemini or Claude model |
-| `maple` | Pi with a [local model](yolodesk/docs/maple.md) on the VM's CPU (needs at least 8 GB of VM memory) |
-| `minicpm` | Pi with a [smarter but slower local model](yolodesk/docs/minicpm.md) (needs at least 16 GB of VM memory) |
+| `minicpm` | Pi with a [local model](yolodesk/docs/minicpm.md) on the VM's CPU (needs at least 16 GB of VM memory) |
 | `nope` | Pi with a fake model that always refuses, for testing Yolodesk itself |
 
 ## Quick start

@@ -24,7 +24,7 @@ It does not approve tool calls. That needs separate
 | Codex | `codex` | yes | yes | no |
 | Antigravity | `agy` | yes | yes | yes |
 | GitHub Copilot CLI | `copilot` | yes | yes | fallback |
-| Pi with [Maple](../yolodesk/docs/maple.md) or [MiniCPM5](../yolodesk/docs/minicpm.md) | `pi` | yes | no limits | no |
+| Pi with [MiniCPM5](../yolodesk/docs/minicpm.md) | `pi` | yes | no limits | no |
 | Pi with [OpenRouter](../yolodesk/docs/openrouter.md) | `pi` | yes | yes | paid fallback |
 
 ## Install

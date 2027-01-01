@@ -64,7 +64,7 @@ class PresetTests(TempDirTestCase):
             self.assertEqual(normalize_openrouter_preset(name, "z-ai/glm"), (expected, "z-ai/glm"))
         self.assertEqual(normalize_openrouter_preset("x", "openrouter/z-ai/glm:free")[1], "z-ai/glm:free")
         for name, model in (("", KIMI), ("or-", KIMI), ("a b", KIMI), ("a/b", KIMI), ("x" * 38, KIMI), (None, KIMI),
-                            ("a", ""), ("a", "maple"), ("a", "a/b/c"), ("a", "a/b --x"), ("a", "--x/y"), ("a", None)):
+                            ("a", ""), ("a", "minicpm"), ("a", "a/b/c"), ("a", "a/b --x"), ("a", "--x/y"), ("a", None)):
             with self.subTest(name=name, model=model), self.assertRaises(ValueError):
                 normalize_openrouter_preset(name, model)
 
@@ -126,7 +126,7 @@ class BudgetTests(TempDirTestCase):
         cache = UsageCache(clock=lambda: self.now)
         self.report(cache, 0, openrouter_models=["z-ai/glm", KIMI])
         self.assertEqual(cache.openrouter_models(), [KIMI, "z-ai/glm"])
-        for bad in ("a/b", [1], ["maple"], ["a/b c"]):
+        for bad in ("a/b", [1], ["minicpm"], ["a/b c"]):
             with self.assertRaisesRegex(ValueError, "Invalid OpenRouter models"):
                 self.report(cache, 0, openrouter_models=bad)
         self.now += HOST_ACTIVE_SECONDS + 2
@@ -211,7 +211,7 @@ class LaunchTests(TempDirTestCase):
             yolodesk_agent.launch_session({"id": "a" * 32, "runtime": "pi", **job})
         return json.loads(base64.urlsafe_b64decode(launched[-1][-1]))[1]
 
-    def test_start_uses_the_model_and_the_gate_without_maple(self):
+    def test_start_uses_the_model_and_the_gate_without_the_local_model(self):
         argv = self.launch(action="start", prompt="Hi", model=f"openrouter/{KIMI}", metadata={"project": "p"})
         self.assertEqual(argv[argv.index("--model") + 1], f"openrouter/{KIMI}")
         self.assertIn(str(yolodesk_agent.PI_EXTENSION), argv)

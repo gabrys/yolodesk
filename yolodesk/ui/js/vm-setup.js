@@ -34,8 +34,7 @@ const VM_SETUP_AGENTS = [
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'claude', label: 'Claude' },
   // Models for Pi, which is always installed.
-  { id: 'maple', label: 'Maple', note: 'Local model, 5.5 GB download', pi: true, minRamGb: 8 },
-  { id: 'minicpm', label: 'MiniCPM5', note: 'Smarter but slower local model, 9.1 GB download', pi: true, minRamGb: 16 },
+  { id: 'minicpm', label: 'MiniCPM5', note: 'Local model, 9.1 GB download', pi: true, minRamGb: 16 },
   // Installs nothing: turns on the or-... presets and reviewers, and the card in Accounts.
   { id: 'openrouter', label: 'OpenRouter', note: 'Cloud models, needs an API key', pi: true },
   { id: 'nope', label: 'Nope', note: 'Minimal model that always refuses', pi: true },

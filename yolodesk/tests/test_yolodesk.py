@@ -1080,7 +1080,7 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn("const VM_SETUP_DEFAULT_RAM_GB = 8;", page_html)
                 self.assertIn("Math.floor(hostRamGb * 0.4)", page_html)
                 self.assertIn("let vmSetupAgents = new Set(VM_SETUP_AGENTS.filter(agent => !agent.pi).map(agent => agent.id));", page_html)
-                for agent in ("copilot", "codex", "antigravity", "claude", "maple", "minicpm", "nope", "openrouter"):
+                for agent in ("copilot", "codex", "antigravity", "claude", "minicpm", "nope", "openrouter"):
                     self.assertIn(f"{{ id: '{agent}'", page_html)
                 self.assertIn("Authorize GitHub in it", page_html)
                 self.assertIn("setup: '/setup'", page_html)
@@ -1612,7 +1612,6 @@ class YolodeskTest(unittest.TestCase):
             "codex": ["codex"],
             "copilot": [],
             "gemini": ["Gemini Models"],
-            "maple": [],
             "minicpm": [],
             "nope": [],
         })
@@ -3328,9 +3327,9 @@ class YolodeskTest(unittest.TestCase):
         self.assertIn("const agent = sessionAgentLabel(session);", page_html)
         self.assertIn(".pill.agy-claude {", page_html)
         self.assertIn(".pill.gemini {", page_html)
-        self.assertEqual(presets["maple"], {"provider": "local", "runtime": "pi", "model": "maple"})
+        self.assertEqual(presets["minicpm"], {"provider": "local", "runtime": "pi", "model": "minicpm"})
         self.assertEqual(presets["nope"], {"provider": "local", "runtime": "pi", "model": "nope"})
-        self.assertIn(".pill.maple, .pill.minicpm, .pill.nope,", page_html)
+        self.assertIn(".pill.minicpm, .pill.nope,", page_html)
         # Usage frames and disables agents, refreshed with every usage fetch.
         self.assertIn("renderHeaderUsage();\n  renderNewSessionAgentPresets();", page_html)
         self.assertIn("label.hidden = !available;", page_html)

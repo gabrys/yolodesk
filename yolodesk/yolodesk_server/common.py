@@ -64,9 +64,7 @@ AGENT_PRESETS: dict[str, tuple[str, str, str | None]] = {
     # GitHub Copilot CLI; its model is set in Copilot.
     "copilot": ("copilot", "copilot", None),
     "gemini": ("agy", "antigravity", "gemini-4-hydrogen-medium"),
-    # Pi CLI with a small CPU-only model.
-    "maple": ("local", "pi", "maple"),
-    # Pi CLI with a smarter, slower CPU-only model.
+    # Pi CLI with a CPU-only model.
     "minicpm": ("local", "pi", "minicpm"),
     # Self-test: a fake model in Pi that refuses every request.
     "nope": ("local", "pi", "nope"),
