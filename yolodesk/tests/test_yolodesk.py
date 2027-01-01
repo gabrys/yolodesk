@@ -2797,7 +2797,7 @@ class YolodeskTest(unittest.TestCase):
             ("gh issue view 1", "allow"), ("gh issue list", "allow"), ("gh api -X DELETE x", None),
             ("docker ps -a", "allow"), ("docker images", "allow"), ("docker logs x", "allow"),
             ("docker compose up -d", "allow"),
-            ("cd /x", "allow"), ("ps aux", "allow"), ("free -h", "allow"), ("nproc", "allow"), ("lspci", None),
+            ("cd /x", "allow"), ("ps aux", "allow"), ("pgrep -fa x", "allow"), ("pkill -f x", "allow"), ("kill 123", "allow"), ("free -h", "allow"), ("nproc", "allow"), ("lspci", None),
             ("sha256sum x", "allow"),
             # The wrapped command is a separate part, so `timeout *` does not approve it.
             ("timeout 5", "allow"), ("timeout 5 rm x", None),
