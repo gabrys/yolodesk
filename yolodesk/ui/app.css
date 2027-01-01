@@ -766,6 +766,21 @@
     max-height: min(calc(10lh + 18px), 30dvh); overflow-y: auto; resize: none;
     background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 20px;
   }
+  /* Only rendered for on-screen keyboards, where Enter adds a line. It takes the corner from the file button. */
+  .session-send-btn {
+    position: absolute; right: 5px; bottom: 5px; width: 28px; height: 28px; padding: 0;
+    display: none; align-items: center; justify-content: center;
+    border: 1px solid var(--border); border-radius: 5px; background: #21262d; color: var(--text); cursor: pointer;
+  }
+  .session-input .session-send-btn { right: 11px; bottom: 11px; }
+  .session-send-btn svg {
+    width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .session-prompt:not(:placeholder-shown):enabled ~ .session-send-btn { display: inline-flex; }
+  .session-prompt:not(:placeholder-shown):enabled:has(~ .session-send-btn) { padding-right: 74px; }
+  .session-prompt:not(:placeholder-shown):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 38px; }
+  .session-input .session-prompt:not(:placeholder-shown):enabled ~ .session-file-btn:has(~ .session-send-btn) { right: 44px; }
   .session-prompt::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .session-terminal-actions { display: flex; align-items: center; gap: 12px; }
   .session-terminal-bar .session-terminal-actions { flex: none; gap: 6px; white-space: nowrap; }

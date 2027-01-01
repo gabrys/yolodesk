@@ -3,6 +3,17 @@ const FILE_LINK = /\[(image|file)\]\([0-9a-f]{10}\)/g;
 const IMAGE_MAX_SIDE = 2000;
 const FILE_MAX_BYTES = 10 * 1024 * 1024;
 
+// On-screen keyboards have no Shift+Enter: there Enter adds a line and a button sends the prompt.
+const TOUCH_KEYBOARD = window.matchMedia('(pointer: coarse)').matches;
+const PROMPT_ENTER_HINT = TOUCH_KEYBOARD ? 'enter' : 'send';
+const SESSION_INPUT_PLACEHOLDER = TOUCH_KEYBOARD ? 'Message' : '↲ to send · Shift+↲ for a new line';
+
+// Cancelling mousedown keeps the focus in the prompt, so the keyboard stays open.
+function renderSendButton(label) {
+  return TOUCH_KEYBOARD ? `<button type="submit" class="session-send-btn" onmousedown="event.preventDefault()"
+    title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>` : '';
+}
+
 function renderFileButton(fieldId) {
   return `<button type="button" class="session-file-btn" data-field="${fieldId}" onclick="pickFile(this.dataset.field)"
     title="Add a file" aria-label="Add a file">${ICON_PAPERCLIP}</button>`;
@@ -103,6 +114,7 @@ async function addFile(field, file) {
 
 function handleSessionPromptKey(event) {
   if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey) return;
+  if (TOUCH_KEYBOARD && !event.shiftKey && !event.altKey) return;
   event.preventDefault();
   const field = event.currentTarget;
   if (field.readOnly) return;

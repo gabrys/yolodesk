@@ -817,6 +817,54 @@ class UiTest(unittest.TestCase):
         })""")
         self.assertEqual(states, ["working", "waiting_for_input"])
 
+    def test_enter_on_a_touch_keyboard_adds_a_line_and_the_button_sends(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        self.browser.evaluate("""(() => {
+            const frame = { target: "t", screen: "", cols: 80, rows: 24 };
+            window.sent = [];
+            window.fetch = (url, options) => {
+                if (url !== "/api/ui/sessions/input") return new Promise(() => {});
+                window.sent.push(JSON.parse(options.body));
+                return Promise.resolve({ ok: true, json: async () => frame });
+            };
+            const now = Date.now() / 1000;
+            const live = { runtime: "claude", session_id: "a", name: "a", cwd: "~/x", metadata: {}, status: "",
+                hostname: "vm", tmux_pane: "123:%1", activity: "waiting_for_input", updated_at: now };
+            sessionReport = { reported_at: now, sessions: [live] };
+            openSessionPane(live, false);
+            renderSessionFrame(selectedSession, frame);
+            document.getElementById("session-input").focus();
+        })()""")
+        button = "document.querySelector('.session-input .session-send-btn')"
+        self.assertFalse(self.browser.evaluate(f"{button}.checkVisibility()"))
+        self.browser.call("Input.insertText", text="one")
+        enter = {"key": "Enter", "windowsVirtualKeyCode": 13}
+        self.browser.call("Input.dispatchKeyEvent", type="keyDown", text="\r", **enter)
+        self.browser.call("Input.dispatchKeyEvent", type="keyUp", **enter)
+        self.browser.call("Input.insertText", text="two")
+        self.assertEqual(self.browser.evaluate("document.getElementById('session-input').value"), "one\ntwo")
+        self.assertEqual(self.browser.evaluate("sent.length"), 0)
+        # The text, the file button and the send button are side by side.
+        self.assertTrue(self.browser.evaluate("""(() => {
+            const field = document.getElementById("session-input");
+            const [file, send] = [".session-file-btn", ".session-send-btn"]
+                .map(name => document.querySelector(".session-input " + name).getBoundingClientRect());
+            const box = field.getBoundingClientRect();
+            return box.right - parseFloat(getComputedStyle(field).paddingRight) <= file.left
+                && file.right <= send.left && send.right <= box.right
+                && file.top === send.top && send.top >= box.top && send.bottom <= box.bottom;
+        })()"""))
+        box = self.browser.evaluate(
+            f"(r => ({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }}))({button}.getBoundingClientRect())")
+        for event in ("mousePressed", "mouseReleased"):
+            self.browser.call("Input.dispatchMouseEvent", type=event, button="left", clickCount=1, **box)
+        wait_for(lambda: self.browser.evaluate("sent.length === 1 && !selectedSession.sending"),
+                 timeout=10, what="the message")
+        self.assertEqual(self.browser.evaluate("sent[0].text"), "one\ntwo")
+        self.assertEqual(self.browser.evaluate("document.activeElement.id"), "session-input")
+
     def test_closed_session_is_deleted_from_its_menu(self) -> None:
         self.browser.open(f"{self.url}/sessions")
         wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
@@ -897,6 +945,11 @@ class UiTest(unittest.TestCase):
         # The PNG header holds the width: larger images are scaled down.
         self.assertEqual((stored[:4], int.from_bytes(stored[16:20], "big")), (b"\x89PNG", 2000))
         self.assertEqual(self.browser.evaluate("newSessionDraft"), text)
+        self.assertTrue(self.browser.evaluate("""(() => {
+            const [file, send] = [".session-file-btn", ".session-send-btn"]
+                .map(name => document.querySelector(".session-new-prompt-wrap " + name).getBoundingClientRect());
+            return send.width > 0 && file.right <= send.left && file.top === send.top;
+        })()"""))
 
         def add(content, name):
             self.browser.evaluate("addFile(document.getElementById('new-session-prompt'),"

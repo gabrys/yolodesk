@@ -15,9 +15,10 @@ function renderSessionsView(app) {
           <div id="new-session-continue-pill" class="session-continue-row" hidden></div>
           <div class="session-new-prompt-wrap">
             <textarea id="new-session-prompt" class="session-prompt" name="prompt" aria-label="Initial prompt"
-              placeholder="Initial prompt" maxlength="8000" rows="1" enterkeyhint="send"
+              placeholder="Initial prompt" maxlength="8000" rows="1" enterkeyhint="${PROMPT_ENTER_HINT}"
               onkeydown="handleSessionPromptKey(event)" oninput="handleNewSessionPromptInput(this)"></textarea>
             ${renderFileButton('new-session-prompt')}
+            ${renderSendButton('Create session')}
             <button id="new-session-create-btn" type="submit" class="session-create-btn">Create</button>
           </div>
         </form>
@@ -151,7 +152,7 @@ function renderSessionsView(app) {
   terminal.classList.toggle('session-closed', closed);
   const promptField = document.getElementById('session-input');
   if (promptField) {
-    promptField.placeholder = closed ? (canReopen ? 'Session closed · type to reopen' : 'Session closed · its agent is not installed') : '↲ to send · Shift+↲ for a new line';
+    promptField.placeholder = closed ? (canReopen ? 'Session closed · type to reopen' : 'Session closed · its agent is not installed') : SESSION_INPUT_PLACEHOLDER;
     if (closed) promptField.disabled = reopening || !canReopen;
   }
   updateAttachmentsButton();
@@ -175,10 +176,11 @@ function renderSessionsView(app) {
         <div id="session-preview" class="session-preview" aria-label="Terminal screen"></div>
         <form class="session-input" onsubmit="submitSessionInput(event)">
           <textarea id="session-input" class="session-prompt" rows="1" aria-label="Terminal input"
-            placeholder="↲ to send · Shift+↲ for a new line"
+            placeholder="${SESSION_INPUT_PLACEHOLDER}"
             onkeydown="handleSessionPromptKey(event)" oninput="resizeSessionInput(this)"
-            maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" disabled></textarea>
+            maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="${PROMPT_ENTER_HINT}" disabled></textarea>
           ${renderFileButton('session-input')}
+          ${renderSendButton('Send')}
           <div class="session-keys">
             <button type="button" class="session-key-wide" onclick="sendSessionInput({ key: 'TabOnly' })" title="Tab" aria-label="Send Tab">Tab</button>
             <button type="button" class="session-key-glyph" onclick="sendSessionInput({ text: '' })" title="Enter" aria-label="Send Enter"><svg class="key-glyph" viewBox="0 0 10 12" aria-hidden="true"><path d="M8.5 0.75V8.5H1.5M4.5 5.5L1.5 8.5L4.5 11.5"/></svg></button>
