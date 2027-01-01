@@ -116,7 +116,7 @@ they are still running.
     newest are listed; subdirectories, hidden files and symbolic links are not. Deleting a session
     deletes its attachments.
 - **Preview.** While a preview is open, the agent resizes the tmux window to
-  100×160. It restores the previous sizing 15 seconds after the last request.
+  100×300. It restores the previous sizing 15 seconds after the last request.
 - **Closing.** Closing a session ends the CLI and discards unsent text. The
   conversation can be reopened.
 - **ttyd.** This shares the tmux window through a temporary Cloudflare Quick

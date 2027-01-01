@@ -55,9 +55,9 @@ class PreviewWindowSizeTests(unittest.TestCase):
             tmux.side_effect = ["", "", "manual", ""]
             sizes.renew("123", "@1", "80", "24", "latest")
             sizes.renew("123", "@2", "90", "35", "manual")
-            tmux.assert_called_with("resize-window", "-t", "@2", "-x", "100", "-y", "160")
+            tmux.assert_called_with("resize-window", "-t", "@2", "-x", "100", "-y", "300")
             clock.return_value += yolodesk_agent.PREVIEW_IDLE_SECONDS - 1
-            self.assertFalse(sizes.renew("123", "@1", "100", "160", "manual"))
+            self.assertFalse(sizes.renew("123", "@1", "100", "300", "manual"))
             self.assertEqual(tmux.call_count, 4)
 
             clock.return_value += 1
