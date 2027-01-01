@@ -3336,7 +3336,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertIn("return Boolean(provider && !provider.error);", page_html)
         self.assertIn("if (!agentPresetAvailable(presetName))", page_html)
         self.assertIn("input.disabled = !available || Boolean(state?.exhausted && someFree);", page_html)
-        self.assertIn("label.agent-preset-exhausted span { text-decoration: line-through;", page_html)
+        self.assertIn("label.agent-preset-exhausted span { opacity: 0.5; }", page_html)
 
     def test_header_usage_frames_agent_presets_by_pace(self) -> None:
         with urllib.request.urlopen(f"{self.base_url}/ai-usage", timeout=5.0) as resp:
@@ -3476,7 +3476,7 @@ class YolodeskTest(unittest.TestCase):
             self.assertNotIn('id="new-session-projects"', page_html)
             self.assertIn('<input type="hidden" id="new-session-project-id" name="project_id" value="">', page_html)
             self.assertIn(
-                ".session-launch-agents label + label { border-left: 1px solid var(--border); }",
+                ".session-launch-agents { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }",
                 page_html,
             )
             # Terminal-key padding applies only to the terminal input, not New session's prompt.
