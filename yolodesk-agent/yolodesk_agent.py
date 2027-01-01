@@ -648,8 +648,12 @@ metadata file.
 
 Merge into the shared checkout or push only when the user asks. First rebase your branch onto
 the local main branch, resolving conflicts and rerunning tests in the worktree. Then, if the
-shared checkout is clean and on its main branch, run only `git merge --ff-only` or
-`git cherry-pick` there. If main has moved in the meantime, rebase again.
+shared checkout is clean and on its main branch, run only `git merge --ff-only` there. If main
+has moved in the meantime, rebase again.
+
+Don't cherry-pick in the shared checkout: a conflict would block other sessions. To merge only
+some commits, create a new branch from the local main branch in your worktree, cherry-pick them
+there, rerun the tests, and merge that branch with `git merge --ff-only` as above.
 """
 
 
