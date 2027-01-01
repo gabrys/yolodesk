@@ -200,11 +200,12 @@ yolodesk.example.com {
 }
 ```
 
-The server refuses changes through `/api/ui/*` that come from a page on another
-site. For this, the proxy must pass on the `Sec-Fetch-Site` and `Origin` headers,
-and should keep the original `Host`, as Caddy does by default (in nginx:
-`proxy_set_header Host $http_host;`): browsers without `Sec-Fetch-Site` are
-checked by comparing `Origin` with `Host`.
+The server refuses changes through `/api/ui/*` and VM terminal connections that
+come from a page on another site. For this, the proxy must pass on the
+`Sec-Fetch-Site` and `Origin` headers and keep the original `Host`, as Caddy does
+by default (in nginx: `proxy_set_header Host $http_host;`). Where the browser does
+not send `Sec-Fetch-Site`, as some do not for the terminal, the server compares
+`Origin` with `Host`.
 
 The adapter keeps its settings in `AAP_CONFIG_DIR` (default: the user config
 directory plus `aap`).

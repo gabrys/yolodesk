@@ -8,6 +8,7 @@ import socket
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from yolodesk_server.approvals import ApprovalHub
 from yolodesk_server.rules import RuleStore
@@ -21,7 +22,10 @@ class CrossSiteTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.hub = ApprovalHub(RuleStore(tmp / "rules.json"))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub))
+        self.vm_manager = mock.Mock()
+        self.terminal = self.vm_manager.get.return_value.ssh_pty_command
+        self.terminal.return_value = ["echo", "shell"]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=self.vm_manager))
         self.address = server.server_address
         self.host = f"127.0.0.1:{self.address[1]}"
         self.addCleanup(server.server_close)
@@ -96,6 +100,40 @@ class CrossSiteTest(unittest.TestCase):
             with self.subTest(content_type):
                 self.assertEqual(
                     self.request("POST", "/api/ui/files?name=a", b"x", {"Content-Type": content_type}), status)
+
+    def open_terminal(self, headers: dict) -> bytes:
+        lines = {"Host": self.host, "Connection": "Upgrade", "Upgrade": "websocket",
+                 "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", **headers}
+        with socket.create_connection(self.address, timeout=5) as client:
+            client.sendall("\r\n".join([
+                "GET /api/ui/vm/terminal HTTP/1.1", *(f"{name}: {value}" for name, value in lines.items()), "", "",
+            ]).encode())
+            answer = b""
+            while part := client.recv(65536):
+                answer += part
+            return answer
+
+    def test_terminal_opens_only_from_own_pages(self) -> None:
+        for headers in (
+            {},
+            {"Origin": f"http://{self.host}"},
+            {"Origin": "https://yolodesk.example.com", "Host": "yolodesk.example.com"},
+            {"Origin": "https://yolodesk.example.com", "Sec-Fetch-Site": "same-origin"},
+        ):
+            with self.subTest(headers=headers):
+                answer = self.open_terminal(headers)
+                self.assertTrue(answer.startswith(b"HTTP/1.1 101 "), answer)
+                self.assertIn(b"shell", answer)
+        self.terminal.reset_mock()
+        for headers in (
+            {"Origin": "https://evil.example"},
+            {"Origin": "null"},
+            {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+            {"Origin": "https://evil.example", "Upgrade": "WebSocket"},
+        ):
+            with self.subTest(headers=headers):
+                self.assertTrue(self.open_terminal(headers).startswith(b"HTTP/1.1 403 "))
+        self.terminal.assert_not_called()
 
     def test_a_request_hidden_in_a_refused_body_is_not_served(self) -> None:
         hidden = (f"POST /api/ui/rules HTTP/1.1\r\nHost: {self.host}\r\nContent-Type: application/json\r\n"

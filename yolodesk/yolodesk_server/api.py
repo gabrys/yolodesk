@@ -78,8 +78,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
         try:
-            if self.command != "GET" and url.path.startswith("/api/ui/"):
-                self._check_same_site_request(url.path)
+            if url.path.startswith("/api/ui/"):
+                # CORS does not stop another site from reading and writing a WebSocket.
+                if self.command != "GET" or "Upgrade" in self.headers:
+                    self._check_same_site()
+                if self.command != "GET":
+                    self._check_body_type(url.path)
             function(self, *(part.strip("/") for part in match.groups()))
         except ApiError as exc:
             self._send_json(exc.status, {"error": str(exc)})
@@ -112,13 +116,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def _check_same_site_request(self, path: str) -> None:
-        """Refuse a change that a page on another site makes in the browser of a Web UI user.
+    def _check_same_site(self) -> None:
+        """Refuse a request that a page on another site makes in the browser of a Web UI user.
 
         Clients other than browsers send neither Sec-Fetch-Site nor Origin.
         """
         # The browser compares the origins itself, so a proxy that changes Host does not matter.
-        # Browsers leave this header out on plain HTTP, except on localhost.
+        # Browsers leave this header out on plain HTTP, except on localhost,
+        # and some leave it out for WebSockets.
         site = self.headers.get("Sec-Fetch-Site")
         origin = self.headers.get("Origin")
         if site is not None:
@@ -131,6 +136,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             foreign = False
         if foreign:
             raise ApiError(HTTPStatus.FORBIDDEN, "Requests from other sites are not allowed.")
+
+    def _check_body_type(self, path: str) -> None:
         # Another site can send neither of these types without asking first (CORS), which is never granted.
         if self.headers.get("Content-Length", "0").strip() != "0" or "Transfer-Encoding" in self.headers:
             self._require_content_type("application/octet-stream" if path == "/api/ui/files" else "application/json")
