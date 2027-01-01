@@ -191,7 +191,6 @@ async function fetchKnownHosts() {
     defaultKnownHost = typeof data.default === 'string' ? data.default : '';
     vmKnownHost = typeof data.vm === 'string' ? data.vm : '';
     if (!vmAgentReported && vmStatus?.state === 'ready' && data.measured?.includes(vmKnownHost)) {
-      await fetchUsage();  // New session, where the setup ends, then starts with the right agents.
       vmAgentReported = true;
       if (activeTab === 'setup') updateVmOnboarding();
     }

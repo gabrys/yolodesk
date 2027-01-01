@@ -328,7 +328,10 @@ class UiTest(unittest.TestCase):
         vm.hostname = "vm:default"
         vm.status.side_effect = lambda: dict(status)
         vm.set_onboarding_state.side_effect = lambda state: status.update(onboarding_state=state)
-        vm.auth_status.return_value = {}
+        # Codex was signed in to during the setup.
+        signed_in_at = time.time()
+        vm.auth_status.side_effect = lambda: {"codex": {
+            "authenticated": True, "usage_wait": {"signed_in_at": signed_in_at, "usage_since": signed_in_at}}}
         vm.login_status.return_value = {}
         vm.repos_status.return_value = {"vm_ready": True, "repos": []}
         vm.list_github_repos.return_value = []
@@ -358,13 +361,22 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: title() == "Checking the coding agents", timeout=10, what="the wait for the agent")
         self.assertEqual(status["onboarding_state"], "active")
 
-        report(usage_measured_at=time.time(), providers={
+        # This measurement started before the login, so it does not show Codex as signed in.
+        report(usage_measured_at=signed_in_at - 1, providers={
             "codex": {"name": "Codex", "groups": [], "error": "Not signed in"}})
+        wait_for(lambda: self.browser.evaluate("vmAgentReported"), timeout=10, what="the first full report")
+        self.browser.evaluate("fetchVmStatus()")
+        self.assertEqual(title(), "Checking the coding agents")
+        self.assertEqual(status["onboarding_state"], "active")
+
+        report(usage_measured_at=time.time(), providers={
+            "codex": {"name": "Codex", "groups": [{"name": "Codex", "windows": []}], "error": None},
+            "openrouter": {"name": "OpenRouter", "groups": [], "error": "Not signed in"}})
         wait_for(lambda: self.browser.evaluate("location.pathname") == "/sessions", timeout=15, what="the Sessions tab")
         self.assertEqual(status["onboarding_state"], "complete")
         self.assertEqual(self.browser.evaluate("""[...document.querySelectorAll(
             '#new-session-form input[name=runtime]')]
-            .filter(input => !input.closest('label').hidden).map(input => input.value)"""), ["nope"])
+            .filter(input => !input.closest('label').hidden).map(input => input.value)"""), ["codex", "nope"])
 
     def test_setup_hides_vm_logs_when_ready_for_github(self) -> None:
         self.browser.open(f"{self.url}/setup")
