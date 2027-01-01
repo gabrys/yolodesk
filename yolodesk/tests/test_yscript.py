@@ -268,7 +268,7 @@ class AskRuleReasonTests(HubCase):
                     self.assertEqual(decided["decision"]["reason"], expected)
 
     def test_bundled_ask_rules_have_reasons(self):
-        rules = [r for r in self.rules.list_rules() if r["action"] == "ask"]
+        rules = [r for r in self.rules.list_rules() if r["action"] in {"ask", "ask-allow"}]
         self.assertTrue(rules)
         self.assertEqual([r["id"] for r in rules if not r["reason"]], [])
 
