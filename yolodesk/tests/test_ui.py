@@ -988,7 +988,7 @@ class UiTest(unittest.TestCase):
                 renderSessionFrame(selectedSession, frame);
             };
             window.field = () => document.getElementById("session-input");
-            window.listed = () => [...document.querySelectorAll("#session-input-files li span")].map(s => s.textContent);
+            window.listed = () => [...document.querySelectorAll("#session-input-files li > span")].map(s => s.textContent);
             show("1");
             field().value = "See this ";
             changeMessageFiles(field(), [{ id: "0123456789", kind: "image", name: "<b>.png" },
@@ -999,6 +999,20 @@ class UiTest(unittest.TestCase):
         self.assertTrue(self.browser.evaluate(
             "document.getElementById('session-input-files').getBoundingClientRect().top"
             " >= field().getBoundingClientRect().bottom"))
+        # A long name is shortened in the middle, so that its pill fits the list.
+        shown = self.browser.evaluate("""(() => {
+            const files = field().messageFiles;
+            setMessageFiles(field(), [{ id: "0", kind: "file", name: "long name ".repeat(20) + "the end.txt" }]);
+            const list = document.getElementById("session-input-files");
+            const [start, end] = list.querySelectorAll(".message-file-name span");
+            const pill = list.querySelector("li").getBoundingClientRect();
+            const result = [start.scrollWidth > start.clientWidth, end.scrollWidth <= end.clientWidth, end.textContent,
+                pill.right <= list.getBoundingClientRect().right,
+                list.querySelector("button").getBoundingClientRect().right <= pill.right];
+            setMessageFiles(field(), files);
+            return result;
+        })()""")
+        self.assertEqual(shown, [True, True, "he end.txt", True, True])
         self.browser.evaluate("show('2')")
         self.assertEqual(self.browser.evaluate("listed()"), [])
         self.browser.evaluate("show('1')")

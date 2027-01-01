@@ -69,12 +69,21 @@ function renderMessageFiles(fieldId) {
   return `<ul id="${fieldId}-files" class="message-files" aria-label="Files to send" hidden></ul>`;
 }
 
+// CSS shortens only the end of a text, so a long name is cut in two and its first part gives way:
+// the end, with the extension, stays visible.
+function renderMessageFileName(name) {
+  const chars = Array.from(name);
+  const end = chars.length > 20 ? chars.length - 10 : chars.length;
+  return `<span class="message-file-name" title="${esc(name)}"><span>${esc(chars.slice(0, end).join(''))}</span><span>${
+    esc(chars.slice(end).join(''))}</span></span>`;
+}
+
 function setMessageFiles(field, files) {
   field.messageFiles = files;
   field.classList.toggle('has-files', files.length > 0);
   const list = document.getElementById(field.id + '-files');
   list.hidden = !files.length;
-  list.innerHTML = files.map(file => `<li><span title="${esc(file.name)}">${esc(file.name)}</span>
+  list.innerHTML = files.map(file => `<li>${file.kind === 'image' ? ICON_IMAGE : ICON_FILE}${renderMessageFileName(file.name)}
     <button type="button" data-field="${field.id}" data-file="${esc(file.id)}" onclick="removeMessageFile(this)"
       title="Remove" aria-label="Remove ${esc(file.name)}">×</button></li>`).join('');
 }

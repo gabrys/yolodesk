@@ -792,7 +792,14 @@
     display: inline-flex; align-items: center; min-width: 0; max-width: 100%; padding-left: 8px;
     border: 1px solid var(--border); border-radius: 6px; background: #21262d; font-size: 12.5px;
   }
-  .message-files span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .message-files svg {
+    flex: none; width: 15px; height: 15px; margin-right: 6px; fill: none; stroke: var(--muted); stroke-width: 1.9;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  /* The first part of a long name shrinks; see renderMessageFileName(). */
+  .message-file-name { display: flex; min-width: 0; white-space: pre; }
+  .message-file-name span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .message-file-name span:last-child { flex: none; }
   .message-files button {
     flex: none; width: 28px; height: 28px; padding: 0; border: 0; background: transparent;
     color: var(--muted); font-size: 16px; line-height: 1;
