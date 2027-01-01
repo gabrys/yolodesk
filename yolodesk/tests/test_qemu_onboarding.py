@@ -709,9 +709,15 @@ class QemuOnboardingTests(unittest.TestCase):
                     for part in message["content"]]
 
         def act(row: dict, action: str, **fields) -> None:
+            job = uuid.uuid4().hex
             server.post("/api/ui/sessions/launch", {
-                "id": uuid.uuid4().hex, "action": action, "runtime": "pi", "session_id": row["session_id"], **fields,
+                "id": job, "action": action, "runtime": "pi", "session_id": row["session_id"], **fields,
             })
+            result = wait_for(
+                lambda: (found := server.get(f"/api/ui/sessions/launch/{job}"))["state"] == "finished" and found,
+                timeout=60, what=f"the agent to {action} the session",
+            )
+            self.assertNotIn("error", result, f"The agent could not {action} the session")
 
         row = wait_for(session, timeout=90, what="the session to answer")
         identifier = row["session_id"]
