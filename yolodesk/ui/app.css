@@ -1075,7 +1075,7 @@
   .setup-agent-option input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--blue-h); }
   .setup-agent-option:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
   .setup-agent-options > .setup-agent-option, .setup-pi { border: 1px solid var(--border); border-radius: 6px; }
-  .setup-agent-options > .setup-agent-option:has(input:checked) { border-color: var(--blue-h); }
+  .setup-agent-options > .setup-agent-option:has(input:checked), .setup-pi:has(input:checked) { border-color: var(--blue-h); }
   .setup-pi { grid-column: 1 / -1; padding-bottom: 6px; }
   .setup-pi > .setup-agent-option + .setup-agent-option { margin-left: 28px; }
   .setup-agent-note { display: block; color: var(--muted); font-size: 13px; }
