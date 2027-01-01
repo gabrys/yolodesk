@@ -36,25 +36,55 @@ function attachmentLinks(terminal, y) {
   }));
 }
 
-// The file shown in the dialog: its request, and the object URL of its content.
+const ATTACHMENT_GALLERY_PREF_KEY = 'yolodesk.attachments.gallery';
+// Same as IMAGE_TYPES in yolodesk_server/files.py.
+const ATTACHMENT_IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
+
+// What the dialog shows, a file or the gallery: its requests, and the object URL of the file's content.
 let attachmentView = null;
+// Images loaded for the gallery, { blob, url } by attachmentKey(), kept while the dialog is open.
+const attachmentImages = new Map();
+
+function attachmentKey(file) {
+  return JSON.stringify([selectedSession?.attachments?.session_id, file.name, file.size, file.modified]);
+}
 
 function endAttachmentView() {
   attachmentView?.controller.abort();
+  attachmentView?.observer?.disconnect();
   if (attachmentView?.url) URL.revokeObjectURL(attachmentView.url);
   attachmentView = null;
 }
 
-function showAttachmentDialog(title, body, actions = '') {
+function closeAttachments() {
+  endAttachmentView();
+  for (const image of attachmentImages.values()) URL.revokeObjectURL(image.url);
+  attachmentImages.clear();
+}
+
+function showAttachmentDialog(title, body, { actions = '', tools = '', gallery = false } = {}) {
   const dialog = document.getElementById('attachments-dialog');
+  dialog.classList.toggle('attachments-gallery', gallery);
   dialog.innerHTML = `
-    <h2 id=\"attachments-title\">${esc(title)}</h2>
-    <div class=\"attachment-body\">${body}</div>
-    <div class=\"vm-actions\">${actions}
-      <button type=\"button\" class=\"ghost\" onclick="this.closest('dialog').close()">Close</button>
-    </div>`;
+    <div class="attachments-head">
+      <h2 id="attachments-title">${esc(title)}</h2>${tools}
+      <button type="button" class="attachments-close" onclick="this.closest('dialog').close()"
+        title="Close" aria-label="Close">×</button>
+    </div>
+    <div class="attachment-body">${body}</div>
+    ${actions && `<div class="vm-actions">${actions}</div>`}`;
   if (!dialog.open) dialog.showModal();
   return dialog;
+}
+
+async function fetchAttachment(attachments, name, signal) {
+  const query = new URLSearchParams({ session_id: attachments.session_id, hostname: attachments.hostname, name });
+  const response = await fetch('/api/ui/sessions/attachment?' + query, { signal });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || `Could not open the file (HTTP ${response.status}).`);
+  }
+  return response.blob();
 }
 
 function fmtFileSize(bytes) {
@@ -64,12 +94,76 @@ function fmtFileSize(bytes) {
 
 function openAttachments() {
   endAttachmentView();
-  const items = sessionAttachments().map(file => `
-    <button type=\"button\" class=\"attachment-item\" data-name=\"${esc(file.name)}\" onclick=\"openAttachment(this.dataset.name)\">
-      <span>${esc(file.name)}</span>
+  const files = sessionAttachments();
+  const gallery = prefGet(ATTACHMENT_GALLERY_PREF_KEY) === '1';
+  const items = files.map(file => {
+    const icon = ATTACHMENT_IMAGE.test(file.name) ? ICON_IMAGE : ICON_FILE;
+    return `
+    <button type="button" class="${gallery ? 'attachment-tile' : 'attachment-item'}" data-name="${esc(file.name)}" onclick="openAttachment(this.dataset.name)">
+      ${gallery ? `<span class="attachment-thumb">${icon}</span>` : icon}${renderMessageFileName(file.name)}
       <small>${fmtFileSize(file.size)} · ${esc(fmtHumanTime(file.modified * 1000))}</small>
-    </button>`).join('');
-  showAttachmentDialog('Attachments', items || `<p class=\"meta\">No attachments.</p>`);
+    </button>`;
+  }).join('');
+  const label = gallery ? 'Show list' : 'Show gallery';
+  const dialog = showAttachmentDialog('Attachments', items || '<p class="meta">No attachments.</p>', {
+    gallery: gallery && files.length > 0,
+    tools: files.length ? `<button type="button" class="ghost icon-btn session-grid-open" onclick="toggleAttachmentGallery()"
+      title="${label}" aria-label="${label}" aria-pressed="${gallery}">${ICON_GRID}</button>` : '',
+  });
+  if (gallery) loadAttachmentThumbs(dialog, files);
+}
+
+function toggleAttachmentGallery() {
+  prefSet(ATTACHMENT_GALLERY_PREF_KEY, prefGet(ATTACHMENT_GALLERY_PREF_KEY) === '1' ? '' : '1');
+  openAttachments();
+  document.querySelector('#attachments-dialog .session-grid-open')?.focus();
+}
+
+// Loads the images scrolled into view, one at a time: each comes whole from the agent's machine.
+// An image that cannot be loaded keeps its icon.
+function loadAttachmentThumbs(dialog, files) {
+  const { attachments } = selectedSession;
+  const view = attachmentView = { controller: new AbortController(), url: null };
+  const visible = new Set();
+  let loading = false;
+  const show = (tile, { url }) => {
+    const image = document.createElement('img');
+    image.alt = '';
+    image.onload = () => tile.querySelector('.attachment-thumb').replaceChildren(image);
+    image.src = url;
+  };
+  const load = async () => {
+    if (loading) return;
+    loading = true;
+    while (visible.size && attachmentView === view) {
+      const [tile] = visible;
+      visible.delete(tile);
+      view.observer.unobserve(tile);
+      const file = files.find(item => item.name === tile.dataset.name);
+      try {
+        const blob = await fetchAttachment(attachments, file.name, view.controller.signal);
+        if (attachmentView !== view) return;
+        const image = { blob, url: URL.createObjectURL(blob) };
+        attachmentImages.set(attachmentKey(file), image);
+        show(tile, image);
+      } catch (e) {}
+    }
+    loading = false;
+  };
+  view.observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) visible.add(target);
+      else visible.delete(target);
+    }
+    load();
+  }, { root: dialog });
+  for (const tile of dialog.querySelectorAll('.attachment-tile')) {
+    const file = files.find(item => item.name === tile.dataset.name);
+    if (!ATTACHMENT_IMAGE.test(file.name)) continue;
+    const loaded = attachmentImages.get(attachmentKey(file));
+    if (loaded) show(tile, loaded);
+    else view.observer.observe(tile);
+  }
 }
 
 async function openAttachment(name) {
@@ -78,7 +172,7 @@ async function openAttachment(name) {
   endAttachmentView();
   const view = attachmentView = { controller: new AbortController(), url: null };
   const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`,
-    `<button type=\"button\" class=\"ghost\" onclick=\"openAttachments()\">All files</button>`);
+    { actions: '<button type="button" class="ghost" onclick="openAttachments()">All files</button>' });
   const body = dialog.querySelector('.attachment-body');
   const showText = (tag, className, text) => {
     const element = document.createElement(tag);
@@ -87,13 +181,9 @@ async function openAttachment(name) {
     body.replaceChildren(element);
   };
   try {
-    const query = new URLSearchParams({ session_id: attachments.session_id, hostname: attachments.hostname, name });
-    const response = await fetch('/api/ui/sessions/attachment?' + query, { signal: view.controller.signal });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      throw new Error(result.error || `Could not open the file (HTTP ${response.status}).`);
-    }
-    const blob = await response.blob();
+    const file = sessionAttachments().find(item => item.name === name);
+    const blob = (file && attachmentImages.get(attachmentKey(file))?.blob)
+      || await fetchAttachment(attachments, name, view.controller.signal);
     const text = blob.type.startsWith('text/') ? await blob.text() : null;
     if (attachmentView !== view) return;
     view.url = URL.createObjectURL(blob);

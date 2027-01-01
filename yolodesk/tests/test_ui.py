@@ -1245,6 +1245,30 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: self.browser.evaluate(f"!{body}"), timeout=5, what="the dialog to close")
         self.assertTrue(self.browser.evaluate("Boolean(selectedSession)"))
 
+        # The gallery loads only the images, and a loaded one opens without another request.
+        self.browser.evaluate(f"{button}.click()")
+        self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-item svg').length"), 3)
+        self.browser.evaluate("""(() => {
+          const original = window.fetch;
+          window.opened = [];
+          window.fetch = (url, options) => {
+            if (url.startsWith('/api/ui/sessions/attachment?')) opened.push(new URLSearchParams(url.split('?')[1]).get('name'));
+            return original(url, options);
+          };
+          document.querySelector('#attachments-dialog .session-grid-open').click();
+        })()""")
+        self.assertEqual(shown("querySelector('.attachment-tile img')?.naturalWidth"), 40)
+        self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-tile svg').length"), 2)
+        self.browser.evaluate(f"{body}.querySelector('.attachment-tile:has(img)').click()")
+        self.assertEqual(shown("querySelector(':scope > img')?.naturalWidth"), 40)
+        self.browser.click("#attachments-dialog .vm-actions button", "All files")
+        self.assertEqual(shown("querySelector('.attachment-tile img')?.naturalWidth"), 40)
+        self.assertEqual(self.browser.evaluate("opened"), ["wykres-ż.svg"])
+        self.browser.evaluate("document.querySelector('#attachments-dialog .session-grid-open').click()")
+        self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-item').length"), 3)
+        self.browser.evaluate("document.querySelector('#attachments-dialog .attachments-close').click()")
+        wait_for(lambda: self.browser.evaluate("attachmentImages.size === 0"), timeout=5, what="the images to be freed")
+
         def click(row, column):
             x, y = self.browser.evaluate(f"""(() => {{
               const box = document.querySelector('#session-preview .xterm-screen').getBoundingClientRect();

@@ -108,7 +108,7 @@ they are still running.
     message is not sent. Yolodesk keeps its copy for 7 days, so that the message can be sent
     again.
   - *From the agent.* Any file a coding agent saves there shows up under the paperclip button in
-    the bar of the open session. You can also click `attachments/<name>` in its terminal. Images
+    the bar of the open session, as a list or a gallery with thumbnails. You can also click `attachments/<name>` in its terminal. Images
     (PNG, JPEG, GIF, WebP, SVG) and UTF-8 text open in Yolodesk; other files, HTML included, can
     only be downloaded, which the Android app does not support. `~/yolo/AGENTS.md` tells agents
     about it.
