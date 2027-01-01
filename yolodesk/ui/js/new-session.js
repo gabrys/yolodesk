@@ -284,25 +284,34 @@ function initNewSessionForm() {
 
 // Unsent New session prompt, kept across tabs and page reloads. Fork in… / Continue in…
 // neither shows nor replaces it: text typed there is kept apart, with pendingContinueFrom.
-let newSessionDraft = prefGet(NEW_SESSION_DRAFT_KEY) || '';
-let continueDraft = '';
+// Both are { text, files } or null; see messageDraft().
+let newSessionDraft = loadNewSessionDraft();
+let continueDraft = null;
 
-function setNewSessionDraft(text) {
-  newSessionDraft = text;
-  prefSet(NEW_SESSION_DRAFT_KEY, text);
+function loadNewSessionDraft() {
+  const text = prefGet(NEW_SESSION_DRAFT_KEY) || '';
+  let files = [];
+  try {
+    files = JSON.parse(prefGet(NEW_SESSION_DRAFT_FILES_KEY) || '[]');
+  } catch (e) {}
+  return text || files.length ? { text, files } : null;
 }
 
-function fillNewSessionPrompt(text) {
+function setNewSessionDraft(draft) {
+  newSessionDraft = draft;
+  prefSet(NEW_SESSION_DRAFT_KEY, draft?.text || '');
+  prefSet(NEW_SESSION_DRAFT_FILES_KEY, JSON.stringify(draft?.files || []));
+}
+
+function fillNewSessionPrompt(draft) {
   const field = document.getElementById('new-session-prompt');
-  if (!field) return;
-  field.value = text;
-  resizeSessionInput(field);
+  if (field) fillMessage(field, draft);
 }
 
 function handleNewSessionPromptInput(field) {
   resizeSessionInput(field);
-  if (pendingContinueFrom) continueDraft = field.value;
-  else setNewSessionDraft(field.value);
+  if (pendingContinueFrom) continueDraft = messageDraft(field);
+  else setNewSessionDraft(messageDraft(field));
 }
 
 function submitNewSession(event) {
@@ -337,17 +346,24 @@ function submitNewSession(event) {
     directories: sortRepos(project.repos).map(repoDirectory),
     agent_preset: presetName,
   };
-  let prompt = String(data.get('prompt') || '');
+  const field = document.getElementById('new-session-prompt');
+  const files = field.messageFiles || [];
+  let text = field.value;
   if (pendingContinueFrom) {
     metadata.continued_from = pendingContinueFrom;
-    const customPrompt = prompt.replace(FILE_LINK, '[$1]').trim().replace(/\s+/g, ' ');
-    const title = (customPrompt || (pendingContinueFrom.name || '').trim()).slice(0, 240);
+    const title = promptTitle(text) || (pendingContinueFrom.name || '').trim().slice(0, 240);
     if (title) metadata.title = title;
-    const prefix = buildContinueSessionPrefix(pendingContinueFrom);
-    const suffix = prompt.trim() || CONTINUE_DEFAULT_PROMPT;
-    prompt = `${prefix}\n\n${suffix}`.slice(0, 8000);
-    clearPendingContinueFrom();
+    // Files alone are a message too, so they replace the default prompt.
+    const suffix = text.trim() || (files.length ? '' : CONTINUE_DEFAULT_PROMPT);
+    text = `${buildContinueSessionPrefix(pendingContinueFrom)}\n\n${suffix}`.trim();
   }
+  const prompt = composeMessage(text, files);
+  if (prompt.length > field.maxLength) {
+    sessionActionError = `The prompt is ${prompt.length - field.maxLength} characters too long.`;
+    render();
+    return;
+  }
+  if (pendingContinueFrom) clearPendingContinueFrom();
   launchSession({ action: 'start', runtime: preset.runtime, model: preset.model || undefined, directory: '~',
-    prompt, metadata });
+    prompt, metadata }, { draft: { text, files } });
 }

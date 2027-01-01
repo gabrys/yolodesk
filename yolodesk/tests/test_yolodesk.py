@@ -1123,7 +1123,7 @@ class YolodeskTest(unittest.TestCase):
                 # So does an unsent New session prompt, which Fork in… / Continue in… leaves out.
                 self.assertIn('oninput="handleNewSessionPromptInput(this)"', page_html)
                 self.assertIn("fillNewSessionPrompt(pendingContinueFrom ? continueDraft : newSessionDraft);", page_html)
-                self.assertIn("  continueDraft = '';\n  fillNewSessionPrompt('');", page_html)
+                self.assertIn("  continueDraft = null;\n  fillNewSessionPrompt(null);", page_html)
                 # Starting/reopening sessions show as greyed terminal tiles in the grid, not as cards.
                 self.assertIn("const activeSection = gridOpen ? '' :", page_html)
                 self.assertIn("session-grid-tile--pending", page_html)
@@ -3481,7 +3481,7 @@ class YolodeskTest(unittest.TestCase):
             )
             # Terminal-key padding applies only to the terminal input, not New session's prompt.
             self.assertIn(
-                ".session-input .session-prompt:placeholder-shown:enabled { padding-right: 260px; }",
+                ".session-input .session-prompt:placeholder-shown:not(.has-files):enabled { padding-right: 260px; }",
                 page_html,
             )
             self.assertIn(

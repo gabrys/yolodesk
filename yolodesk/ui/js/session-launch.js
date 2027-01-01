@@ -48,6 +48,7 @@ async function waitForPendingSession(pending) {
 }
 
 // options.selection: a closed session's open view that reopens in place (reopenClosedSession).
+// options.draft: the message of a new session, given back to the form if the launch fails.
 async function launchSession(action, options = {}) {
   const inPlace = action.action === 'resume' ? options.selection || null : null;
   const isDelete = action.action === 'delete_recent';
@@ -94,7 +95,7 @@ async function launchSession(action, options = {}) {
       : '';
     const name = action.action === 'resume'
       ? (existing?.name || 'Untitled')
-      : (metaTitle || (action.prompt || '').replace(FILE_LINK, '[$1]').trim().replace(/\s+/g, ' ').slice(0, 240) || 'New session');
+      : (metaTitle || promptTitle(action.prompt || '') || 'New session');
     pending = {
       id,
       action: action.action,
@@ -112,8 +113,8 @@ async function launchSession(action, options = {}) {
   }
   // The pending card now carries the prompt, so free the form for the next one.
   if (isStart) {
-    if (!isContinue) setNewSessionDraft('');
-    fillNewSessionPrompt('');
+    if (!isContinue) setNewSessionDraft(null);
+    fillNewSessionPrompt(null);
     // Drop focus so the keyboard (and on mobile the on-screen keyboard) gets out of the way.
     document.getElementById('new-session-prompt')?.blur();
   }
@@ -155,7 +156,7 @@ async function launchSession(action, options = {}) {
     if (!pane) throw new Error('The agent did not confirm the launch. Check tmux before retrying.');
     pending.tmux_pane = pane;
     // The fork is running; bring back the prompt that was typed before it.
-    if (isContinue && !pendingContinueFrom && !document.getElementById('new-session-prompt')?.value) {
+    if (isContinue && !pendingContinueFrom && !messageDraft(document.getElementById('new-session-prompt'))) {
       fillNewSessionPrompt(newSessionDraft);
     }
     if (inPlace) {
@@ -185,9 +186,10 @@ async function launchSession(action, options = {}) {
     }
     // Give a failed prompt back unless a new one was typed meanwhile.
     if (isStart) {
-      if (!newSessionDraft) setNewSessionDraft(action.prompt || '');
-      if (!pendingContinueFrom && !document.getElementById('new-session-prompt')?.value) {
-        fillNewSessionPrompt(action.prompt || '');
+      const draft = options.draft || null;
+      if (!newSessionDraft) setNewSessionDraft(draft);
+      if (!pendingContinueFrom && !messageDraft(document.getElementById('new-session-prompt'))) {
+        fillNewSessionPrompt(draft);
       }
     }
     sessionActionError = error.message;

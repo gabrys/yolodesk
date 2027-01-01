@@ -94,7 +94,7 @@ function renderPendingContinueBanner() {
 
 function clearPendingContinueFrom() {
   pendingContinueFrom = null;
-  continueDraft = '';
+  continueDraft = null;
   renderPendingContinueBanner();
 }
 
@@ -196,8 +196,8 @@ function startContinueOrForkSession(session, mode) {
     setSessionProjectFilter(targetKey);
   }
   renderPendingContinueBanner();
-  continueDraft = '';
-  fillNewSessionPrompt('');
+  continueDraft = null;
+  fillNewSessionPrompt(null);
   document.getElementById('new-session-prompt')?.focus({ preventScroll: true });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }

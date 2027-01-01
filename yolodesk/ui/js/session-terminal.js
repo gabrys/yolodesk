@@ -337,12 +337,22 @@ function submitSessionInput(event) {
   event.preventDefault();
   const field = document.getElementById('session-input');
   if (field.readOnly) return;
-  const text = field.value;
+  const text = sessionInputMessage(field);
+  if (text === null) return;
   if (selectedSession?.closed) {
     reopenClosedSession(text);
     return;
   }
   sendSessionInput({ text });
+}
+
+// The message with its files, or null when they make it too long.
+function sessionInputMessage(field) {
+  const text = composeMessage(field.value, field.messageFiles || []);
+  if (text.length <= field.maxLength) return text;
+  document.getElementById('session-preview-status').textContent =
+    `The message and its attachments are longer than ${field.maxLength} characters.`;
+  return null;
 }
 
 // A pane opened this recently may be missing from reports scanned before it started.
@@ -393,10 +403,7 @@ function reattachClosedSelection(selection, pane, hostname, prompted) {
   selection.openedAt = Date.now();
   selection.frame = undefined;
   const field = document.getElementById('session-input');
-  if (field) {
-    field.value = '';
-    resizeSessionInput(field);
-  }
+  if (field) fillMessage(field, null);
   if (prompted) markSessionPrompted(selection.runtime, pane, selection.sessionId || '');
   render();
   refreshSessionPreview(selection);

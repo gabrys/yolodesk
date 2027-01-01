@@ -507,7 +507,9 @@ def prompt_title(text):
             text = re.split(r"(?:^|\n\n)Session metadata file: ", rest.strip())[0]
     except (ValueError, RecursionError):
         pass
-    # Files added in Yolodesk; see add_message_files() in yolodesk_agent.py.
+    # Files added in Yolodesk; see add_message_files() in yolodesk_agent.py. Their list under the text
+    # is left out, unless there is nothing else.
+    text = re.sub(r"\n\nAttachments:(?:\n- \[(?:image|file)\]\([^()\n]*\))+\s*$", "", text)
     text = re.sub(r"\[(image|file)\]\(/[^()\n]*/yolo/(?:files/[0-9-]{10}|[0-9a-f-]{36}/attachments)/[\w.-]+\)", r"[\1]", text)
     return " ".join(text.split())[:100]
 

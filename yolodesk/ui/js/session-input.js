@@ -1,5 +1,7 @@
 // An uploaded file in a message; the agent replaces the ID with its path in the session attachments.
 const FILE_LINK = /\[(image|file)\]\([0-9a-f]{10}\)/g;
+// The list that composeMessage() puts under the text.
+const FILE_LIST = /\n\nAttachments:(?:\n- \[(?:image|file)\]\([^()\n]*\))+\s*$/;
 const IMAGE_MAX_SIDE = 2000;
 const FILE_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -62,14 +64,56 @@ async function prepareImage(file) {
   return blob;
 }
 
-function insertFileLink(field, link) {
-  const { selectionStart: start, selectionEnd: end, value } = field;
-  const text = (/\S$/.test(value.slice(0, start)) ? ' ' : '') + link + (/^\S/.test(value.slice(end)) ? ' ' : '');
-  if (value.length - (end - start) + text.length > field.maxLength) {
-    throw new Error('There is no room for a file in this message.');
-  }
-  field.setRangeText(text, start, end, 'end');
+// The files of an unsent message, { id, kind, name }, are kept on its field and listed under it.
+function renderMessageFiles(fieldId) {
+  return `<ul id="${fieldId}-files" class="message-files" aria-label="Files to send" hidden></ul>`;
+}
+
+function setMessageFiles(field, files) {
+  field.messageFiles = files;
+  field.classList.toggle('has-files', files.length > 0);
+  const list = document.getElementById(field.id + '-files');
+  list.hidden = !files.length;
+  list.innerHTML = files.map(file => `<li><span title="${esc(file.name)}">${esc(file.name)}</span>
+    <button type="button" data-field="${field.id}" data-file="${esc(file.id)}" onclick="removeMessageFile(this)"
+      title="Remove" aria-label="Remove ${esc(file.name)}">×</button></li>`).join('');
+}
+
+// The field's own input handler keeps drafts.
+function changeMessageFiles(field, files) {
+  setMessageFiles(field, files);
   field.dispatchEvent(new Event('input'));
+}
+
+function removeMessageFile(button) {
+  const field = document.getElementById(button.dataset.field);
+  if (!field || field.disabled || field.readOnly) return;
+  changeMessageFiles(field, field.messageFiles.filter(file => file.id !== button.dataset.file));
+  field.focus({ preventScroll: true });
+}
+
+// The unsent message of a field, { text, files }, or null when there is none.
+function messageDraft(field) {
+  const files = field?.messageFiles || [];
+  return field && (field.value || files.length) ? { text: field.value, files } : null;
+}
+
+function fillMessage(field, draft) {
+  field.value = draft?.text || '';
+  setMessageFiles(field, draft?.files || []);
+  resizeSessionInput(field);
+}
+
+// What the agent gets: the text, then the list of files.
+function composeMessage(text, files) {
+  if (!files.length) return text;
+  const list = ['Attachments:', ...files.map(file => `- [${file.kind}](${file.id})`)].join('\n');
+  return text.trim() ? `${text.trimEnd()}\n\n${list}` : list;
+}
+
+// Names a session after its prompt, without the list of files unless there is nothing else.
+function promptTitle(prompt) {
+  return prompt.replace(FILE_LIST, '').replace(FILE_LINK, '[$1]').trim().replace(/\s+/g, ' ').slice(0, 240);
 }
 
 async function addFile(field, file) {
@@ -100,7 +144,9 @@ async function addFile(field, file) {
     // A proxy may refuse a large body with a page of its own.
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `Could not upload the file (HTTP ${response.status}).`);
-    if (field.isConnected) insertFileLink(field, `[${image ? 'image' : 'file'}](${result.id})`);
+    if (field.isConnected) {
+      changeMessageFiles(field, [...(field.messageFiles || []), { id: result.id, kind: image ? 'image' : 'file', name }]);
+    }
   } catch (exc) {
     error = exc.message;
   }
@@ -160,8 +206,7 @@ async function sendSessionInput(action) {
     if (!key) {
       // Text is sent with Enter; Enter alone may answer a question, which also starts work.
       markSessionPrompted(selection.runtime, selection.pane, selection.sessionId || '');
-      field.value = '';
-      resizeSessionInput(field);
+      fillMessage(field, null);
     }
     status.textContent = '';
     renderSessionFrame(selection, result, true);

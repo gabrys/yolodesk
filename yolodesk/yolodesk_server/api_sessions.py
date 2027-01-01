@@ -26,7 +26,7 @@ from yolodesk_server.common import (
     session_metadata_title,
     validate_session_metadata,
 )
-from yolodesk_server.files import FILE_LINK, FILE_MAX_BYTES, FileStore, attachment_type
+from yolodesk_server.files import FILE_MAX_BYTES, FileStore, attachment_type, prompt_title
 
 ATTACHMENT_WAIT_SECONDS = 30
 ATTACHMENT_MAX_JOBS = 8  # each may hold a whole file
@@ -463,8 +463,7 @@ class SessionsApi(ApiHandler):
                         self.jobs.launch_jobs[job_id]["session"] = {
                             "runtime": runtime, "cwd": directory, "status": "",
                             "hostname": target_host,
-                            "name": (session_metadata_title(meta)
-                                     or " ".join(FILE_LINK.sub(r"[\1]", prompt).split())[:240] or "New session"),
+                            "name": session_metadata_title(meta) or prompt_title(prompt) or "New session",
                             "metadata": meta,
                         }
                     self.jobs.launch_condition.notify_all()

@@ -965,7 +965,71 @@ class UiTest(unittest.TestCase):
                 )
                 self.assertIn("Continue in…", buttons)
 
-    def test_files_are_uploaded_and_linked_at_the_cursor(self) -> None:
+    def test_files_of_a_session_message_are_listed_kept_as_a_draft_and_sent(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        self.browser.evaluate("""(() => {
+            const frame = { target: "t", screen: "", cols: 80, rows: 24 };
+            window.sent = [];
+            window.failing = true;
+            window.fetch = (url, options) => {
+                if (url !== "/api/ui/sessions/input") return new Promise(() => {});
+                window.sent.push(JSON.parse(options.body).text);
+                return Promise.resolve({ ok: !failing, json: async () => failing ? { error: "No luck" } : frame });
+            };
+            const now = Date.now() / 1000;
+            const live = id => ({ runtime: "claude", session_id: id, name: id, cwd: "~/x", metadata: {}, status: "",
+                hostname: "vm", tmux_pane: "123:%" + id, activity: "waiting_for_input", updated_at: now });
+            sessionReport = { reported_at: now, sessions: [live("1"), live("2")] };
+            window.show = id => {
+                if (selectedSession) closeSessionTerminal();
+                openSessionPane(live(id), false);
+                renderSessionFrame(selectedSession, frame);
+            };
+            window.field = () => document.getElementById("session-input");
+            window.listed = () => [...document.querySelectorAll("#session-input-files li span")].map(s => s.textContent);
+            show("1");
+            field().value = "See this ";
+            changeMessageFiles(field(), [{ id: "0123456789", kind: "image", name: "<b>.png" },
+                                         { id: "abcdef0123", kind: "file", name: "b.txt" }]);
+        })()""")
+        self.assertEqual(self.browser.evaluate("listed()"), ["<b>.png", "b.txt"])
+        # The list is below the prompt.
+        self.assertTrue(self.browser.evaluate(
+            "document.getElementById('session-input-files').getBoundingClientRect().top"
+            " >= field().getBoundingClientRect().bottom"))
+        self.browser.evaluate("show('2')")
+        self.assertEqual(self.browser.evaluate("listed()"), [])
+        self.browser.evaluate("show('1')")
+        self.assertEqual(self.browser.evaluate("[field().value, ...listed()]"), ["See this ", "<b>.png", "b.txt"])
+
+        def send(count):
+            self.browser.evaluate("field().form.requestSubmit()")
+            wait_for(lambda: self.browser.evaluate(f"sent.length === {count} && !selectedSession.sending"),
+                     timeout=10, what="the message")
+            return self.browser.evaluate("sent.at(-1)")
+
+        # A message that fails stays, with its files.
+        text = "See this\n\nAttachments:\n- [image](0123456789)\n- [file](abcdef0123)"
+        self.assertEqual(send(1), text)
+        self.assertEqual(self.browser.evaluate("[field().value, ...listed()]"), ["See this ", "<b>.png", "b.txt"])
+        self.browser.evaluate("field().value = 'x'.repeat(1000); field().form.requestSubmit()")
+        self.assertIn("longer than 1024", self.browser.evaluate(
+            "document.getElementById('session-preview-status').textContent"))
+        self.assertEqual(self.browser.evaluate("sent.length"), 1)
+        # Files can go without text: the send button replaces the terminal keys.
+        self.browser.evaluate("failing = false; field().value = '';"
+                              " document.querySelector('#session-input-files button').click()")
+        self.assertEqual(self.browser.evaluate("listed()"), ["b.txt"])
+        self.assertEqual(self.browser.evaluate(
+            "['.session-send-btn', '.session-keys'].map(s => document.querySelector('.session-input ' + s)"
+            ".checkVisibility())"), [True, False])
+        self.assertEqual(send(2), "Attachments:\n- [file](abcdef0123)")
+        self.assertEqual(self.browser.evaluate("listed()"), [])
+        self.assertTrue(self.browser.evaluate("document.querySelector('.session-keys').checkVisibility()"))
+
+    def test_files_are_uploaded_and_listed_under_the_prompt(self) -> None:
         self.hub.projects.add_project("Demo", [], 1, None)
         self.browser.open(f"{self.url}/sessions")
         wait_for(lambda: self.browser.evaluate(
@@ -977,22 +1041,24 @@ class UiTest(unittest.TestCase):
         self.browser.evaluate("""(() => {
           const field = document.getElementById('new-session-prompt');
           field.value = 'Fix this now';
-          field.setSelectionRange(8, 8);
           const canvas = document.createElement('canvas');
           canvas.width = 3000; canvas.height = 30;
           canvas.getContext('2d').fillRect(0, 0, 9, 9);
           canvas.toBlob(blob => addFile(field, new File([blob], 'x.png', { type: 'image/png' })));
         })()""")
-        text = wait_for(lambda: (value := self.browser.evaluate(
-            "document.getElementById('new-session-prompt').value")) != "Fix this now" and value,
-            timeout=15, what="the image link")
-        match = re.fullmatch(r"Fix this \[image\]\(([0-9a-f]{10})\) now", text)
-        self.assertTrue(match, text)
-        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{match[1]}-x.png")
+
+        def files(count):
+            listed = "document.querySelectorAll('#new-session-prompt-files li').length"
+            wait_for(lambda: self.browser.evaluate(listed) == count, timeout=15, what=f"{count} listed files")
+            return self.browser.evaluate("document.getElementById('new-session-prompt').messageFiles")
+
+        (image,) = files(1)
+        self.assertEqual((image["kind"], image["name"]), ("image", "x.png"))
+        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{image['id']}-x.png")
         stored = path.read_bytes()
         # The PNG header holds the width: larger images are scaled down.
         self.assertEqual((stored[:4], int.from_bytes(stored[16:20], "big")), (b"\x89PNG", 2000))
-        self.assertEqual(self.browser.evaluate("newSessionDraft"), text)
+        self.assertEqual(self.browser.evaluate("newSessionDraft"), {"text": "Fix this now", "files": [image]})
         self.assertTrue(self.browser.evaluate("""(() => {
             const [file, send] = [".session-file-btn", ".session-send-btn"]
                 .map(name => document.querySelector(".session-new-prompt-wrap " + name).getBoundingClientRect());
@@ -1005,18 +1071,63 @@ class UiTest(unittest.TestCase):
 
         # Any other file goes unchanged, after the image.
         add("a,b", "Data 1.csv")
-        text = wait_for(lambda: "[file]" in (value := self.browser.evaluate(
-            "document.getElementById('new-session-prompt').value")) and value, timeout=15, what="the file link")
-        found = re.fullmatch(r"Fix this \[image\]\([0-9a-f]{10}\) \[file\]\(([0-9a-f]{10})\) now", text)
-        self.assertTrue(found, text)
-        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{found[1]}-Data-1.csv")
+        _, data = files(2)
+        self.assertEqual((data["kind"], data["name"]), ("file", "Data 1.csv"))
+        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{data['id']}-Data-1.csv")
         self.assertEqual(path.read_bytes(), b"a,b")
 
         add("", "empty.csv")
         wait_for(lambda: "The file is empty" in self.browser.evaluate(
             "document.getElementById('session-list-status').textContent"), timeout=15, what="the error")
-        self.assertEqual(self.browser.evaluate("document.getElementById('new-session-prompt').value"), text)
+        self.assertEqual(files(2), [image, data])
         self.assertFalse(self.browser.evaluate("document.getElementById('new-session-prompt').readOnly"))
+
+        # The draft survives a reload with its files, which can be removed.
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("Boolean(document.getElementById('new-session-prompt'))"),
+                 timeout=15, what="the form")
+        self.assertEqual(files(2), [image, data])
+        self.browser.evaluate("document.querySelector('#new-session-prompt-files button').click()")
+        self.assertEqual(files(1), [data])
+
+        # Only the message lists the files, not the title; a failed launch gives both back.
+        wait_for(lambda: self.browser.evaluate("Boolean(state.projects?.length)"), timeout=15, what="the project")
+        for fork in (False, True):
+            with self.subTest(fork=fork):
+                result = self.browser.call("Runtime.evaluate", awaitPromise=True, returnByValue=True, expression="""(async fork => {
+                    sessionProjectFilter = 'demo';
+                    render();
+                    const now = Date.now() / 1000;
+                    sessionReport = { reported_at: now, sessions: [] };
+                    const field = document.getElementById('new-session-prompt');
+                    const files = field.messageFiles;
+                    if (fork) {
+                        startContinueOrForkSession({ runtime: 'claude', session_id: 'a', name: 'Old',
+                            metadata: { project: 'Demo' } }, 'fork');
+                        const empty = !field.value && !field.messageFiles.length;
+                        if (!empty) return 'the draft is shown';
+                        field.value = 'Fix this now';
+                        changeMessageFiles(field, files);
+                        setNewSessionDraft(null);
+                    }
+                    const original = window.fetch;
+                    let request, title;
+                    window.fetch = (url, options) => {
+                        if (!options?.body) return new Promise(() => {});
+                        request = JSON.parse(options.body);
+                        title = pendingSessions[0].name;
+                        return Promise.resolve({ ok: false, json: async () => ({ error: 'No luck' }) });
+                    };
+                    field.form.requestSubmit();
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                    window.fetch = original;
+                    return { prompt: request?.prompt, title, text: field.value, files: field.messageFiles };
+                })(%s)""" % json.dumps(fork))["result"]["value"]
+                self.assertTrue(result["prompt"].endswith(
+                    f"Fix this now\n\nAttachments:\n- [file]({data['id']})"), result)
+                self.assertEqual(result["title"], "Fix this now")
+                self.assertTrue(result["text"].endswith("Fix this now"), result)
+                self.assertEqual(result["files"], [data])
 
     def test_attachments_open_from_the_list_and_from_the_terminal(self) -> None:
         session_id = "11111111-1111-4111-8111-111111111111"

@@ -21,6 +21,7 @@ function renderSessionsView(app) {
             ${renderSendButton('Create session')}
             <button id="new-session-create-btn" type="submit" class="session-create-btn">Create</button>
           </div>
+          ${renderMessageFiles('new-session-prompt')}
         </form>
         <output id="session-list-status" class="meta" role="status"></output>
         <div class="session-launch-controls">
@@ -195,14 +196,11 @@ function renderSessionsView(app) {
             <button type="button" class="ghost" onclick="copySessionCopy(this)" title="Copy the selection, or everything when nothing is selected">Copy</button>
             <button type="button" class="ghost" onclick="toggleSessionCopyMode()" title="Leave copy mode">Done</button>
           </div>
-        </form>`;
+        </form>
+        ${renderMessageFiles('session-input')}`;
     updateFileButtons();
     const draft = takeSessionDraft(selectedSession);
-    if (draft) {
-      const field = document.getElementById('session-input');
-      field.value = draft;
-      resizeSessionInput(field);
-    }
+    if (draft) fillMessage(document.getElementById('session-input'), draft);
     document.getElementById('session-terminal-close').focus({ preventScroll: true });
   }
 }
@@ -233,7 +231,11 @@ function forkSelectedSession() {
 
 function closeSelectedSession() {
   if (selectedSession?.closed) {
-    reopenClosedSession(document.getElementById('session-input')?.value || '');
+    const field = document.getElementById('session-input');
+    // Not while a file is uploading: the message would go without it.
+    if (field?.readOnly) return;
+    const text = field ? sessionInputMessage(field) : '';
+    if (text !== null) reopenClosedSession(text);
     return;
   }
   if (!selectedSession?.pane) return;

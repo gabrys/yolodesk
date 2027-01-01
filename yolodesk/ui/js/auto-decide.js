@@ -16,6 +16,7 @@ const IN_APP = /\byolodesk-app\//.test(navigator.userAgent);
 const AUTO_DECIDE_STORAGE_KEY = 'yolodesk:auto-decide';
 const NEW_SESSION_RUNTIME_KEY = 'yolodesk:new-session-runtime';
 const NEW_SESSION_DRAFT_KEY = 'yolodesk:new-session-draft';
+const NEW_SESSION_DRAFT_FILES_KEY = 'yolodesk:new-session-draft-files';
 // Agent presets of the New session launcher: name -> {provider, runtime, model}
 // (ApprovalHub.agent_presets in approvals.py). applyAgentPresets keeps them up to date.
 const AGENT_PRESETS = __YOLODESK_AGENT_PRESETS__;

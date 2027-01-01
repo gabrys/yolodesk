@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from yolodesk_server import files
 from yolodesk_server.approvals import ApprovalHub
 from yolodesk_server.files import FILE_MAX_BYTES
 from yolodesk_server.rules import RuleStore
@@ -86,6 +87,13 @@ class FileTests(unittest.TestCase):
         self.assertEqual(self.add_files(text), linked)
         self.assertEqual(os.listdir(self.attachments), ["x.png"])
         self.assertEqual(local_sessions.prompt_title(f"Fix [image]({path}) now"), "Fix [image] now")
+        # The list of files that the Web UI puts under the text does not name the session.
+        listed = f"Attachments:\n- [image]({path})\n- [file]({path})"
+        metadata = '{"project": "x"}\n\n'
+        self.assertEqual(local_sessions.prompt_title(
+            f"{metadata}Fix it\n\n{listed}\n\nSession metadata file: /x"), "Fix it")
+        self.assertEqual(local_sessions.prompt_title(listed), "Attachments: - [image] - [file]")
+        self.assertEqual(files.prompt_title(f"Fix it\n\nAttachments:\n- [image]({image_id})"), "Fix it")
         old = f"/home/me/yolo/files/2026-01-01/{image_id}.png"
         self.assertEqual(local_sessions.prompt_title(f"Fix [image]({old}) now"), "Fix [image] now")
 

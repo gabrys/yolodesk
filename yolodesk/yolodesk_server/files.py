@@ -21,11 +21,18 @@ FILE_NAME_MAX = 60
 FILE_ID_PATTERN = r"[0-9a-f]{10}"
 # Same as FILE_LINK in yolodesk_agent.py and in ui/js/session-input.js.
 FILE_LINK = re.compile(rf"\[(image|file)\]\(({FILE_ID_PATTERN})\)")
+# The list of files under the text of a message; same as in ui/js/session-input.js and local_sessions.py.
+FILE_LIST = re.compile(r"\n\nAttachments:(?:\n- \[(?:image|file)\]\([^()\n]*\))+\s*$")
 
 IMAGE_TYPES = {
     "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
     "webp": "image/webp", "svg": "image/svg+xml",
 }
+
+
+def prompt_title(prompt: str) -> str:
+    """Name of a session after its first prompt, without the list of files unless there is nothing else."""
+    return " ".join(FILE_LINK.sub(r"[\1]", FILE_LIST.sub("", prompt)).split())[:240]
 
 
 def clean_file_name(name: str) -> str:

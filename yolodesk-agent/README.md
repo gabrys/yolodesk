@@ -100,8 +100,9 @@ they are still running.
   not its worktrees; use `git worktree remove`.
 - **Attachments.** Each session shares `~/yolo/<session ID>/attachments` with you.
   - *From you.* The paperclip button of a message uploads a file of up to 10 MB to Yolodesk and
-    adds `[file](<ID>)` to the text, or `[image](<ID>)` for an image, which is scaled down to
-    2000 px and loses its EXIF data. Before passing the message on, the agent downloads the file to
+    lists it under the prompt, where you can remove it again. Images are scaled down to 2000 px and
+    lose their EXIF data. The message ends with an `Attachments:` list of its files, as
+    `[file](<ID>)` or `[image](<ID>)`, which counts towards its length limit. Before passing the message on, the agent downloads the file to
     the attachments and replaces the ID with the path, which the coding agent opens like any other
     file. It keeps its name, with spaces and special characters replaced. If that fails, the
     message is not sent. Yolodesk keeps its copy for 7 days, so that the message can be sent

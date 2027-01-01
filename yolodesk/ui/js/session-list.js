@@ -67,16 +67,16 @@ function sessionDraftKeys({ runtime, sessionId, hostname, pane }) {
 function saveSessionDraft(selection) {
   // The field belongs to the selection only once its view has been rendered.
   if (!selection || document.getElementById('session-terminal')?.sessionSelection !== selection) return;
-  const text = document.getElementById('session-input')?.value;
+  const draft = messageDraft(document.getElementById('session-input'));
   const [key] = sessionDraftKeys(selection);
-  // Text already on its way must not come back as a draft and get sent twice.
-  if (text && key && !selection.submittingText) sessionDrafts.set(key, text);
+  // A message already on its way must not come back as a draft and get sent twice.
+  if (draft && key && !selection.submittingText) sessionDrafts.set(key, draft);
 }
 
 function takeSessionDraft(selection) {
-  let draft = '';
+  let draft = null;
   for (const key of sessionDraftKeys(selection)) {
-    draft ||= sessionDrafts.get(key) || '';
+    draft ||= sessionDrafts.get(key) || null;
     sessionDrafts.delete(key);
   }
   return draft;
