@@ -712,7 +712,7 @@ function toolLabel(req, target = req) {
 
 // Keep the full source in the DOM; CSS limits the visible preview.
 function renderPythonScript(script) {
-  return `<pre class="py-script">${esc(script)}</pre>`;
+  return `<pre class="py-script">${markParents(esc(script))}</pre>`;
 }
 
 const PATH_ARG_KEYS = ['Path', 'file_path', 'path', 'TargetFile', 'DirectoryPath', 'SearchPath'];
@@ -783,6 +783,12 @@ function linkScripts(html) {
     ? `<a href="#rule-script-${id}" onclick="jumpToScript('${id}');return false;" title="Show the script in Rules">${text}</a>` : text);
 }
 
+// Marks `..` in the paths of escaped text, as it can lead out of the directory that a path
+// seems to name. Ranges such as `main..topic` stay plain.
+function markParents(html) {
+  return html.replace(/(?<![\w.~^@*-])\.\.(?![\w.])/g, '<span class="parent-dir">..</span>');
+}
+
 // Body of a card: the script for Python, otherwise the formatted call.
 // `meta` (history: wait and time) goes right-aligned on the copy-button line.
 function renderCallBody(req, target, key, meta = '') {
@@ -790,7 +796,7 @@ function renderCallBody(req, target, key, meta = '') {
     ? callSummary(req)
     : { text: target.command, copyText: target.command, copyLabel: 'Copy command' };
   // Use the full text for copying, including when the history preview is clipped.
-  const command = `<pre class="call-cmd">${linkScripts(esc(info.text))}</pre>`;
+  const command = `<pre class="call-cmd">${markParents(linkScripts(esc(info.text)))}</pre>`;
   // Inline code is part of the command; the code of a submitted script is not, so show both.
   const python = isPython(target);
   const body = (!python || target.script_id ? command : '') + (python ? renderPythonScript(target.python_script) : '');
@@ -1011,7 +1017,7 @@ function renderTokenBar(reqId, tokens, prefixes, ruleText, subIndex = null, appr
     `<button class="token-btn" data-prefix="${esc(prefixes[i])}"
       onmouseenter="highlightTokens('${esc(domKey)}', ${i})"
       onclick="createRule(this.dataset.prefix, '${esc(reqId)}', ${subArg})"
-    >${esc(tok)}</button>`
+    >${markParents(esc(tok))}</button>`
   ).join('');
   const reasonRow = deny
     ? `<div class="rule-reason-row"><input class="reason" id="${esc(ruleReasonInputId(reqId, subIndex))}" placeholder="Deny reason, told to the agent (required)..." oninput="this.classList.remove('invalid')" /></div>`
@@ -1071,7 +1077,7 @@ function renderReviewBox(review, autoHtml = '') {
 // AUTO_IDLE_MS, a countdown of AUTO_DECIDE_MS starts. When it fires and the
 // next request takes its place, that one gets its own countdown, so a long
 // queue is decided one request at a time. Python scripts are auto-decided
-// only after a review (its verdict is applied); requests queued by an ask rule
+// only after a review (its verdict is applied); requests queued by an ask-deny rule
 // are denied with that rule's reason; other requests, including those queued by
 // an ask-allow rule, are accepted for 12h (exact call). Typing a reason cancels the shown request's
 // auto-decision for good.
@@ -1169,7 +1175,7 @@ document.addEventListener('keydown', e => {
 function autoAction(req, target, subIndex) {
   if (!autoDecideEnabled || req.status !== 'pending') return null;
   const base = req.id + '#' + (subIndex === null ? '' : subIndex);
-  // An ask rule wants a person's consent: without one, the call is denied. So is a call
+  // An ask-deny rule wants a person's consent: without one, the call is denied. So is a call
   // whose rule is gone; only an ask-allow rule leaves it to the defaults below.
   if (target.ask_rule_id && askRule(target)?.action !== 'ask-allow') {
     return { key: base + '@ask', reqId: req.id, subIndex, review: null,
@@ -1316,7 +1322,7 @@ async function startReview(id, subIndex = null) {
 
 // Why a call was queued although a broader rule may allow it.
 function renderAskRule(target) {
-  if (target.ask_reason) return `<div class="ask-rule">${actionBadge('ask')} Asking because of the working directory. ${esc(target.ask_reason)}</div>`;
+  if (target.ask_reason) return `<div class="ask-rule">${actionBadge('ask-deny')} Asking because of the working directory. ${esc(target.ask_reason)}</div>`;
   const rule = askRule(target);
   if (!rule) return '';
   return `<div class="ask-rule">${actionBadge(rule.action)} Asking because of rule <a href="#rule-${esc(rule.id)}" class="rule-jump-link" onclick="jumpToRule('${esc(rule.id)}');return false;" title="Jump to rule">${esc(ruleDisplayLabel(rule))}</a></div>`;
@@ -1348,7 +1354,7 @@ function renderQueue() {
             <div class="queue-request-details" tabindex="0" role="region" aria-label="Request details">
               ${renderAskRule(sc)}
               ${renderCallBody(req, sc, 'q-' + req.id + '-' + sc.index)}
-              <details class="full-cmd-box" ${openScripts.has('full-' + req.id) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('full-${esc(req.id)}'); else openScripts.delete('full-${esc(req.id)}')"><summary>Full command</summary><pre>${esc(formatArgs(req))}</pre></details>
+              <details class="full-cmd-box" ${openScripts.has('full-' + req.id) ? 'open' : ''} ontoggle="if (this.open) openScripts.add('full-${esc(req.id)}'); else openScripts.delete('full-${esc(req.id)}')"><summary>Full command</summary><pre>${markParents(esc(formatArgs(req)))}</pre></details>
               ${renderReviewBox(sc.review)}
               ${scopeBar}
               ${tokenBar}
@@ -1456,8 +1462,8 @@ function actionBadge(action) {
   if (action === 'deny') {
     return `<span class="action-icon" title="deny" style="display:inline-flex;align-items:center;justify-content:center;font-size:13px">⛔</span>`;
   }
-  if (action === 'ask' || action === 'ask-allow') {
-    const [title, color] = action === 'ask' ? ['ask, deny by default', '#d29922'] : ['ask, allow by default', '#3fb950'];
+  if (action === 'ask-deny' || action === 'ask-allow') {
+    const [title, color] = action === 'ask-deny' ? ['ask, deny by default', '#d29922'] : ['ask, allow by default', '#3fb950'];
     return `<span class="action-icon" title="${title}" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6a3 3 0 1 1 4.2 2.7C8.3 9.1 8 9.6 8 10.5M8 13.5v.01"/></svg></span>`;
   }
   return `<span class="action-icon" title="allow" style="display:inline-flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#3fb950" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg></span>`;
@@ -1521,7 +1527,7 @@ function renderRuleCard(r, editable = false) {
         <div class="actions" style="margin-top:0">
           <select class="action-sel" id="edit-action-${esc(r.id)}" onchange="document.getElementById('edit-reason-${esc(r.id)}').hidden = this.value === 'allow'">
             <option value="allow" ${r.action === 'allow' ? 'selected' : ''}>allow</option>
-            <option value="ask" ${r.action === 'ask' ? 'selected' : ''}>ask, deny by default</option>
+            <option value="ask-deny" ${r.action === 'ask-deny' ? 'selected' : ''}>ask, deny by default</option>
             <option value="ask-allow" ${r.action === 'ask-allow' ? 'selected' : ''}>ask, allow by default</option>
             <option value="deny" ${r.action === 'deny' ? 'selected' : ''}>deny</option>
           </select>

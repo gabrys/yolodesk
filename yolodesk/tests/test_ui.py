@@ -812,8 +812,18 @@ class UiTest(unittest.TestCase):
             self._wait_until_approved(request)
         self.assertEqual([r["prefix"] for r in self.hub.rules.list_rules()], ["zed <workdir>/* *"])
 
+    def test_parent_directories_are_marked(self) -> None:
+        self._request("zed /a/../b --out=../c '..' main..topic v1.2..HEAD a...b")
+        with self._rules_page():
+            self._wait_for_queue("the request")
+            marked = "[...document.querySelectorAll('#queue-content %s .parent-dir')].map(e => e.textContent)"
+            self.assertEqual(self.browser.evaluate(marked % "pre.call-cmd"), [".."] * 3)
+            self.assertTrue(self.browser.evaluate(marked % ".token-btn"))
+            self.assertEqual(self.browser.evaluate(
+                "getComputedStyle(document.querySelector('#queue-content .parent-dir')).color"), "rgb(248, 81, 73)")
+
     def test_countdown_follows_the_ask_rule(self) -> None:
-        for action, verb, status in (("ask", "Auto-deny", "denied"), ("ask-allow", "Auto-accept", "approved")):
+        for action, verb, status in (("ask-deny", "Auto-deny", "denied"), ("ask-allow", "Auto-accept", "approved")):
             with self.subTest(action=action):
                 rule = self.hub.rules.add_rule(
                     Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow"))

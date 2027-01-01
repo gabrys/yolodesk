@@ -107,8 +107,8 @@ class Rule:
     id: str
     kind: str  # "tool" | "command_prefix" | "path_prefix" | "domain" | "exact"
     tool: str
-    # "allow" | "deny" | "ask" | "ask-allow". Both ask actions queue the call; if nobody
-    # responds, the UI denies it for "ask" and treats it as if no rule matched for "ask-allow".
+    # "allow" | "deny" | "ask-deny" | "ask-allow". Both ask actions queue the call; if nobody
+    # responds, the UI denies it for "ask-deny" and treats it as if no rule matched for "ask-allow".
     action: str = "allow"
     prefix: str = ""
     mode: str = ""  # "ro" | "rw" for path_prefix rules
@@ -118,7 +118,7 @@ class Rule:
     hits: int = 0
     recent_hits: list[int] = field(default_factory=list)
     # deny rules: told to the agent instead of "Matched rule (...)";
-    # ask and ask-allow rules: the reason when the call is denied without another one.
+    # ask-deny and ask-allow rules: the reason when the call is denied without another one.
     reason: str = ""
     # Where the rule applies: one project (by name), one session (by ID), or
     # everywhere when both are empty.
@@ -182,7 +182,7 @@ class Rule:
                 return False
             path_val = _extract_path_arg(arguments)
             return isinstance(path_val, str) and _match_token_wildcard(
-                self.prefix, path_val, parents=self.action in {"deny", "ask"})
+                self.prefix, path_val, parents=self.action in {"deny", "ask-deny"})
         if self.tool != "*" and self.tool != tool and not (
             (self.kind == "command_prefix" and self.tool in SHELL_TOOLS and tool in SHELL_TOOLS)
             or (self.kind == "domain" and self.tool in WEB_TOOLS and tool in WEB_TOOLS)
@@ -193,7 +193,7 @@ class Rule:
         if self.kind == "command_prefix":
             command = arguments.get("command") or arguments.get("CommandLine")
             return isinstance(command, str) and _command_matches_prefix(
-                command, self.prefix, parents=self.action in {"deny", "ask"})
+                command, self.prefix, parents=self.action in {"deny", "ask-deny"})
         if self.kind == "domain":
             if self.prefix == "*":
                 return True
@@ -247,7 +247,7 @@ class Rule:
 
 
 # Which action wins between equally specific rules (highest first).
-_ACTION_PRIORITY = {"deny": 3, "allow": 2, "ask": 1, "ask-allow": 0}
+_ACTION_PRIORITY = {"deny": 3, "allow": 2, "ask-deny": 1, "ask-allow": 0}
 
 BUILTIN_COMMAND_RULES = (
     Rule(
@@ -380,9 +380,9 @@ class RuleStore:
     ) -> Rule | None:
         """The most specific matching rule wins; on equal specificity a session
         rule beats a project rule, which beats one for everywhere, then deny
-        beats allow, allow beats ask, ask beats ask-allow, then the newest rule wins. So [deny `git *`]
+        beats allow, allow beats ask-deny, ask-deny beats ask-allow, then the newest rule wins. So [deny `git *`]
         + [allow `git status *`] allows `git status` but no other git command,
-        and [allow `find *`] + [ask `find * -delete *`] queues only deletions."""
+        and [allow `find *`] + [ask-deny `find * -delete *`] queues only deletions."""
         builtin = _match_builtin_command_rule(tool, arguments)
         if builtin is not None:
             return builtin

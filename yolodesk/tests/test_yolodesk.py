@@ -2690,8 +2690,8 @@ class YolodeskTest(unittest.TestCase):
 
         add("qfind *", "allow")
         ask_id = add("qfind * -delete *", "allow")
-        _, updated = self._req("PUT", f"/api/ui/rules/{ask_id}", {"action": "ask"})
-        self.assertEqual(updated["action"], "ask")
+        _, updated = self._req("PUT", f"/api/ui/rules/{ask_id}", {"action": "ask-deny"})
+        self.assertEqual(updated["action"], "ask-deny")
 
         self.assertEqual(self._monitor("ask1", {"command": "qfind . -name x"})["status"], "approved")
         r = self._monitor("ask2", {"command": "qfind . -delete"})
@@ -2716,7 +2716,7 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(updated["action"], "ask-allow")
         r = self._monitor("ask6", {"command": "qfind /usr -delete"})
         self.assertEqual((r["status"], r["ask_rule_id"]), ("pending", ask_id))
-        strict_id = add("qfind * -delete", "ask")
+        strict_id = add("qfind * -delete", "ask-deny")
         r = self._monitor("ask7", {"command": "qfind /opt -delete"})
         self.assertEqual((r["status"], r["ask_rule_id"]), ("pending", strict_id))
 
@@ -2731,34 +2731,34 @@ class YolodeskTest(unittest.TestCase):
 
         for command, expected in (
             ("ls", "allow"), ("pwd", "allow"), ("CI=1", "allow"), ("grep -rn x /tmp", "allow"),
-            ("find . -name x", "allow"), ("find . -delete", "ask"), ("find . -name x -execdir rm x", "ask"),
-            ("find . -okdir rm x", "ask"), ("find . -fprintf out x", "ask"), ("find . -fls out", "ask"),
-            ("rg x", "allow"), ("rg --pre=./x y", "ask"), ("rg --pre ./x y", "ask"), ("rg --hostname-bin ./x y", "ask"),
+            ("find . -name x", "allow"), ("find . -delete", "ask-deny"), ("find . -name x -execdir rm x", "ask-deny"),
+            ("find . -okdir rm x", "ask-deny"), ("find . -fprintf out x", "ask-deny"), ("find . -fls out", "ask-deny"),
+            ("rg x", "allow"), ("rg --pre=./x y", "ask-deny"), ("rg --pre ./x y", "ask-deny"), ("rg --hostname-bin ./x y", "ask-deny"),
             ("git status", "deny"), ("git log -1", "deny"), ("git push", "deny"), ("git commit -C HEAD", "deny"),
             ("git --no-pager -C /r log", "deny"), ("git -c a=b -C /r log", "deny"), ("git -C/r log", "deny"),
             ("git -C /r status", "allow"), ("git -C /r log -1", "allow"), ("git -C r status", "deny"),
-            ("git -C /r commit -m x", "ask"), ("git -C /r push origin status", "ask"),
-            ("git -C /r -c core.fsmonitor=x status", "ask"), ("git", "deny"),
+            ("git -C /r commit -m x", "ask-deny"), ("git -C /r push origin status", "ask-deny"),
+            ("git -C /r -c core.fsmonitor=x status", "ask-deny"), ("git", "deny"),
             ("/usr/bin/git status", "deny"), ("/usr/bin/git -C /r status", "deny"),
             ("git --version", "allow"), ("git version", "allow"), ("git help log", "allow"), ("git --help", "allow"),
             ("git clone https://example.com/r /r", "ask-allow"), ("git init /r", "ask-allow"), ("git ls-remote origin", "ask-allow"),
-            ("git config --global user.name x", "ask"), ("git config --system -l", "ask"),
+            ("git config --global user.name x", "ask-deny"), ("git config --system -l", "ask-deny"),
             ("git config user.name x", "deny"),
-            ("git -C /r diff HEAD", "allow"), ("git -C /r diff --output=x", "ask"),
-            ("git -C /r log -p --output x", "ask"), ("git -C /r show --output=x HEAD", "ask"),
-            ("git -C /r push", "ask"), ("python3 x.py", None),
+            ("git -C /r diff HEAD", "allow"), ("git -C /r diff --output=x", "ask-deny"),
+            ("git -C /r log -p --output x", "ask-deny"), ("git -C /r show --output=x HEAD", "ask-deny"),
+            ("git -C /r push", "ask-deny"), ("python3 x.py", None),
             ("cat x", "allow"), ("head -5 x", "allow"), ("tail -n 5 x", "allow"), ("sleep 5", "allow"),
             ("sed -n 1,5p x", "allow"), ("sed -i s/a/b/ x", "allow"),
             ("python3 -m unittest discover -s tests", "allow"), ("python3 -m http.server", None),
             ("python3 -W ignore -m unittest tests.test_x", "allow"), ("python3 -W ignore x.py", None),
             ("git -C /r merge-base main HEAD", "allow"), ("git -C /r describe --tags", "allow"),
-            ("git -C /r branch --show-current", "allow"), ("git -C /r branch -D x", "ask"),
-            ("git -C /r remote -v", "allow"), ("git -C /r remote add x y", "ask"),
-            ("git -C /r stash list", "allow"), ("git -C /r stash drop", "ask"),
+            ("git -C /r branch --show-current", "allow"), ("git -C /r branch -D x", "ask-deny"),
+            ("git -C /r remote -v", "allow"), ("git -C /r remote add x y", "ask-deny"),
+            ("git -C /r stash list", "allow"), ("git -C /r stash drop", "ask-deny"),
             ("git -C /r worktree list", "allow"),
             ("git -C /r worktree add -b x /home/flynn/yolo/p/id/git/r main", "allow"),
-            ("git -C /r worktree add -B x /y main", "ask"), ("git -C /r worktree add -f /y x", "ask"),
-            ("git -C /r worktree add --force /y x", "ask"), ("git -C /r worktree remove /y", "ask"),
+            ("git -C /r worktree add -B x /y main", "ask-deny"), ("git -C /r worktree add -f /y x", "ask-deny"),
+            ("git -C /r worktree add --force /y x", "ask-deny"), ("git -C /r worktree remove /y", "ask-deny"),
             ("gh pr view 1", "allow"), ("gh pr list", "allow"), ("gh pr diff 1", "allow"), ("gh pr checks 1", "allow"),
             ("gh pr merge 1", None), ("gh run view 1 --log", "allow"), ("gh run list", "allow"), ("gh run rerun 1", None),
             ("gh issue view 1", "allow"), ("gh issue list", "allow"), ("gh api -X DELETE x", None),
@@ -2802,30 +2802,30 @@ class YolodeskTest(unittest.TestCase):
                     self.assertEqual(rule and rule.id, expected)
         for command, expected in (
             ("git -C /w/r grep x", "allow"), ("git -C /g grep x", "allow"), ("git -C /other grep x", "allow"),
-            ("git -C /g merge --ff-only x", "allow"), ("git -C /g merge x", "ask"),
-            ("git -C /other merge --ff-only x", "ask"),
-            ("git -C /w/r commit -m x", "allow"), ("git -C /g commit -m x", "ask"),
-            ("git -C /w/r rebase main", "allow"), ("git -C /g rebase main", "ask"),
-            ("git -C /w/r rebase -x id main", "ask"), ("git -C /w/r rebase --exec=id main", "ask"),
+            ("git -C /g merge --ff-only x", "allow"), ("git -C /g merge x", "ask-deny"),
+            ("git -C /other merge --ff-only x", "ask-deny"),
+            ("git -C /w/r commit -m x", "allow"), ("git -C /g commit -m x", "ask-deny"),
+            ("git -C /w/r rebase main", "allow"), ("git -C /g rebase main", "ask-deny"),
+            ("git -C /w/r rebase -x id main", "ask-deny"), ("git -C /w/r rebase --exec=id main", "ask-deny"),
             *((f"git -C /w/r {c} x", "allow") for c in (
                 "add", "rm", "mv", "restore", "reset", "cherry-pick", "revert",
                 "status", "log", "diff", "show", "blame", "grep", "ls-files", "describe")),
-            ("git -C /g add x", "ask"), ("git -C /w/r switch x", "ask-allow"), ("git -C /w/r stash", "ask-allow"),
-            ("git -C /w/r push", "ask"), ("git -C /w/r branch -D x", "ask"), ("git -C /w/r config a.b c", "ask"),
-            ("git -C /w/r stash drop", "ask"), ("git -C /w/r stash clear", "ask"),
-            ("git -C /w/r -C /g reset --hard", "ask"), ("git -C /w/r -c alias.x=!id x", "ask"),
-            ("git -C /w/r --git-dir=/g/.git log", "ask"),
-            ("git -C /w/r switch --force x", "ask"), ("git -C /w/r checkout -f x", "ask"), ("git -C /w/r clean -fd", "ask"),
-            ("git -C /w/r worktree remove --force /y", "ask"), ("git -C /g fetch --force", "ask"),
+            ("git -C /g add x", "ask-deny"), ("git -C /w/r switch x", "ask-allow"), ("git -C /w/r stash", "ask-allow"),
+            ("git -C /w/r push", "ask-deny"), ("git -C /w/r branch -D x", "ask-deny"), ("git -C /w/r config a.b c", "ask-deny"),
+            ("git -C /w/r stash drop", "ask-deny"), ("git -C /w/r stash clear", "ask-deny"),
+            ("git -C /w/r -C /g reset --hard", "ask-deny"), ("git -C /w/r -c alias.x=!id x", "ask-deny"),
+            ("git -C /w/r --git-dir=/g/.git log", "ask-deny"),
+            ("git -C /w/r switch --force x", "ask-deny"), ("git -C /w/r checkout -f x", "ask-deny"), ("git -C /w/r clean -fd", "ask-deny"),
+            ("git -C /w/r worktree remove --force /y", "ask-deny"), ("git -C /g fetch --force", "ask-deny"),
             ("git -C /w/r grep -f x", "allow"), ("git push --force", "deny"),
             ("git -C /w/r branch --show-current", "allow"), ("git -C /w/r stash list", "allow"),
-            ("git -C /g fetch origin", "ask-allow"), ("git -C /other fetch", "ask"),
-            ("git -C /w/r log --output=x", "ask"), ("git -C /w/r worktree add -B x /y", "ask"),
+            ("git -C /g fetch origin", "ask-allow"), ("git -C /other fetch", "ask-deny"),
+            ("git -C /w/r log --output=x", "ask-deny"), ("git -C /w/r worktree add -B x /y", "ask-deny"),
             ("rm /w/r/x", "allow"), ("rm -rf /w/r", "allow"), ("rm -r -f /w/r", "allow"), ("rmdir /w/r", "allow"),
             ("rm -rf /w/../g", None), ("rm /w/a /g/b", None), ("rm -rf /g", None), ("rmdir /g", None),
-            ("git -C /w/../g reset --hard", "ask"), ("git -C /w/../g switch x", "ask"),
+            ("git -C /w/../g reset --hard", "ask-deny"), ("git -C /w/../g switch x", "ask-deny"),
             ("env -C /w/r", "allow"), ("env -C /w/r rm x", None), ("env -C /other", None),
-            ("git -C /w/r grep -Oid x", "ask"), ("git -C /g grep --open-files-in-pager=id x", "ask"),
+            ("git -C /w/r grep -Oid x", "ask-deny"), ("git -C /g grep --open-files-in-pager=id x", "ask-deny"),
         ):
             with self.subTest(command=command):
                 rule = store.match("Bash", {"command": command}, directories=directories)
@@ -2851,19 +2851,19 @@ class YolodeskTest(unittest.TestCase):
         self.assertEqual(action("find . -delete"), "deny")
         self.assertEqual([r["id"] for r in json.loads(path.read_text())], ["copy"])
         store.delete_rule(copy.id)
-        self.assertEqual(action("find . -delete"), "ask")
+        self.assertEqual(action("find . -delete"), "ask-deny")
         self.assertEqual(BUNDLED_RULES_PATH.read_bytes(), before)
 
     def test_action_priority_on_equal_specificity(self) -> None:
         store = RuleStore(Path(self.tmp.name) / "priority.json")
         store.add_rule(Rule(id="dom-allow", kind="domain", tool="*", action="allow", prefix="a.example"))
-        store.add_rule(Rule(id="dom-ask", kind="domain", tool="*", action="ask", prefix="b.example"))
+        store.add_rule(Rule(id="dom-ask", kind="domain", tool="*", action="ask-deny", prefix="b.example"))
         both = {"query": "q", "allowed_domains": ["a.example", "b.example"]}
         self.assertEqual(store.match("WebSearch", both, record_hit=False).id, "dom-ask")
 
-        for action in ("deny", "ask", "allow"):
+        for action in ("deny", "ask-deny", "allow"):
             store.add_rule(Rule(id=f"path-{action}", kind="path_prefix", tool="*", action=action,
-                                         prefix={"deny": "/t/a*", "ask": "/t/*a", "allow": "/t*/a"}[action], mode="rw"))
+                                         prefix={"deny": "/t/a*", "ask-deny": "/t/*a", "allow": "/t*/a"}[action], mode="rw"))
         self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-deny")
         store.delete_rule("path-deny")
         self.assertEqual(store.match("Read", {"file_path": "/t/a"}, record_hit=False).id, "path-allow")
@@ -3091,7 +3091,7 @@ class YolodeskTest(unittest.TestCase):
         rule = {"kind": "command_prefix", "tool": "Bash", "prefix": "zed *"}
         store.add_rule(Rule(id="all", action="deny", **rule))
         store.add_rule(Rule(id="project", action="allow", project="alpha", **rule))
-        store.add_rule(Rule(id="session", action="ask", session="s1", **rule))
+        store.add_rule(Rule(id="session", action="ask-deny", session="s1", **rule))
         self.assertEqual(len(store.list_rules()), 3)
         for project, session, expected in (("", "", "all"), ("alpha", "s2", "project"), ("alpha", "s1", "session")):
             with self.subTest(expected=expected):

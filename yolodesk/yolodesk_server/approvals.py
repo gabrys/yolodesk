@@ -300,7 +300,7 @@ class ApprovalHub:
                 or web_domain_error(tool, arguments)
             )
             subcommands: list[dict[str, Any]] = []
-            ask_rule_id: str | None = None  # the "ask" or "ask-allow" rule that queued this call
+            ask_rule_id: str | None = None  # the "ask-deny" or "ask-allow" rule that queued this call
             ask_reason = ""  # set when its directory queued it
             if pre_deny:
                 status = "denied"
@@ -1191,10 +1191,10 @@ class ApprovalHub:
 
     def _directory_objection(self, rule: Rule | None, ask_rule_id: str | None, reason: str) -> str:
         """`reason`, unless something stronger than the directory check decides: a deny rule,
-        an accept of this exact call or an ask rule with its own reason."""
+        an accept of this exact call or an ask-deny rule with its own reason."""
         if rule is not None and (rule.action == "deny" or rule.kind == "exact"):
             return ""
-        return "" if ask_rule_id and self.rules.action_of(ask_rule_id) == "ask" else reason
+        return "" if ask_rule_id and self.rules.action_of(ask_rule_id) == "ask-deny" else reason
 
     def _directory_reason(self, possible: set[str] | None, scope: dict[str, Any]) -> str:
         """Why a command needs consent for the directory it runs in, or "". Commands may

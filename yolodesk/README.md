@@ -28,11 +28,11 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   after 3 days without a match. The project name comes from the session's metadata
   file, which agents can edit, so this keeps rules tidy rather than isolating projects.
 - **Allow, deny and ask.** The most specific matching rule wins; between equally
-  specific rules, deny beats allow, allow beats ask, and ask beats ask-allow. An
-  `ask` rule queues the call as if no rule matched, so it can carve exceptions out
+  specific rules, deny beats allow, allow beats ask-deny, and ask-deny beats ask-allow. An
+  `ask-deny` rule queues the call as if no rule matched, so it can carve exceptions out
   of a broad allow:
-  allow `find *` plus ask `find * -delete *`. Set the action when editing a rule.
-  An `ask` rule can have a deny reason, which the agent gets unless you type
+  allow `find *` plus ask-deny `find * -delete *`. Set the action when editing a rule.
+  An `ask-deny` rule can have a deny reason, which the agent gets unless you type
   another one. If nobody responds, the countdown denies such calls. An `ask-allow`
   rule ("ask, allow by default") also queues the call, but the countdown accepts it,
   like a call that no rule matched: the exact call for 12h, or once if its code may
