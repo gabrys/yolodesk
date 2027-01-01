@@ -54,8 +54,8 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   which ask because they reach beyond the worktree, and most commands with `--force` or `-f`. The rest ask, as does
   `git config --global`.
   Yolodesk never writes to that file; only updates change it.
-  The Rules tab marks them as "bundled" and can hide them. Copy and edit one to add your own rule;
-  the usual precedence applies.
+  The Rules and Log tabs mark them as "bundled", and the Rules tab can hide them.
+  Copy and edit one to add your own rule; the usual precedence applies.
 - **A safe shell subset.** Commands are parsed but never evaluated. Chains,
   pipelines and `2>&1` are supported. Loops, substitutions, heredocs, file
   redirections and the like are rejected with a hint. Details are in

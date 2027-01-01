@@ -7367,7 +7367,8 @@ function render() {
         const ruleObj = state.rules.find(r => r.id === rid);
         if (!ruleObj) return '';
         const lbl = ruleDisplayLabel(ruleObj) || rid;
-        return `<a href="#rule-${esc(rid)}" class="rule-jump-link" onclick="jumpToRule('${esc(rid)}');return false;" title="Jump to rule: ${esc(lbl)}">↳ ${esc(lbl)}</a>`;
+        const link = `<a href="#rule-${esc(rid)}" class="rule-jump-link" onclick="jumpToRule('${esc(rid)}');return false;" title="Jump to rule: ${esc(lbl)}">↳ ${esc(lbl)}</a>`;
+        return ruleObj.bundled ? `<span class="log-rule">${link}${bundledBadge()}</span>` : link;
       }).filter(Boolean).join(' ');
       return `
         <div class="card log-card">

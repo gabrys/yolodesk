@@ -892,6 +892,26 @@ class UiTest(unittest.TestCase):
             self.browser.evaluate(f"{toggle}.click()")
             self.assertEqual(self.browser.evaluate(shown), ["rule-b1", "rule-r1"])
 
+    def test_log_marks_bundled_rules(self) -> None:
+        bundled = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bundled.json"
+        bundled.write_text(json.dumps([
+            {"id": "b1", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ls *"}]))
+        self.hub.rules = RuleStore(self.hub.rules.path, bundled)
+        self.hub.rules.add_rule(
+            Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow"))
+        for command in ("ls a", "zed a", "ls b && zed b"):
+            self.assertEqual(self._request(command)["status"], "approved")
+        # Per card, newest first: each rule and whether it is marked.
+        marks = """[...document.querySelectorAll(".log-card")].map(card =>
+            [...card.querySelectorAll(".rule-jump-link")].map(a =>
+                [a.getAttribute("href"), a.parentElement.querySelector(":scope > .rule-bundled")?.textContent ?? ""]))"""
+        own, shipped = ["#rule-r1", ""], ["#rule-b1", "bundled"]
+        with self._rules_page():
+            wait_for(lambda: self.browser.evaluate("typeof state === 'object' && state.history.length") == 3,
+                     timeout=15, what="the log")
+            self.browser.evaluate("setTab('history')")
+            self.assertEqual(self.browser.evaluate(marks), [[shipped, own], [own], [shipped]])
+
     def test_export_rules_dialog(self) -> None:
         bundled = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bundled.json"
         bundled.write_text(json.dumps([

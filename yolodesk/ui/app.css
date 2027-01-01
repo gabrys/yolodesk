@@ -852,6 +852,8 @@
   /* Log tiles: compact, with the same space above the head as below the copy bar. */
   .card.log-card { padding: 10px 14px; margin-bottom: 8px; }
   .log-card .card-head { margin-bottom: 6px; }
+  .log-rule { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
+  .log-rule .rule-jump-link { min-width: 0; }
   .log-card pre { margin: 0 0 6px; }
   .log-card .copy-bar { margin: 0; }
   .copy-btn { font-size: 11.5px; padding: 3px 8px; }
