@@ -103,12 +103,14 @@ function showAttachmentDialog(title, body, { actions = '', tools = '', gallery =
   dialog.classList.toggle('attachments-gallery', gallery);
   dialog.innerHTML = `
     <div class="attachments-head">
+      ${preview ? `<button type="button" class="ghost attachments-back" onclick="openAttachments()"
+        title="All files" aria-label="All files">‹</button>` : ''}
       <h2 id="attachments-title">${esc(title)}</h2>${tools}
       <button type="button" class="attachments-close" onclick="this.closest('dialog').close()"
         title="Close" aria-label="Close">×</button>
     </div>
     <div class="attachment-body">${body}</div>
-    ${actions && `<div class="vm-actions">${actions}</div>`}`;
+    <div class="vm-actions">${actions}</div>`;
   if (!dialog.open) dialog.showModal();
   return dialog;
 }
@@ -207,7 +209,7 @@ async function openAttachment(name) {
   const view = attachmentView = { controller: new AbortController(), url: null, name };
   const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`, {
     preview: true,
-    actions: `<button type="button" class="ghost" onclick="openAttachments()">All files</button>${renderAttachmentSteps(name)}`,
+    actions: renderAttachmentSteps(name),
   });
   const body = dialog.querySelector('.attachment-body');
   const showText = (tag, className, text) => {
@@ -235,14 +237,18 @@ async function openAttachment(name) {
       body.replaceChildren(image);
     } else {
       showText('p', 'meta', IN_APP ? 'This file has no preview. Open Yolodesk in a browser to download it.'
-        : 'This file has no preview, but you can download it.');
+        : 'This file has no preview.');
     }
-    if (!IN_APP) {
+    // The browser can save an image by itself. The app cannot download files.
+    if (!IN_APP && !blob.type.startsWith('image/')) {
       const link = document.createElement('a');
       link.href = view.url;
       link.download = name;
+      link.className = 'attachment-download';
       link.textContent = 'Download';
-      dialog.querySelector('.vm-actions').prepend(link);
+      // Above a text, which may be long; under the note that there is no preview.
+      if (text !== null) body.prepend(link);
+      else body.append(link);
     }
   } catch (error) {
     if (attachmentView === view) showText('p', 'dialog-error', error.message);

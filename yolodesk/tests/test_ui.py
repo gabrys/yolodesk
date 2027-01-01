@@ -1261,6 +1261,7 @@ class UiTest(unittest.TestCase):
         self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-tile svg').length"), 2)
         self.browser.evaluate(f"{body}.querySelector('.attachment-tile:has(img)').click()")
         self.assertEqual(shown("querySelector(':scope > img')?.naturalWidth"), 40)
+        self.assertFalse(self.browser.evaluate("Boolean(document.querySelector('#attachments-dialog a'))"))
         # From file to file with the buttons and the arrow keys, which stop at the ends.
         names = self.browser.evaluate("sessionAttachments().map(file => file.name)")
         position = "document.querySelector('#attachments-dialog .attachment-steps span').textContent"
@@ -1281,7 +1282,7 @@ class UiTest(unittest.TestCase):
             self.assertEqual(self.browser.evaluate(title), name)
             self.assertEqual(self.browser.evaluate(place), before)
         self.assertEqual(self.browser.evaluate("document.activeElement.dataset.step"), "-1")
-        self.browser.click("#attachments-dialog .vm-actions button", "All files")
+        self.browser.click("#attachments-dialog .attachments-back", "‹")
         self.assertEqual(shown("querySelector('.attachment-tile img')?.naturalWidth"), 40)
         self.assertEqual(self.browser.evaluate("opened.filter(name => name.endsWith('.svg'))"), ["wykres-ż.svg"])
         self.browser.evaluate("document.querySelector('#attachments-dialog .session-grid-open').click()")
@@ -1305,6 +1306,7 @@ class UiTest(unittest.TestCase):
         close()
         click(1, 3)
         self.assertEqual(shown("querySelector('pre')?.textContent"), "<b>not bold</b>\n")
+        self.assertEqual(shown("querySelector('a')?.download"), "note.txt")
         close()
         click(2, 3)  # not an attachment of this session
         time.sleep(0.5)

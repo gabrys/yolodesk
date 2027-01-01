@@ -1088,7 +1088,14 @@
     position: sticky; top: -16px; z-index: 1; display: flex; align-items: center; gap: 8px;
     margin: -16px -16px 0; padding: 12px 16px 8px; background: var(--card);
   }
+  .attachment-download {
+    display: inline-block; margin: 4px 0 12px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 6px;
+    background: #21262d; color: var(--text); font-size: 13px; text-decoration: none;
+  }
+  .attachment-download:hover { background: #30363d; }
+  #attachments-dialog .vm-actions:empty { display: none; }
   .attachments-head h2 { flex: 1; min-width: 0; margin: 0; }
+  .attachments-back { flex: none; min-width: 36px; height: 32px; padding: 0; font-size: 18px; line-height: 1; }
   .attachments-close {
     flex: none; width: 36px; height: 32px; margin-right: -8px; padding: 0; background: transparent;
     color: var(--muted); font-size: 22px; line-height: 1;
