@@ -497,7 +497,10 @@ function renderProjectsView(app) {
         <div id="projects-form-host"></div>
         <div id="projects-list"></div>
         <section id="vm-repos-card" aria-labelledby="vm-repos-title" hidden>
-          <h2 id="vm-repos-title" class="panel-title">Repositories</h2>
+          <div class="projects-header">
+            <h2 id="vm-repos-title" class="panel-title">Repositories</h2>
+            <button id="vm-repos-refresh" type="button" class="ghost" onclick="refreshRepos()" title="Check GitHub for new commits" hidden>Refresh</button>
+          </div>
           <div id="vm-repos-list" class="card"></div>
           <p id="vm-repos-note" class="meta" hidden></p>
           <p id="vm-repos-msg" class="vm-msg" role="status"></p>

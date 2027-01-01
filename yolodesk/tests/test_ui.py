@@ -639,6 +639,7 @@ class UiTest(unittest.TestCase):
         commits = [{"sha": sha, "author": "Me", "date": "2026-01-02T03:04:05Z", "subject": subject}
                    for sha, subject in (("aaaaaaa", "Add <b>push</b>"), ("bbbbbbb", "Move the section"))]
         vm.review_repo.side_effect = lambda repo: {**checkout, "commits": commits}
+        vm.fetch_repos.return_value = {}
         vm.push_repo.side_effect = ValueError("remote: Protected branch")
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
         self.addCleanup(server.server_close)
@@ -656,7 +657,7 @@ class UiTest(unittest.TestCase):
                 "(d => d?.open ? d.innerText : \"\")(document.getElementById(\"repo-push-dialog\"))"
             )) and text in now and now, timeout=10, what=f"the dialog with {text!r}")
 
-        shown = ["me/demo 2 commits ahead · 1 uncommitted Pull Push… ×", "me/late clone failed↻ ×",
+        shown = ["me/demo 2 commits ahead · 1 uncommitted Push… ×", "me/late clone failed↻ ×",
                  "me/other not on main ×"]
         wait_for(lambda: rows() == shown, timeout=15, what="the repositories")
         self.browser.click(".repo-row button", "Push…")
@@ -683,17 +684,48 @@ class UiTest(unittest.TestCase):
         wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
                  == "Pushed 2 commits of me/demo to main.", timeout=10, what="the message")
         self.assertFalse(self.browser.evaluate("document.getElementById(\"repo-push-dialog\").open"))
-        self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted Pull ×")
+        self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted ×")
 
-        for result, message in (
-            (None, "Pulled me/demo."),
-            (ValueError("No network"), "Could not pull me/demo: No network"),
-        ):
-            with self.subTest(message=message):
-                vm.pull_repo.side_effect = [result]
-                self.browser.click(".repo-row button", "Pull")
-                wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
-                         == message, timeout=10, what="the message")
+        def refresh_button() -> list:
+            return self.browser.evaluate(
+                "(b => [b.textContent, b.disabled, b.hidden])(document.getElementById(\"vm-repos-refresh\"))")
+
+        def message(text: str) -> None:
+            wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
+                     == text, timeout=10, what=f"the message {text!r}")
+
+        # Opening the tab has refreshed the clones once. Only a clone that is behind can be pulled.
+        wait_for(lambda: refresh_button() == ["Refresh", False, False], timeout=10, what="the first refresh")
+        vm.fetch_repos.assert_called_once_with()
+        fetched = threading.Event()
+        self.addCleanup(fetched.set)
+
+        def fetch() -> dict:
+            fetched.wait(10)
+            checkout["behind"] = 3
+            return {"me/other": "No access"}
+
+        vm.fetch_repos.side_effect = fetch
+        self.browser.click("#vm-repos-refresh", "Refresh")
+        wait_for(lambda: refresh_button() == ["Refreshing", True, False], timeout=10, what="the running refresh")
+        fetched.set()
+        message("Could not refresh me/other: No access")
+        self.assertEqual(refresh_button(), ["Refresh", False, False])
+        self.assertEqual(rows()[0], "me/demo 3 behind · 1 uncommitted Pull ×")
+
+        # The next refresh, here the automatic one, clears the error.
+        vm.fetch_repos.side_effect = None
+        self.browser.evaluate("reposRefreshedAt = Date.now() - REPOS_REFRESH_MS; fetchVmRepos(); null")
+        message("")
+        self.assertEqual(vm.fetch_repos.call_count, 3)
+
+        vm.pull_repo.side_effect = ValueError("No network")
+        self.browser.click(".repo-row button", "Pull")
+        message("Could not pull me/demo: No network")
+        vm.pull_repo.side_effect = lambda repo: checkout.update(behind=0)
+        self.browser.click(".repo-row button", "Pull")
+        message("Pulled me/demo.")
+        self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted ×")
 
     def test_reset_all_data_asks_first_and_opens_the_setup(self) -> None:
         status = {"state": "ready", "onboarding_state": "complete", "logs": [], "settings": {},

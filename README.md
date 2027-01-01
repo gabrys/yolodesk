@@ -15,8 +15,9 @@ matches.
   has saved, and starts the setup again.
 - **Projects.** A project groups GitHub repositories, which Yolodesk clones into
   `~/git/<owner>/<repo>` in the VM. The Projects tab shows how many commits each
-  clone is ahead of GitHub, pulls, and pushes to the default branch once you have
-  seen the commits. Clones must be on their default branch.
+  clone is ahead of GitHub or behind it, pulls, and pushes to the default branch once
+  you have seen the commits. While open, it checks GitHub for new commits every 5
+  minutes. Clones must be on their default branch.
 - **Sessions.** Start, watch, type into, close and reopen agent sessions. They
   run in tmux, so they don't depend on an open browser tab.
 - **Approvals.** Agent hooks send tool calls to Yolodesk over AAP (Agent

@@ -215,8 +215,8 @@ _AUTH_CREDENTIAL_FILES = (
 
 
 # Runs in the VM with a JSON request on stdin and prints a JSON answer. "status" describes
-# clones in ~/git without network access. "review" fetches one clone and lists the commits to
-# push. "push" sends the reviewed commit to the default branch, never by force. "pull" only
+# clones in ~/git without network access. "fetch" fetches them and returns an error, or "", for
+# each. "review" fetches one clone and lists the commits to push. "push" sends the reviewed commit to the default branch, never by force. "pull" only
 # fast-forwards. Only clones on their default branch are supported.
 _REPO_SCRIPT = r"""
 import json, os, re, subprocess, sys
@@ -289,6 +289,18 @@ def status(repo):
     return found
 
 
+def fetch(repo):
+    path = Path.home() / "git" / repo
+    try:
+        if path.is_dir() and origin(path).lower() == repo.lower():
+            network(path, "fetch", "--quiet", "origin", timeout=30)
+    except SystemExit as exc:
+        return str(exc.code)
+    except subprocess.TimeoutExpired:
+        return "Git did not finish in time."
+    return ""
+
+
 def supported_checkout(path):
     found = checkout(path)
     if not found:
@@ -328,6 +340,9 @@ if request["action"] == "status":
     with ThreadPoolExecutor(8) as pool:
         found = list(zip(request["repos"], pool.map(status, request["repos"])))
     answer = {repo: item for repo, item in found if item}
+elif request["action"] == "fetch":
+    with ThreadPoolExecutor(8) as pool:
+        answer = dict(zip(request["repos"], pool.map(fetch, request["repos"])))
 else:
     repo = request["repo"]
     path = Path.home() / "git" / repo
@@ -1064,6 +1079,7 @@ class ManagedVM:
         self._stats: dict[str, Any] | None = None
         self._prev_cpu: tuple[int, int] | None = None
         self._repo_sync_lock = threading.Lock()
+        self._repo_fetch_lock = threading.Lock()
         self._repo_syncs = 0
         self._repo_cloning: str | None = None
         self._repo_errors: dict[str, str] = {}
@@ -1701,6 +1717,21 @@ class ManagedVM:
             raise ValueError(detail[-2000:] or "The VM could not run git.") from None
         except (OSError, subprocess.TimeoutExpired):
             raise ValueError("The VM did not answer.") from None
+
+    def fetch_repos(self) -> dict[str, str]:
+        """Fetch all listed clones from GitHub; returns the errors of those that failed."""
+        if self._state != "ready" or self._ssh_port is None:
+            raise ValueError("VM must be running.")
+        # One at a time: two fetches of one clone can fail on each other's ref locks.
+        with self._repo_fetch_lock:
+            repos = [repo for repo in self.get_repos() if repo != self._repo_cloning]
+            if not repos:
+                return {}
+            try:
+                errors = self._run_repo_script({"action": "fetch", "repos": repos}, timeout=180)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise ValueError("The VM did not answer.") from None
+        return {repo: error for repo, error in errors.items() if error}
 
     def review_repo(self, repo: Any) -> dict[str, Any]:
         """Fetch a clone and return its checkout status, with the commits its default branch lacks."""

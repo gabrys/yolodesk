@@ -3,6 +3,39 @@ async function fetchVmRepos() {
     const res = await fetch('/api/ui/vm/repos?name=default', { cache: 'no-store' });
     if (res.ok) applyVmRepos(await res.json());
   } catch (e) { /* ignore */ }
+  if (activeTab === 'projects' && !document.hidden && vmRepos?.vm_ready && vmRepos.repos.length
+      && Date.now() - reposRefreshedAt >= REPOS_REFRESH_MS) refreshRepos();
+}
+
+// How often the open Projects tab checks GitHub for new commits by itself.
+const REPOS_REFRESH_MS = 5 * 60 * 1000;
+let reposRefreshedAt = -Infinity;
+let reposRefreshing = false;
+// The error of the last refresh, so that a later successful one can clear it.
+let reposRefreshError = '';
+
+// Fetches all clones from GitHub, which shows what there is to pull.
+async function refreshRepos() {
+  if (reposRefreshing) return;
+  reposRefreshing = true;
+  updateVmReposCard();
+  let error = '';
+  try {
+    const data = await postRepoAction('fetch', {});
+    applyVmRepos(data);
+    error = Object.entries(data.fetch_errors)
+      .map(([repo, message]) => `Could not refresh ${repo}: ${message}`).join(' ');
+  } catch (e) {
+    error = `Could not refresh: ${e.message}`;
+  }
+  reposRefreshing = false;
+  reposRefreshedAt = Date.now();
+  if (error || vmReposMsg === reposRefreshError) {
+    vmReposMsg = error;
+    vmReposMsgError = Boolean(error);
+  }
+  reposRefreshError = error;
+  updateVmReposCard();
 }
 
 let vmReposPollTimer = null;
@@ -123,6 +156,10 @@ function updateVmReposCard() {
   const msgEl = document.getElementById('vm-repos-msg');
   msgEl.textContent = vmReposMsg;
   msgEl.className = 'vm-msg' + (vmReposMsg ? (vmReposMsgError ? ' err' : ' ok') : '');
+  const refreshBtn = document.getElementById('vm-repos-refresh');
+  refreshBtn.hidden = !vmRepos?.vm_ready || !vmRepos.repos.length;
+  refreshBtn.disabled = reposRefreshing;
+  refreshBtn.textContent = reposRefreshing ? 'Refreshing' : 'Refresh';
   const items = (vmRepos?.repos || []).slice()
     .sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || ''), undefined, { sensitivity: 'base' }));
   const html = items.map(item => {
@@ -133,7 +170,7 @@ function updateVmReposCard() {
         <span class="repo-row-name">${esc(item.repo)}</span>
         <span class="repo-row-status">${renderVmRepoState(item) || renderRepoCheckout(item.checkout)}</span>
       </div>
-      ${item.checkout?.supported ? `<button type="button" class="ghost" onclick="pullRepo(${name})" aria-label="Pull ${esc(item.repo)}" ${reposPulling.has(item.repo) ? 'disabled' : ''}>${reposPulling.has(item.repo) ? 'Pulling…' : 'Pull'}</button>` : ''}
+      ${item.checkout?.behind || reposPulling.has(item.repo) ? `<button type="button" class="ghost" onclick="pullRepo(${name})" aria-label="Pull ${esc(item.repo)}" ${reposPulling.has(item.repo) ? 'disabled' : ''}>${reposPulling.has(item.repo) ? 'Pulling…' : 'Pull'}</button>` : ''}
       ${item.checkout?.ahead ? `<button type="button" class="ghost" onclick="openRepoPush(${name})" aria-label="Push ${esc(item.repo)}">Push…</button>` : ''}
       <button type="button" class="repo-row-remove" onclick="removeVmRepo(${name})" title="Remove from the list; ~/git/${esc(item.repo)} is kept" aria-label="Remove ${esc(item.repo)}">×</button>
     </div>`;

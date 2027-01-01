@@ -205,6 +205,26 @@ class CreateRepoTests(unittest.TestCase):
             self.vm.pull_repo("me/demo")
         self.assertEqual(self.git(clone, "rev-parse", "trunk"), mine)
 
+    def test_fetch_shows_what_there_is_to_pull(self):
+        remote, clone, seed = self.clone_of_a_remote()
+        self.vm.save_repos(["me/demo", "me/missing"])
+        theirs = self.commit(seed, "Theirs")
+        self.git(seed, "push", "-q", str(remote), "trunk")
+        before = self.git(clone, "rev-parse", "HEAD")
+        self.assertEqual(self.vm.fetch_repos(), {})
+        self.assertEqual(self.vm.repos_status()["repos"][0]["checkout"]["behind"], 1)
+        self.assertEqual(self.git(clone, "rev-parse", "HEAD"), before)
+        self.vm.pull_repo("me/demo")
+        self.assertEqual(self.git(clone, "rev-parse", "HEAD"), theirs)
+
+        remote.rename(remote.with_name("gone.git"))
+        errors = self.vm.fetch_repos()
+        self.assertEqual(list(errors), ["me/demo"])
+        self.assertIn("does not appear to be a git repository", errors["me/demo"])
+        self.vm._state = "stopped"
+        with self.assertRaisesRegex(ValueError, "must be running"):
+            self.vm.fetch_repos()
+
     def test_other_branches_are_not_supported(self):
         _, clone, _ = self.clone_of_a_remote()
         self.git(clone, "checkout", "-q", "-b", "feature")
