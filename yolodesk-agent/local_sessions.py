@@ -124,16 +124,6 @@ def claude_live_id(root, pane):
     return live_session(root / "sessions", pane).get("sessionId")
 
 
-def claude_background_ids(root, panes):
-    """Sessions whose turn ended while a background command or monitor still runs.
-
-    Claude Code reports these as "shell" instead of "idle", and continues by itself
-    when the command finishes."""
-    records = (live_session(root / "sessions", pane) for pane in panes)
-    return {record["sessionId"].lower() for record in records
-            if record.get("status") == "shell" and isinstance(record.get("sessionId"), str)}
-
-
 def pi_live(pane):
     """What pi_yolodesk_extension.js wrote: sessionId and cwd."""
     return live_session(state_dir() / "pi-live", pane)
@@ -601,9 +591,35 @@ def claude_session(path, modified_ns, size):
     return None
 
 
+def claude_activity(live, transcript_activity, pane):
+    """Status of a running session, from the record Claude Code keeps about its process.
+
+    The record is undocumented, so a missing or unknown status falls back to the transcript,
+    which also cannot tell that a turn was interrupted or left a command running."""
+    status, waiting_for = live.get("status"), live.get("waitingFor")
+    if status == "idle":
+        return "ready"
+    if status == "shell":  # The turn ended, but a background command or monitor still runs.
+        return "working"
+    if status == "waiting" and waiting_for == "permission prompt":
+        return "waiting_for_approval"
+    if status == "waiting" and waiting_for == "input needed":
+        # The transcript knows when the input is the approval of a plan.
+        return "waiting_for_approval" if transcript_activity == "waiting_for_approval" else "waiting_for_input"
+    activity = transcript_activity
+    if status == "busy" and activity in (None, "ready"):
+        activity = "working"
+    if activity == "working" and pane_waiting_for_approval(pane):
+        return "waiting_for_approval"
+    return activity
+
+
 def claude(root, panes=()):
     addresses = pane_addresses(panes, lambda pane: claude_live_id(root, pane))
-    background = claude_background_ids(root, panes)
+    live = {}
+    for pane in panes:
+        record = live_session(root / "sessions", pane)
+        live[str(record.get("sessionId")).lower(), pane.address] = record
     hidden = hidden_session_ids()
     files = []
     for path in (root / "projects").glob("*/*.jsonl"):
@@ -633,10 +649,9 @@ def claude(root, panes=()):
                 recent_count += 1
             if address:
                 active_row = {**row, "tmux_pane": address}
-                if active_row.get("activity") == "ready" and key in background:
-                    active_row["activity"] = "working"
-                elif active_row.get("activity") == "working" and pane_waiting_for_approval(address):
-                    active_row["activity"] = "waiting_for_approval"
+                activity = claude_activity(live.get((key, address), {}), row.get("activity"), address)
+                if activity:
+                    active_row["activity"] = activity
                 rows.append(active_row)
             else:
                 rows.append({key: value for key, value in row.items() if key != "activity"})

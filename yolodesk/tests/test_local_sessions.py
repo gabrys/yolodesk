@@ -132,24 +132,39 @@ class SessionPaneTests(unittest.TestCase):
                 row = local_sessions.claude_session(transcript, stat.st_mtime_ns, stat.st_size)
                 self.assertEqual(row["activity"], expected)
 
-    def test_claude_with_a_background_command_is_working_after_its_turn(self):
+    def test_claude_process_record_overrides_the_transcript(self):
         identifier = "00000000-0000-0000-0000-000000000001"
-        question = {"type": "tool_use", "name": "AskUserQuestion", "id": "question"}
+
+        def tool(name):
+            return {"type": "assistant", "message": {"stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "name": name, "id": "call"}]}}
+
+        done = {"type": "assistant", "message": {"stop_reason": "end_turn"}}
+        interrupted = {"type": "user", "message": {"content": [
+            {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}
         cases = [
-            ("shell", {"stop_reason": "end_turn"}, "working"),
-            ("idle", {"stop_reason": "end_turn"}, "ready"),
-            (None, {"stop_reason": "end_turn"}, "ready"),
-            ("shell", {"stop_reason": "tool_use", "content": [question]}, "waiting_for_input"),
+            ({"status": "idle"}, done, "ready"),
+            ({"status": "idle"}, interrupted, "ready"),
+            ({"status": "shell"}, done, "working"),
+            ({"status": "busy"}, done, "working"),
+            ({"status": "busy"}, tool("Bash"), "working"),
+            ({"status": "busy"}, tool("AskUserQuestion"), "waiting_for_input"),
+            ({"status": "waiting", "waitingFor": "permission prompt"}, tool("Bash"), "waiting_for_approval"),
+            ({"status": "waiting", "waitingFor": "input needed"}, tool("AskUserQuestion"), "waiting_for_input"),
+            ({"status": "waiting", "waitingFor": "input needed"}, tool("ExitPlanMode"), "waiting_for_approval"),
+            # Without a known status, the transcript decides.
+            ({}, done, "ready"),
+            ({"status": "new"}, tool("Bash"), "working"),
         ]
-        for status, message, expected in cases:
-            with self.subTest(status=status, expected=expected), TemporaryDirectory() as directory:
+        for status, record, expected in cases:
+            with self.subTest(status=status, record=record), TemporaryDirectory() as directory:
                 root = Path(directory)
                 project = root / "projects" / "app"
                 project.mkdir(parents=True)
-                records = [{"cwd": "/project", "summary": "Session"}, {"type": "assistant", "message": message}]
+                records = [{"cwd": "/project", "summary": "Session"}, record]
                 (project / f"{identifier}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
                 (root / "sessions").mkdir()
-                live = {"pid": 101, "sessionId": identifier, "status": status}
+                live = {"pid": 101, "sessionId": identifier, **status}
                 (root / "sessions" / "101.json").write_text(json.dumps(live))
                 with patch.object(local_sessions, "run_listing", return_value=[]):
                     rows = local_sessions.claude(root, [local_sessions.Pane("9:%10", 101)])
