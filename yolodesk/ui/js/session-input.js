@@ -1,0 +1,243 @@
+// An uploaded file in a message; the agent replaces the ID with its path in the session attachments.
+const FILE_LINK = /\[(image|file)\]\([0-9a-f]{10}\)/g;
+const IMAGE_MAX_SIDE = 2000;
+const FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+function renderFileButton(fieldId) {
+  return `<button type="button" class="session-file-btn" data-field="${fieldId}" onclick="pickFile(this.dataset.field)"
+    title="Add a file" aria-label="Add a file">${ICON_PAPERCLIP}</button>`;
+}
+
+// Files go to the directory of their session, named after an ID that Antigravity picks only after starting.
+const NO_FILES_AT_START = 'Antigravity can take files only once the session has started';
+
+function newSessionTakesFiles() {
+  const preset = document.querySelector('#new-session-form input[name="runtime"]:checked')?.value;
+  return !Object.hasOwn(AGENT_PRESETS, preset || '') || AGENT_PRESETS[preset].runtime !== 'antigravity';
+}
+
+function updateFileButtons() {
+  for (const button of document.querySelectorAll('.session-file-btn')) {
+    const field = document.getElementById(button.dataset.field);
+    const tooEarly = button.dataset.field === 'new-session-prompt' && !newSessionTakesFiles();
+    button.disabled = Boolean(!field || field.readOnly || tooEarly);
+    button.title = tooEarly ? NO_FILES_AT_START : 'Add a file';
+    button.classList.toggle('uploading', Boolean(field?.uploadingFile));
+  }
+}
+
+function pickFile(fieldId) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.onchange = () => {
+    if (picker.files[0]) addFile(document.getElementById(fieldId), picker.files[0]);
+  };
+  picker.click();
+}
+
+// Redrawing drops EXIF data, such as the location, and makes the image small enough for the models.
+// null for other files and for images that this browser cannot read; they are sent unchanged.
+async function prepareImage(file) {
+  let bitmap;
+  try {
+    // SVG is text, which the agents read better than its rendering.
+    if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') return null;
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext('2d');
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const encode = (type, quality) => new Promise(resolve => canvas.toBlob(resolve, type, quality));
+  const lossless = ['image/png', 'image/gif', 'image/webp'].includes(file.type);
+  let blob = lossless ? await encode('image/png') : null;
+  if (!blob || blob.size > FILE_MAX_BYTES) blob = await encode('image/jpeg', 0.9);
+  return blob;
+}
+
+function insertFileLink(field, link) {
+  const { selectionStart: start, selectionEnd: end, value } = field;
+  const text = (/\S$/.test(value.slice(0, start)) ? ' ' : '') + link + (/^\S/.test(value.slice(end)) ? ' ' : '');
+  if (value.length - (end - start) + text.length > field.maxLength) {
+    throw new Error('There is no room for a file in this message.');
+  }
+  field.setRangeText(text, start, end, 'end');
+  field.dispatchEvent(new Event('input'));
+}
+
+async function addFile(field, file) {
+  if (!field || field.disabled || field.readOnly) return;
+  const showError = message => {
+    if (field.id === 'new-session-prompt') {
+      sessionActionError = message;
+      render();
+    } else {
+      document.getElementById('session-share-status').textContent = message;
+    }
+  };
+  showError('');
+  // Read-only also keeps the message from being sent without the file.
+  field.readOnly = true;
+  field.uploadingFile = true;
+  updateFileButtons();
+  let error = '';
+  try {
+    const image = await prepareImage(file);
+    const body = image || file;
+    if (!body.size) throw new Error('The file is empty.');
+    if (body.size > FILE_MAX_BYTES) throw new Error('The file is larger than 10 MB.');
+    const name = image ? file.name.replace(/\.[^.]*$/, '') + (image.type === 'image/png' ? '.png' : '.jpg') : file.name;
+    const response = await fetch('/api/ui/files?name=' + encodeURIComponent(name), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
+    });
+    // A proxy may refuse a large body with a page of its own.
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Could not upload the file (HTTP ${response.status}).`);
+    if (field.isConnected) insertFileLink(field, `[${image ? 'image' : 'file'}](${result.id})`);
+  } catch (exc) {
+    error = exc.message;
+  }
+  field.readOnly = false;
+  field.uploadingFile = false;
+  updateFileButtons();
+  if (!field.isConnected) return;
+  if (error) showError(error);
+  field.focus({ preventScroll: true });
+}
+
+function handleSessionPromptKey(event) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const field = event.currentTarget;
+  if (field.readOnly) return;
+  if (event.shiftKey || event.altKey) {
+    if (field.value.length - (field.selectionEnd - field.selectionStart) >= field.maxLength) return;
+    field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end');
+    // setRangeText fires no input event; the field's own handler resizes it and keeps drafts.
+    field.dispatchEvent(new Event('input'));
+  } else if (!event.repeat) {
+    field.form.requestSubmit();
+  }
+}
+
+async function sendSessionInput(action) {
+  const selection = selectedSession;
+  if (!selection?.frame?.target || selection.copyMode || selection.closed) return;
+  const { key } = action;
+  if (selection.sending) {
+    if (key && selection.pendingKeys.length < 8) selection.pendingKeys.push(key);
+    return;
+  }
+  const field = document.getElementById('session-input');
+  const status = document.getElementById('session-preview-status');
+  selection.sending = true;
+  selection.submittingText = Boolean(action.text);
+  selection.inputRevision = (selection.inputRevision || 0) + 1;
+  field.readOnly = true;
+  try {
+    const response = await fetch('/api/ui/sessions/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pane: selection.pane,
+        target: selection.frame.target,
+        ...(selection.hostname ? { hostname: selection.hostname } : {}),
+        ...action,
+      }),
+      signal: selection.controller.signal,
+    });
+    const result = await response.json();
+    if (selectedSession !== selection) return;
+    if (!response.ok) throw new Error(result.error);
+    if (!key) {
+      if (action.text?.trim()) {
+        markSessionPrompted(selection.runtime, selection.pane, selection.sessionId || '');
+      }
+      field.value = '';
+      resizeSessionInput(field);
+    }
+    status.textContent = '';
+    renderSessionFrame(selection, result, true);
+  } catch (error) {
+    selection.pendingKeys.length = 0;
+    if (selectedSession === selection) status.textContent = error.message;
+  } finally {
+    selection.sending = false;
+    selection.submittingText = false;
+    field.readOnly = false;
+    if (selectedSession === selection && selection.pendingKeys.length) {
+      sendSessionInput({ key: selection.pendingKeys.shift() });
+    }
+  }
+}
+
+async function openSessionTtyd(event) {
+  event.preventDefault();
+  const selection = selectedSession;
+  if (!selection || !selection.pane || selection.sharing) return;
+  const tab = IN_APP ? null : window.open('about:blank', '_blank');
+  let opened = false;
+  selection.sharing = true;
+  const statusLabel = document.getElementById('session-share-status');
+  statusLabel.textContent = 'Starting ttyd…';
+  const signal = selection.controller.signal;
+  try {
+    if (tab) {
+      tab.opener = null;
+      tab.document.title = 'ttyd';
+      tab.document.body.textContent = 'Starting ttyd…';
+      const referrer = tab.document.createElement('meta');
+      referrer.name = 'referrer';
+      referrer.content = 'no-referrer';
+      tab.document.head.append(referrer);
+    }
+    const response = await fetch('/api/ui/sessions/share', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pane: selection.pane,
+        ...(selection.hostname ? { hostname: selection.hostname } : {}),
+      }),
+      signal,
+    });
+    const request = await response.json();
+    if (!response.ok) throw new Error(request.error || 'Could not request a terminal share.');
+    for (let attempt = 0; attempt < 40 && selectedSession === selection; attempt++) {
+      const status = await fetch('/api/ui/sessions/share/' + encodeURIComponent(request.id), { signal });
+      const result = await status.json();
+      if (selectedSession !== selection) return;
+      if (!status.ok || result.error) throw new Error(result.error || 'Could not get the terminal URL.');
+      if (result.url) {
+        if (IN_APP) {
+          statusLabel.textContent = '';
+          window.location.assign(result.url);
+        } else if (tab && !tab.closed) {
+          tab.location.replace(result.url);
+          opened = true;
+          statusLabel.textContent = '';
+        } else {
+          const link = document.createElement('a');
+          link.href = result.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Open ttyd in a new tab ↗';
+          statusLabel.replaceChildren(link);
+        }
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    throw new Error('Timed out waiting for the terminal.');
+  } catch (error) {
+    if (selectedSession === selection) statusLabel.textContent = error.message;
+  } finally {
+    if (!opened) tab?.close();
+    selection.sharing = false;
+  }
+}

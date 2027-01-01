@@ -19,7 +19,7 @@ FILE_MAX_BYTES = 10 * 1024 * 1024
 FILE_KEEP_DAYS = 7
 FILE_NAME_MAX = 60
 FILE_ID_PATTERN = r"[0-9a-f]{10}"
-# Same as FILE_LINK in yolodesk_agent.py and in app.js.
+# Same as FILE_LINK in yolodesk_agent.py and in ui/js/session-input.js.
 FILE_LINK = re.compile(rf"\[(image|file)\]\(({FILE_ID_PATTERN})\)")
 
 IMAGE_TYPES = {

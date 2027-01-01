@@ -87,7 +87,7 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 |---|---|
 | `yolodesk.py` | Command line and server start |
 | `yolodesk_server/` | AAP server: rules, approvals, usage, and the HTTP API (`api*.py`, `web.py`) |
-| `ui/` | Web UI page: HTML, CSS and JavaScript |
+| `ui/` | Web UI page: HTML, CSS and JavaScript (`js/`, joined in the order of `JS_FILES` in `yolodesk_server/page.py`) |
 | `bundled_rules.json` | Default rules, read-only at run time |
 | `systemd/yolodesk.service` | systemd user unit for the server |
 | `Dockerfile` | Container image build (build from the repository root) |

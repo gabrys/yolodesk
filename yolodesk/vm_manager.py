@@ -39,7 +39,7 @@ from yolodesk_server.common import normalize_repo_name, normalize_repo_names
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
 # Agents chosen in the settings, each with a boot step of its name. Every VM gets Pi.
 AGENT_CHOICES = {step["name"] for step in BOOT_STEPS} - {"pi"}
-# Local models: label and the least VM memory; ui/app.js has the same limits.
+# Local models: label and the least VM memory; ui/js/vm-setup.js has the same limits.
 LOCAL_MODEL_MIN_RAM_GB = {"maple": ("Maple", 8), "minicpm": ("MiniCPM5", 16)}
 # Saved in settings.json when they are first changed.
 DEFAULT_SETTINGS: dict[str, Any] = {

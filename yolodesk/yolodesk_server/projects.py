@@ -40,7 +40,7 @@ def normalize_project_color(raw: Any) -> int:
 
 def random_unused_project_color(used: list[int]) -> int:
     """A random palette color, preferring those the fewest other projects use.
-    Keep in step with randomUnusedProjectColor in ui/app.js, which picks it for new projects."""
+    Keep in step with randomUnusedProjectColor in ui/js/new-session.js, which picks it for new projects."""
     uses = [used.count(color) for color in range(PROJECT_COLOR_COUNT)]
     return random.choice([color for color, count in enumerate(uses) if count == min(uses)])
 

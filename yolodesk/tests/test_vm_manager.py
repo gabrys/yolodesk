@@ -359,7 +359,7 @@ class FirstUseSetupTests(unittest.TestCase):
         agent = (ROOT.parent / "yolodesk-agent" / "yolodesk_agent.py").read_text(encoding="utf-8")
         self.assertIn('"minicpm": ("MiniCPM5", "http://127.0.0.1:8037"', agent)
         # The UI greys the models out below the same limits.
-        ui = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        ui = (ROOT / "ui" / "js" / "vm-setup.js").read_text(encoding="utf-8")
         for model, (label, ram_gb) in vm_manager.LOCAL_MODEL_MIN_RAM_GB.items():
             self.assertRegex(ui, rf"id: '{model}', label: '{label}', .*minRamGb: {ram_gb} }}")
 

@@ -20,7 +20,7 @@ from yolodesk_server.aap import AAP_ERROR_TYPES, aap_view
 from yolodesk_server.approvals import ApprovalHub, REVIEW_JOB_TIMEOUT, SUBAGENT_REASON
 from yolodesk_server.common import AGENT_PRESETS
 from yolodesk_server.mobile import _mobile_text, mobile_notifications
-from yolodesk_server.page import ui_host_label
+from yolodesk_server.page import JS_FILES, ui_host_label
 from yolodesk_server.projects import ProjectStore
 from yolodesk_server.reviewers import (
     REVIEW_UNAVAILABLE_PENALTY,
@@ -55,6 +55,12 @@ def split_command(command: str) -> list[str]:
 
 # What every agent report says about its host.
 INSTALLED = {"runtimes": ["codex", "claude", "antigravity", "copilot", "pi"], "local_models": []}
+
+
+class PageTest(unittest.TestCase):
+    def test_page_lists_every_script_file(self):
+        scripts = Path(__file__).resolve().parent.parent / "ui" / "js"
+        self.assertEqual(sorted(JS_FILES), sorted(path.name for path in scripts.iterdir()))
 
 
 class YolodeskTest(unittest.TestCase):
