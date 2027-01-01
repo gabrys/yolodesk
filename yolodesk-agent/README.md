@@ -105,7 +105,7 @@ they are still running.
     the attachments and replaces the ID with the path, which the coding agent opens like any other
     file. It keeps its name, with spaces and special characters replaced. If that fails, the
     message is not sent. Yolodesk keeps its copy for 7 days, so that the message can be sent
-    again. Antigravity picks the session ID itself, so its first prompt cannot have files.
+    again.
   - *From the agent.* Any file a coding agent saves there shows up under the paperclip button in
     the bar of the open session. You can also click `attachments/<name>` in its terminal. Images
     (PNG, JPEG, GIF, WebP, SVG) and UTF-8 text open in Yolodesk; other files, HTML included, can

@@ -55,13 +55,11 @@ from yolodesk_server.shell import (
     temp_script_error,
 )
 from yolodesk_server.tools import (
-    SESSION_METADATA_FILE_REASON,
     SHELL_TOOLS,
     WEB_TOOLS,
     _extract_path_arg,
     _path_tool_level,
     extract_web_domains,
-    is_session_metadata_file_access,
     request_tool,
     web_domain_error,
 )
@@ -396,13 +394,6 @@ class ApprovalHub:
                         "reason": rule_decision_reason(matched),
                         "rule_id": matched.id,
                         "labels": [rule_label(matched)],
-                    }
-                elif ask_rule_id is None and is_session_metadata_file_access(tool, arguments):
-                    status = "approved"
-                    decision = {
-                        "status": "approved",
-                        "decided_at": now,
-                        "reason": SESSION_METADATA_FILE_REASON,
                     }
 
             path_val = _extract_path_arg(arguments)

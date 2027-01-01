@@ -7,7 +7,6 @@ import re
 from typing import Any
 import urllib.parse
 
-from yolodesk_server.common import SESSION_ID_PATTERN
 from yolodesk_server.shell import _match_token_wildcard
 
 # Canonical tool names across runtimes (Claude Code, Codex, Antigravity, Copilot CLI).
@@ -82,11 +81,6 @@ def request_tool(tool: str, arguments: dict[str, Any]) -> str:
 
 READ_PATH_TOOLS = {"read", "glob", "grep", "list_dir"}
 WRITE_PATH_TOOLS = {"edit", "write", "NotebookEdit", "apply_patch"}
-SESSION_METADATA_TOOLS = {"read", "write", "edit"}
-SESSION_METADATA_FILE_REASON = "Built-in rule: session metadata file"
-SESSION_METADATA_FILE_PATTERN = (
-    r"(?:~|/root|/(?:home|Users)/(?!\.\.?/)[^/\s]+)/yolo/" + SESSION_ID_PATTERN + r"/ysession\.json")
-
 
 def _path_tool_level(tool: str) -> str | None:
     tool = canonical_tool(tool)
@@ -106,14 +100,6 @@ def _extract_path_arg(arguments: dict[str, Any]) -> str | None:
         if isinstance(val, str) and val.strip():
             return val
     return None
-
-
-def is_session_metadata_file_access(tool: str, arguments: dict[str, Any]) -> bool:
-    """Built-in non-materialized allow rule for reading/writing session metadata
-    files, ~/yolo/<session ID>/ysession.json."""
-    path = _extract_path_arg(arguments) or ""
-    return (canonical_tool(tool) in SESSION_METADATA_TOOLS
-            and re.fullmatch(SESSION_METADATA_FILE_PATTERN, path) is not None)
 
 
 _DOMAIN_HOST = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")

@@ -87,6 +87,7 @@ class ParentTranscriptTests(unittest.TestCase):
             patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/fake"),
             patch.object(yolodesk_agent, "trust_session_directory"),
             patch.object(yolodesk_agent, "start_codex_session", return_value=CHILD),
+            patch.object(yolodesk_agent, "start_antigravity_session", return_value=CHILD),
             patch.object(yolodesk_agent.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
             patch.object(yolodesk_agent, "preview_tmux", side_effect=tmux or fake_tmux),
         ):
@@ -113,13 +114,12 @@ class ParentTranscriptTests(unittest.TestCase):
     def test_launch_saves_the_transcript_and_names_it_in_the_prompt(self):
         parent = self.write("pi")
         saved = self.yolo / CHILD / "parent-session.md"
-        for runtime, path in (("claude", saved), ("codex", saved),
-                              ("antigravity", self.yolo / "files" / "parent-session-aaaaaaaa.md")):
+        for runtime in ("claude", "codex", "antigravity"):
             with self.subTest(runtime=runtime):
                 prompt = self.launch(runtime, parent)
-                self.assertTrue(prompt.endswith(f"latest messages at the end: {path}"), prompt)
-                self.assertIn("Answer", path.read_text())
-                path.unlink()
+                self.assertTrue(prompt.endswith(f"latest messages at the end: {saved}"), prompt)
+                self.assertIn("Answer", saved.read_text())
+                saved.unlink()
 
     def test_other_sessions_get_no_transcript(self):
         self.assertNotIn("earlier session", self.launch("claude", None))

@@ -701,39 +701,26 @@ def workspace_instructions(workspace):
 
 
 def format_initial_prompt(prompt, metadata, identifier):
-    """Without an identifier (Antigravity), the session is told to save the metadata itself."""
     parsed, encoded = validate_session_metadata(metadata)
     if not parsed:
         return prompt
     parts = [encoded]
     if prompt:
         parts.append(prompt)
-    directory = local_sessions.WORKSPACE_ROOT / (identifier or local_sessions.SESSION_ID_PLACEHOLDER)
-    metadata_file = f"Session metadata file: {directory / local_sessions.METADATA_FILE}"
-    if not identifier:
-        metadata_file += (
-            f"\n{'Before responding, save' if prompt else 'Save'} the exact JSON object from the first line "
-            "above to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and "
-            "in the paths, with your Conversation ID from user_information"
-            f"{'' if prompt else ', then reply briefly that you are ready'}. You can also read this file "
-            "later to check updated session metadata."
-        )
-    parts.append(metadata_file)
+    parts.append(f"Session metadata file: {local_sessions.session_metadata_path(identifier)}")
     # After the metadata file: prompt_title() cuts session names there.
     if parsed.get("workspace"):
         parts.append(workspace_instructions(parsed["workspace"]))
     return "\n\n".join(parts)
 
 
-def add_parent_transcript(prompt, metadata, identifier, job_id):
+def add_parent_transcript(prompt, metadata, identifier):
     """Save the transcript of the session that the new one continues and name the file in the
     prompt, so that the new session need not search other sessions."""
     parent = (metadata or {}).get("continued_from")
     if parent is None:
         return prompt
-    # Antigravity sessions have no ID yet. They may read this directory without asking.
-    path = (local_sessions.session_metadata_path(identifier).with_name(local_sessions.PARENT_TRANSCRIPT)
-            if identifier else local_sessions.WORKSPACE_ROOT / "files" / f"parent-session-{job_id[:8]}.md")
+    path = local_sessions.session_metadata_path(identifier).with_name(local_sessions.PARENT_TRANSCRIPT)
     try:
         parent_transcript.save_parent_transcript(parent, path)
     except (OSError, parent_transcript.TranscriptError) as exc:
@@ -749,6 +736,60 @@ def start_codex_session(cwd):
     if not isinstance(thread_id, str) or not re.fullmatch(local_sessions.UUID, thread_id, re.I):
         raise ValueError("Codex did not return a valid session ID.")
     return thread_id.lower()
+
+
+ACP_TIMEOUT_SECONDS = 30
+
+
+def start_antigravity_session(executable, cwd):
+    """ID of a new, empty conversation. agy picks the ID itself, and only its ACP server tells it
+    without running a prompt; `agy --conversation` then opens the conversation."""
+    proc = subprocess.Popen([executable, "acp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+    watchdog = threading.Timer(ACP_TIMEOUT_SECONDS, proc.kill)
+    watchdog.start()
+    try:
+        for request_id, method, params in (
+            (1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}}),
+            (2, "session/new", {"cwd": cwd, "mcpServers": []}),
+        ):
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n")
+            proc.stdin.flush()
+            response = acp_response(proc.stdout, request_id)
+        session_id = response.get("sessionId")
+        if not isinstance(session_id, str) or not re.fullmatch(local_sessions.UUID, session_id, re.I):
+            raise ValueError("Antigravity did not return a valid session ID.")
+        proc.stdin.close()
+        proc.wait()  # it may still be saving the conversation
+        return session_id.lower()
+    except OSError as exc:
+        raise ValueError(f"Antigravity did not start a session: {exc}") from exc
+    finally:
+        watchdog.cancel()
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+
+def acp_response(stream, request_id):
+    for line in stream:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict) or message.get("id") != request_id or "method" in message:
+            continue
+        error = message.get("error")
+        if error is not None:
+            reason = error.get("message") if isinstance(error, dict) else error
+            raise ValueError(f"Antigravity did not start a session: {reason}")
+        result = message.get("result")
+        return result if isinstance(result, dict) else {}
+    raise ValueError("Antigravity did not start a session: its ACP server stopped or took too long.")
 
 
 COPILOT_AAP_HOOK = "yolodesk-aap.json"
@@ -980,7 +1021,6 @@ def launch_session(job, add_files=lambda text, identifier: text):
             raise ValueError("Invalid initial prompt.")
         metadata, _ = validate_session_metadata(job.get("metadata"))
         if metadata and model is not None:
-            # agy saves this JSON itself, so it must carry the model too.
             metadata, _ = validate_session_metadata({**metadata, "model": model})
         cwd = os.path.abspath(os.path.expanduser("~"))
         new_id = None
@@ -990,15 +1030,16 @@ def launch_session(job, add_files=lambda text, identifier: text):
             new_id = str(uuid.uuid4())
         elif runtime == "codex" and metadata:
             new_id = start_codex_session(cwd)
+        elif runtime == "antigravity" and metadata:
+            new_id = start_antigravity_session(executable, cwd)
         prompt = add_files(prompt, new_id)
         if metadata:
-            metadata = add_workspace(metadata, new_id or local_sessions.SESSION_ID_PLACEHOLDER)
-            if new_id:
-                metadata_id = new_id
-                add_attachments_directory(new_id)
+            metadata = add_workspace(metadata, new_id)
+            metadata_id = new_id
+            add_attachments_directory(new_id)
             reset_workspace_files()
         prompt = format_initial_prompt(prompt, metadata, new_id)
-        prompt = add_parent_transcript(prompt, metadata, new_id, job_id)
+        prompt = add_parent_transcript(prompt, metadata, new_id)
         try:
             trust_session_directory(runtime, cwd)
         except (OSError, ValueError) as exc:
@@ -1012,7 +1053,7 @@ def launch_session(job, add_files=lambda text, identifier: text):
         else:
             args = []
         if new_id and runtime != "codex":
-            args.extend(["--session-id", new_id])
+            args.extend(["--conversation" if runtime == "antigravity" else "--session-id", new_id])
         if model is not None and runtime != "pi":
             args.extend(["--model", model])
         if prompt:
@@ -1103,18 +1144,9 @@ def report_launched_session(endpoint, credentials, job, result):
                 model = launch_model(job)
                 identifier = row.get("session_id")
                 if job.get("action") == "start" and (metadata or model) and identifier:
-                    meta_path = local_sessions.session_metadata_path(identifier)
-                    if metadata and not meta_path.exists():
-                        metadata = add_workspace(metadata, identifier)
-                        _write_text_atomic(
-                            meta_path,
-                            json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
-                        )
                     if model is not None:
                         save_launch_model(identifier, model)
                     meta = local_sessions.read_session_metadata(identifier)
-                    if metadata:
-                        add_attachments_directory(identifier)
                     row = {**row, "metadata": meta, "name": local_sessions.metadata_title(meta) or row.get("name", "")}
                 request_json(opener, endpoint, credentials, {"id": job["id"], "session": row},
                              method="POST")

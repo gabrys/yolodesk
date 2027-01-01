@@ -226,8 +226,6 @@ METADATA_FILE = "ysession.json"
 ATTACHMENTS = "attachments"
 # Copy of the transcript of the session that this one continues; see parent_transcript.py.
 PARENT_TRANSCRIPT = "parent-session.md"
-# Stands for the ID in the first prompt of an Antigravity session, which has no ID yet.
-SESSION_ID_PLACEHOLDER = "<Conversation ID>"
 
 
 def session_metadata_path(identifier):
@@ -268,9 +266,6 @@ def read_session_metadata(identifier):
         return {}
     if not isinstance(data, dict):
         return {}
-    # Antigravity saves the file itself and may copy the placeholder literally.
-    if isinstance(data.get("workspace"), str):
-        data["workspace"] = data["workspace"].replace(SESSION_ID_PLACEHOLDER, identifier.lower())
     try:
         encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
         encoded.encode("utf-8")

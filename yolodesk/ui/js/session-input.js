@@ -8,20 +8,10 @@ function renderFileButton(fieldId) {
     title="Add a file" aria-label="Add a file">${ICON_PAPERCLIP}</button>`;
 }
 
-// Files go to the directory of their session, named after an ID that Antigravity picks only after starting.
-const NO_FILES_AT_START = 'Antigravity can take files only once the session has started';
-
-function newSessionTakesFiles() {
-  const preset = document.querySelector('#new-session-form input[name="runtime"]:checked')?.value;
-  return !Object.hasOwn(AGENT_PRESETS, preset || '') || AGENT_PRESETS[preset].runtime !== 'antigravity';
-}
-
 function updateFileButtons() {
   for (const button of document.querySelectorAll('.session-file-btn')) {
     const field = document.getElementById(button.dataset.field);
-    const tooEarly = button.dataset.field === 'new-session-prompt' && !newSessionTakesFiles();
-    button.disabled = Boolean(!field || field.readOnly || tooEarly);
-    button.title = tooEarly ? NO_FILES_AT_START : 'Add a file';
+    button.disabled = Boolean(!field || field.readOnly);
     button.classList.toggle('uploading', Boolean(field?.uploadingFile));
   }
 }

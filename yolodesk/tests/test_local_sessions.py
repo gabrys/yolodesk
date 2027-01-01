@@ -294,21 +294,12 @@ class SessionPaneTests(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_text()), {"model": "claude-sonnet-5-5-medium"})
                 self.assertEqual(sent.call_args.args[3]["session"]["metadata"],
                                  {"model": "claude-sonnet-5-5-medium"})
-                # agy saved its own metadata first: the model is merged into it.
+                # The model is merged into metadata saved at the start.
                 path.write_text(json.dumps({"project": "demo"}))
                 job = {**job, "model": "gemini-4-hydrogen-medium", "metadata": {"project": "demo"}}
                 yolodesk_agent.report_launched_session("http://hub", None, job, result)
                 self.assertEqual(json.loads(path.read_text()),
                                  {"model": "gemini-4-hydrogen-medium", "project": "demo"})
-                # The workspace gets the real ID, whether agy saved the file or not.
-                metadata = {"project": "demo", "directories": ["~/git/demo"]}
-                job = {**job, "metadata": metadata}
-                for saved in (None, {**metadata, "workspace": f"{directory}/yolo/<Conversation ID>"}):
-                    path.unlink()
-                    if saved:
-                        path.write_text(json.dumps(saved))
-                    yolodesk_agent.report_launched_session("http://hub", None, job, result)
-                    self.assertEqual(json.loads(path.read_text())["workspace"], f"{directory}/yolo/{identifier}")
 
     def test_delete_recent_antigravity_session_sets_hidden_metadata_before_recent_limit(self):
         identifier = "00000000-0000-0000-0000-000000000001"
@@ -611,6 +602,7 @@ class SessionLaunchTests(unittest.TestCase):
                 launched.append(args)
                 return "123:%7\n"
 
+            agy_id = "66666666-6666-4666-8666-666666666666"
             claude_ids = iter([
                 uuid.UUID("11111111-1111-4111-8111-111111111111"),
                 uuid.UUID("22222222-2222-4222-8222-222222222222"),
@@ -620,6 +612,7 @@ class SessionLaunchTests(unittest.TestCase):
             with (
                 patch.object(local_sessions, "WORKSPACE_ROOT", Path(str(state_home)) / "yolo"),
                 patch.object(yolodesk_agent.uuid, "uuid4", side_effect=lambda: next(claude_ids)),
+                patch.object(yolodesk_agent, "start_antigravity_session", return_value=agy_id) as agy_start,
                 patch.object(yolodesk_agent.local_sessions, "collect", return_value=[]),
                 patch.object(yolodesk_agent.shutil, "which", return_value="/usr/bin/fake"),
                 patch.object(yolodesk_agent, "trust_session_directory"),
@@ -635,21 +628,21 @@ class SessionLaunchTests(unittest.TestCase):
                     "prompt": "Check logs",
                     "metadata": {"source": "cron", "hidden": True},
                 })
-                self.assertEqual(result, {"pane": "123:%7", "target": "123:%7"})
+                agy_start.assert_called_once_with("/usr/bin/fake", str(Path.home()))
                 cwd, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(cwd, str(Path.home()))
                 meta_dir = state_home / "yolo"
-                agy_workspace = f"{meta_dir}/<Conversation ID>"
-                agy_instructions = "\n\n" + yolodesk_agent.workspace_instructions(agy_workspace)
+                agy_workspace = f"{meta_dir}/{agy_id}"
+                agy_metadata = {"source": "cron", "hidden": True, "workspace": agy_workspace}
+                self.assertEqual(result, {"pane": "123:%7", "target": "123:%7",
+                                          "session": {"session_id": agy_id, "metadata": agy_metadata}})
+                self.assertEqual(json.loads(Path(agy_workspace, "ysession.json").read_text()), agy_metadata)
+                agy_suffix = (f"Session metadata file: {agy_workspace}/ysession.json\n\n"
+                              + yolodesk_agent.workspace_instructions(agy_workspace))
                 self.assertEqual(argv, [
-                    "/usr/bin/fake",
+                    "/usr/bin/fake", "--conversation", agy_id,
                     f'--prompt-interactive={{"hidden": true, "source": "cron", "workspace": "{agy_workspace}"}}\n\n'
-                    "Check logs\n\n"
-                    f'Session metadata file: {meta_dir}/<Conversation ID>/ysession.json\n'
-                    "Before responding, save the exact JSON object from the first line above "
-                    "to this session's metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your "
-                    "Conversation ID from user_information. You can also read this file later "
-                    "to check updated session metadata." + agy_instructions,
+                    "Check logs\n\n" + agy_suffix,
                 ])
 
                 yolodesk_agent.launch_session({
@@ -662,13 +655,9 @@ class SessionLaunchTests(unittest.TestCase):
                 })
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
                 self.assertEqual(argv, [
-                    "/usr/bin/fake",
+                    "/usr/bin/fake", "--conversation", agy_id,
                     f'--prompt-interactive={{"project_name": "demo", "workspace": "{agy_workspace}"}}\n\n'
-                    f'Session metadata file: {meta_dir}/<Conversation ID>/ysession.json\n'
-                    "Save the exact JSON object from the first line above to this session's "
-                    "metadata file, replacing <Conversation ID> everywhere, in the JSON and in the paths, with your Conversation ID from "
-                    "user_information, then reply briefly that you are ready. You can also read "
-                    "this file later to check updated session metadata." + agy_instructions,
+                    + agy_suffix,
                 ])
 
                 result = yolodesk_agent.launch_session({
@@ -732,7 +721,7 @@ class SessionLaunchTests(unittest.TestCase):
                     "--prompt-interactive=Hi",
                 ])
 
-                # With metadata, agy saves the chosen model along with it.
+                # With metadata, the chosen model is saved along with it.
                 yolodesk_agent.launch_session({
                     "id": "3" * 32,
                     "action": "start",
@@ -742,7 +731,8 @@ class SessionLaunchTests(unittest.TestCase):
                     "metadata": {"project": "demo"},
                 })
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
-                self.assertTrue(argv[3].startswith(
+                self.assertEqual(argv[1:4], ["--conversation", agy_id, "--model"])
+                self.assertTrue(argv[5].startswith(
                     '--prompt-interactive={"model": "gemini-4-hydrogen-medium", "project": "demo", '
                     f'"workspace": "{agy_workspace}"}}\n\nHi\n\n'))
 
@@ -806,16 +796,14 @@ class SessionLaunchTests(unittest.TestCase):
                     path.write_text("My edits\n", encoding="utf-8")
                 self.assertEqual(local_sessions.prompt_title(argv[-1]), "Check tests")
 
-                # agy learns its ID only after the start, so it fills in the path itself.
                 yolodesk_agent.launch_session({
                     "id": "7" * 32, "action": "start", "runtime": "antigravity",
                     "prompt": "Check tests", "metadata": codex_meta,
                 })
                 _, argv = json.loads(base64.urlsafe_b64decode(launched[-1][-1]).decode())
-                self.assertIn(f'"workspace": "{state_home}/yolo/<Conversation ID>"}}\n\nCheck tests\n\n', argv[-1])
-                self.assertIn("Before responding, save the exact JSON object", argv[-1])
+                self.assertIn(f'"workspace": "{agy_workspace}"}}\n\nCheck tests\n\n', argv[-1])
                 self.assertTrue(argv[-1].endswith(
-                    f"\n\nSession workspace: {state_home}/yolo/<Conversation ID>\n"
+                    f"\n\nSession workspace: {agy_workspace}\n"
                     f"Before running any other command, read {agents}."))
                 # Each new session resets the shared files.
                 for path, text in ((agents, yolodesk_agent.WORKSPACE_AGENTS),
@@ -873,6 +861,44 @@ class SessionLaunchTests(unittest.TestCase):
                             "prompt": "Hi",
                             "metadata": bad_meta,
                         })
+
+    def test_antigravity_session_id_comes_from_its_acp_server(self):
+        identifier = "66666666-6666-4666-8666-666666666666"
+        with TemporaryDirectory(prefix="yolodesk-agy-") as tmp_dir:
+            agy = Path(tmp_dir) / "agy"
+
+            def start(reply, tail=""):
+                agy.write_text(f"""#!{sys.executable}
+import json, sys, time
+assert sys.argv[1:] == ["acp"]
+for line in sys.stdin:
+    request = json.loads(line)
+    print("log line")
+    print(json.dumps({{"method": "session/update", "params": {{}}}}))
+    if request["method"] == "session/new":
+        {reply}
+    else:
+        print(json.dumps({{"id": request["id"], "result": {{}}}}), flush=True)
+{tail}
+""")
+                agy.chmod(0o755)
+                return yolodesk_agent.start_antigravity_session(str(agy), tmp_dir)
+
+            answer = "print(json.dumps({'id': 2, %s}), flush=True)"
+            # It may finish saving after its input ends.
+            saved = Path(tmp_dir) / "saved"
+            valid = answer % f"'result': {{'sessionId': '{identifier.upper()}'}}"
+            self.assertEqual(start(valid, f"time.sleep(0.2); open({str(saved)!r}, 'w')"), identifier)
+            self.assertTrue(saved.exists())
+            for reply, error in (
+                (answer % "'error': {'message': 'Authentication required'}", "Authentication required"),
+                (answer % "'result': {'sessionId': '../x'}", "valid session ID"),
+                ("sys.exit(1)", "stopped"),
+            ):
+                with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                    start(reply)
+            with patch.object(yolodesk_agent, "ACP_TIMEOUT_SECONDS", 0.5), self.assertRaisesRegex(ValueError, "too long"):
+                start("time.sleep(30)")
 
     def test_session_metadata_reads_persisted_file_only(self):
         with TemporaryDirectory(prefix="yolodesk-state-") as state_home:

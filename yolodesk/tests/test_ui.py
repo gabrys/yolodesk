@@ -1006,7 +1006,7 @@ class UiTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertTrue(self.browser.evaluate(f"!{body}"))
 
-    def test_files_cannot_be_added_to_a_new_antigravity_session(self) -> None:
+    def test_files_can_be_added_to_a_new_session_of_any_agent(self) -> None:
         self.hub.projects.add_project("Demo", [], 1, None)
         self.browser.open(f"{self.url}/sessions")
         button = "document.querySelector('.session-new-prompt-wrap .session-file-btn')"
@@ -1018,7 +1018,7 @@ class UiTest(unittest.TestCase):
           input.dispatchEvent(new Event('change', {{ bubbles: true }}));
           return {button}.disabled;
         }})""")
-        self.assertEqual(disabled, [False, True])
+        self.assertEqual(disabled, [False, False])
 
     @contextmanager
     def _rules_page(self):

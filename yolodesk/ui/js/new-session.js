@@ -330,12 +330,6 @@ function submitNewSession(event) {
     return;
   }
   const preset = AGENT_PRESETS[presetName];
-  // search() ignores the state of the global pattern; the file may have been added for another agent.
-  if (preset.runtime === 'antigravity' && String(data.get('prompt') || '').search(FILE_LINK) >= 0) {
-    sessionActionError = `${NO_FILES_AT_START}. Remove the file or pick another agent.`;
-    render();
-    return;
-  }
   // The session's metadata file keeps the agent preset, so its pill and requests name it.
   const metadata = {
     project: project.name,

@@ -43,7 +43,6 @@ from yolodesk_server.shell import (
     parse_shell_command,
 )
 from yolodesk_server.tools import (
-    SESSION_METADATA_FILE_REASON,
     WEBRUN_REF_REASON,
     WEBRUN_SEARCH_REASON,
     extract_web_domains,
@@ -3556,59 +3555,21 @@ class YolodeskTest(unittest.TestCase):
             self.assertIn("gauge('host RAM', hr.pct,", page_html)
             self.assertIn("gauges.push(...hostGauges);", page_html)
 
-    def test_builtin_session_metadata_file_rule(self) -> None:
-        sid = "11111111-1111-4111-8111-111111111111"
-        good_paths = [
-            f"/home/flynn/yolo/{sid}/ysession.json",
-            f"~/yolo/{sid}/ysession.json",
-            f"/Users/alice/yolo/{sid}/ysession.json",
-        ]
-        for idx, path in enumerate(good_paths):
+    def test_only_the_own_session_metadata_file_is_allowed(self) -> None:
+        own, other = (f"{digit * 8}-1111-4111-8111-111111111111" for digit in "12")
+        hub = ApprovalHub(RuleStore(self.rules_path.with_name("own.json"), BUNDLED_RULES_PATH))
+        hub.usage = mock.Mock()
+        hub.usage.sessions_snapshot.return_value = {"sessions": []}
+        hub.add_launched_session("antigravity", {
+            "session_id": own, "metadata": {"workspace": f"/home/flynn/yolo/{own}"}})
+        for session_id, status in ((own, "approved"), (other, "pending")):
             for tool in ("write_file", "edit_file", "read_file"):
-                with self.subTest(tool=tool, path=path):
-                    status, body = self._req(
-                        "POST", "/api/aap/v1/requests",
-                        {"tool": tool, "arguments": {"Path": path, "Content": "{}"}},
-                        {"Idempotency-Key": f"meta-ok-{idx}-{tool}"},
-                    )
-                    self.assertEqual(status, 201)
-                    self.assertEqual(body["status"], "approved")
-                    self.assertEqual(body["decision"]["reason"], SESSION_METADATA_FILE_REASON)
-        # Non-materialized: no rule was added to rules.json.
-        self.assertEqual(self.hub.rules.list_rules(), [])
-
-        bad_cases = [
-            ("write_file", f"/home/flynn/yolo/../{sid}/ysession.json"),
-            ("write_file", "/home/flynn/yolo/not-a-uuid/ysession.json"),
-            ("write_file", f"/home/flynn/yolo/{sid}/ysession.py"),
-            ("write_file", f"/home/flynn/git/repo/yolo/{sid}/ysession.json"),
-            ("run_command", f"/home/flynn/yolo/{sid}/ysession.json"),
-        ]
-        for idx, (tool, path) in enumerate(bad_cases):
-            with self.subTest(bad_tool=tool, bad_path=path):
-                args = {"CommandLine": f"cat {path}"} if tool == "run_command" else {"Path": path, "Content": "{}"}
-                status, body = self._req(
-                    "POST", "/api/aap/v1/requests",
-                    {"tool": tool, "arguments": args},
-                    {"Idempotency-Key": f"meta-bad-{idx}"},
-                )
-                self.assertEqual(status, 201)
-                self.assertEqual(body["status"], "pending")
-
-        # Explicit deny rule still overrides the built-in allow.
-        self.hub.rules.add_rule(Rule(
-            id="deny-meta", kind="path_prefix", tool="write", action="deny",
-            prefix="/home/flynn/yolo/*", mode="rw",
-            reason="Blocked explicitly",
-        ))
-        status, body = self._req(
-            "POST", "/api/aap/v1/requests",
-            {"tool": "write_file", "arguments": {"Path": good_paths[0], "Content": "{}"}},
-            {"Idempotency-Key": "meta-denied"},
-        )
-        self.assertEqual(status, 201)
-        self.assertEqual(body["status"], "denied")
-        self.assertEqual(body["decision"]["reason"], "Blocked explicitly")
+                with self.subTest(tool=tool, session_id=session_id):
+                    record, _ = hub.create_request({
+                        "tool": tool, "arguments": {"Path": f"/home/flynn/yolo/{session_id}/ysession.json"},
+                        "context": {"runtime": "antigravity", "session_id": own},
+                    }, f"{tool}-{session_id}")
+                    self.assertEqual(record["status"], status)
 
 
 if __name__ == "__main__":
