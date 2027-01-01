@@ -15,6 +15,7 @@
   {"id": "bundled-sleep", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sleep *"},
   {"id": "bundled-sed", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "sed *"},
   {"id": "bundled-python-unittest", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -m unittest *"},
+  {"id": "bundled-python-unittest-no-warnings", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "python3 -W ignore -m unittest *"},
   {"id": "bundled-cd", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "cd *"},
   {"id": "bundled-ps", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "ps *"},
   {"id": "bundled-free", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "free *"},
@@ -30,7 +31,9 @@
   {"id": "bundled-tool-manage-task", "kind": "tool", "tool": "manage_task", "action": "allow"},
   {"id": "bundled-tool-toolsearch", "kind": "tool", "tool": "ToolSearch", "action": "allow"},
   {"id": "bundled-path-git", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/git/*", "mode": "ro"},
-  {"id": "bundled-path-yolo", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/yolo/*", "mode": "rw"},
+  {"id": "bundled-path-workdir", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "<workdir>/*", "mode": "rw"},
+  {"id": "bundled-path-yolo-agents", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/yolo/AGENTS.md", "mode": "ro"},
+  {"id": "bundled-path-yolo-files", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/home/flynn/yolo/files/*", "mode": "ro"},
   {"id": "bundled-path-tmp", "kind": "path_prefix", "tool": "*", "action": "allow", "prefix": "/tmp/*", "mode": "rw"},
 
   {"id": "bundled-rg", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rg *"},

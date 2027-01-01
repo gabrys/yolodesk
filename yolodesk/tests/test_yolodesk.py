@@ -2750,6 +2750,7 @@ class YolodeskTest(unittest.TestCase):
             ("cat x", "allow"), ("head -5 x", "allow"), ("tail -n 5 x", "allow"), ("sleep 5", "allow"),
             ("sed -n 1,5p x", "allow"), ("sed -i s/a/b/ x", "allow"),
             ("python3 -m unittest discover -s tests", "allow"), ("python3 -m http.server", None),
+            ("python3 -W ignore -m unittest tests.test_x", "allow"), ("python3 -W ignore x.py", None),
             ("git -C /r merge-base main HEAD", "allow"), ("git -C /r describe --tags", "allow"),
             ("git -C /r branch --show-current", "allow"), ("git -C /r branch -D x", "ask"),
             ("git -C /r remote -v", "allow"), ("git -C /r remote add x y", "ask"),
@@ -2778,9 +2779,11 @@ class YolodeskTest(unittest.TestCase):
             ("Read", {"file_path": "/home/flynn/git/repo/x"}, "bundled-path-git"),
             ("Edit", {"file_path": "/home/flynn/git/repo/x"}, None),
             ("Write", {"file_path": "/home/flynn/git/repo/x"}, None),
-            ("Read", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
-            ("Edit", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
-            ("Write", {"file_path": "/home/flynn/yolo/demo/id/git/repo/x"}, "bundled-path-yolo"),
+            ("Read", {"file_path": "/home/flynn/yolo/AGENTS.md"}, "bundled-path-yolo-agents"),
+            ("Edit", {"file_path": "/home/flynn/yolo/AGENTS.md"}, None),
+            ("Read", {"file_path": "/home/flynn/yolo/files/2026-01-01/x.png"}, "bundled-path-yolo-files"),
+            ("Write", {"file_path": "/home/flynn/yolo/files/x"}, None),
+            ("Read", {"file_path": "/home/flynn/yolo/other-session/x"}, None),
             ("Write", {"file_path": "/home/flynn/github/x"}, None),
             ("Read", {"file_path": "/home/flynn/.ssh/id_rsa"}, None),
             ("Write", {"file_path": "/tmp/x"}, "bundled-path-tmp"),
@@ -2792,6 +2795,11 @@ class YolodeskTest(unittest.TestCase):
                 self.assertEqual(rule and rule.id, expected)
 
         directories = {"<workdir>": ["/w"], "<gitdir>": ["/g"]}
+        for tool in ("Read", "Edit", "Write"):
+            for file_path, expected in (("/w/repo/x", "bundled-path-workdir"), ("/w2/x", None)):
+                with self.subTest(tool=tool, file_path=file_path):
+                    rule = store.match(tool, {"file_path": file_path}, directories=directories)
+                    self.assertEqual(rule and rule.id, expected)
         for command, expected in (
             ("git -C /w/r grep x", "allow"), ("git -C /g grep x", "allow"), ("git -C /other grep x", "allow"),
             ("git -C /g merge --ff-only x", "allow"), ("git -C /g merge x", "ask"),
