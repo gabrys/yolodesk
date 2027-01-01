@@ -1290,11 +1290,16 @@ class UiTest(unittest.TestCase):
         self.hub.rules.add_rule(
             Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow", project="Alpha"))
         shown = "[...document.querySelectorAll(\".rule-card\")].map(c => c.id).sort()"
-        toggle = "document.getElementById(\"show-bundled-rules\")"
+        active = "document.querySelector('.rules-nav .sort-btn.active').textContent"
         with self._rules_page():
             wait_for(lambda: self.browser.evaluate(shown) == ["rule-b1", "rule-r1"], timeout=15, what="all rules")
-            self.assertTrue(self.browser.evaluate(f"{toggle}.checked"))
-            self.browser.evaluate(f"{toggle}.click()")
+            self.assertEqual(self.browser.evaluate(active), "With bundled")
+            self.browser.click(".rules-nav .sort-btn", "Bundled only")
+            self.assertEqual(self.browser.evaluate(shown), ["rule-b1"])
+            # A link to a hidden own rule shows it.
+            self.browser.evaluate("jumpToRule('r1')")
+            self.assertEqual(self.browser.evaluate(shown), ["rule-b1", "rule-r1"])
+            self.browser.click(".rules-nav .sort-btn", "No bundled")
             self.assertEqual(self.browser.evaluate(shown), ["rule-r1"])
             # Bundled rules apply everywhere, so nothing is left there.
             self.browser.evaluate("setRuleScopeFilter(\"all\")")
@@ -1305,9 +1310,11 @@ class UiTest(unittest.TestCase):
             # A link to a hidden bundled rule shows it.
             self.browser.evaluate("jumpToRule(\"b1\")")
             self.assertEqual(self.browser.evaluate(shown), ["rule-b1", "rule-r1"])
-            self.browser.evaluate(f"{toggle}.click()")
-            self.browser.evaluate(f"{toggle}.click()")
-            self.assertEqual(self.browser.evaluate(shown), ["rule-b1", "rule-r1"])
+            self.assertEqual(self.browser.evaluate(active), "With bundled")
+            # Saved when this was a checkbox.
+            for saved, mode in (("0", "exclude"), ("1", "all")):
+                self.assertEqual(self.browser.evaluate(
+                    f"prefSet(BUNDLED_RULES_MODE_KEY, '{saved}'), loadBundledRulesMode()"), mode)
 
     def test_log_marks_bundled_rules(self) -> None:
         bundled = Path(self.enterContext(tempfile.TemporaryDirectory())) / "bundled.json"
@@ -1340,6 +1347,8 @@ class UiTest(unittest.TestCase):
         with self._rules_page():
             wait_for(lambda: self.browser.evaluate("Boolean(document.querySelector('#rule-b1')?.checkVisibility())"),
                      timeout=15, what="the bundled rules")
+            self.assertTrue(self.browser.evaluate(has_button))
+            self.browser.click(".rules-nav .sort-btn", "No bundled")
             self.assertFalse(self.browser.evaluate(has_button))  # nothing but bundled rules
         for rule in (
             Rule(id="r1", kind="command_prefix", tool="Bash", prefix="zed *", action="allow", project="Alpha"),
@@ -1354,13 +1363,21 @@ class UiTest(unittest.TestCase):
             self.assertTrue(self.browser.evaluate("""(() => {
                 const row = document.querySelector(".rules-nav > .rules-nav-row");
                 const link = document.querySelector(".rules-nav > .rules-nav-link");
-                return row.querySelector("select.rule-scope-filter") && row.querySelector("button").textContent === "Export rules"
+                return row.querySelector("select.rule-scope-filter") && row.querySelector(".rules-nav-link").textContent === "Export rules"
                     && row.getBoundingClientRect().bottom <= link.getBoundingClientRect().top;
             })()"""))
-            # Bundled rules are listed on the page, but not offered.
-            self.browser.click(".rules-nav button", "Export rules")
-            self.assertCountEqual(self.browser.evaluate("selectedExportRules().map(r => r.id)"), ["r1", "r2", "r3"])
-            self.browser.click("#rules-export-dialog button", "Close")
+            # The bundled filter applies to the export too.
+            for label, ids, note in (
+                ("With bundled", ["b1", "b2", "r1", "r2", "r3"], ""),
+                ("Bundled only", ["b1", "b2"], "Filtered by: Bundled only"),
+                ("No bundled", ["r1", "r2", "r3"], "Filtered by: No bundled"),
+            ):
+                self.browser.click(".rules-nav .sort-btn", label)
+                self.browser.click(".rules-nav button", "Export rules")
+                self.assertCountEqual(self.browser.evaluate("selectedExportRules().map(r => r.id)"), ids)
+                self.assertEqual(self.browser.evaluate(
+                    "document.querySelector('#rules-export-dialog p.meta')?.textContent ?? ''"), note)
+                self.browser.click("#rules-export-dialog button", "Close")
             self.browser.evaluate("setRuleScopeFilter('project:alpha')")
             # Without the clipboard API, copying selects a text field, which must be inside the dialog.
             self.browser.evaluate("""(() => {

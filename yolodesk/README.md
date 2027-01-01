@@ -65,7 +65,8 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   Allow rules that are easy to abuse, such as `sed *`, say how in their `comment`, which
   Yolodesk itself ignores.
   Yolodesk never writes to that file; only updates change it.
-  The Rules and Log tabs mark them as "bundled", and the Rules tab can hide them.
+  The Rules and Log tabs mark them as "bundled", and the Rules tab can hide them
+  or show only them, which also applies to **Export rules**.
   The Log tab can hide the requests they alone decided, or show only those.
   Copy and edit one to add your own rule; the usual precedence applies.
 - **A safe shell subset.** Commands are parsed but never evaluated. Chains,

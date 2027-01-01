@@ -100,9 +100,11 @@
   .rules-nav-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
   .rules-nav-link:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; color: var(--text); }
   .rules-nav { align-items: center; }
-  .rules-nav-row { flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: 18px; }
+  .rules-nav-row { flex: 0 0 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
   .rules-nav-row .rule-scope-filter { min-width: 0; }
-  .rules-nav-row .rules-nav-link, .rules-nav-row .auto-toggle { flex: none; }
+  .rules-nav-row .rules-nav-link { flex: none; }
+  /* Too narrow for one row: keep the export button next to the scope filter. */
+  @media (max-width: 560px) { .rules-nav-row .sort-pills { order: 1; } }
   .rules-nav .session-project-filter { margin: 0; }
   #sessions-nav:empty, #sessions-nav[hidden] { display: none; }
   /* The wrapper sticks: a sticky child can only stick within its parent, which is exactly its height. */

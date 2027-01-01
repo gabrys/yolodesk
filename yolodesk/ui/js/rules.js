@@ -260,27 +260,24 @@ async function revokeScript(id) {
 // The open export dialog: the rule groups shown when it was opened, as [label, rules].
 let rulesExport = [];
 
-// Every Yolodesk has the bundled rules already.
-function exportableRules() {
-  return filteredRules().filter(r => !r.bundled);
-}
-
 function renderRulesExportButton() {
-  if (!exportableRules().length) return '';
+  if (!filteredRules().length) return '';
   return `<button type="button" class="rules-nav-link" style="margin-left:auto" onclick="openRulesExport()" title="Choose rules to copy as JSONL">Export rules</button>`;
 }
 
-// Offers the rules the scope filter shows, 12h ones included, except bundled ones.
+// Offers the rules the scope and bundled filters show, 12h ones included.
 // Accepted scripts are not rules and stay out.
 function openRulesExport() {
-  const groups = groupRules(exportableRules());
+  const groups = groupRules(filteredRules());
   rulesExport = [['Tools', groups.tools], ['Paths', groups.paths], ['Domains', groups.domains],
     ['Commands', groups.commands], ['12h TTL', groups.ttl]].filter(([, rules]) => rules.length);
   const scope = ruleScopeFilter && document.querySelector('.rule-scope-filter')?.selectedOptions[0]?.textContent;
+  const bundled = bundledRulesMode !== 'all' && BUNDLED_RULES_MODES.find(([m]) => m === bundledRulesMode)[1];
+  const filters = [scope, bundled].filter(Boolean).join(', ');
   const dialog = document.getElementById('rules-export-dialog');
   dialog.innerHTML = `
     <h2 id="rules-export-title">Export rules</h2>
-    ${scope ? `<p class="meta">Filtered by: ${esc(scope)}</p>` : ''}
+    ${filters ? `<p class="meta">Filtered by: ${esc(filters)}</p>` : ''}
     <div class="rules-export-groups">${rulesExport.map(([label, rules]) => `
       <label><input type="checkbox" checked onchange="updateRulesExport()"><span>${esc(label)}</span><span class="meta">${rules.length}</span></label>`).join('')}
     </div>
@@ -353,22 +350,37 @@ function renderRuleScopeFilter() {
     `<option value="${esc(value)}" ${value === ruleScopeFilter ? 'selected' : ''}>${esc(label)}</option>`).join('') + `</select>`;
 }
 
-const SHOW_BUNDLED_RULES_KEY = 'yolodesk:show-bundled-rules';
-let showBundledRules = prefGet(SHOW_BUNDLED_RULES_KEY) !== '0';
+const BUNDLED_RULES_MODE_KEY = 'yolodesk:show-bundled-rules';
+const BUNDLED_RULES_MODES = [
+  ['all', 'With bundled', 'Include the rules shipped with Yolodesk'],
+  ['exclude', 'No bundled', 'Hide the rules shipped with Yolodesk'],
+  ['only', 'Bundled only', 'Show just the rules shipped with Yolodesk'],
+];
+let bundledRulesMode = loadBundledRulesMode();
 
-function setShowBundledRules(show) {
-  showBundledRules = show;
-  prefSet(SHOW_BUNDLED_RULES_KEY, show ? '1' : '0');
+function loadBundledRulesMode() {
+  const saved = prefGet(BUNDLED_RULES_MODE_KEY);
+  if (saved === '0') return 'exclude'; // saved when this was a checkbox
+  return BUNDLED_RULES_MODES.some(([m]) => m === saved) ? saved : 'all';
+}
+
+function setBundledRulesMode(mode) {
+  bundledRulesMode = mode;
+  prefSet(BUNDLED_RULES_MODE_KEY, mode);
   render();
 }
 
-function renderBundledRulesToggle() {
-  if (!state.rules.some(r => r.bundled)) return '';
-  return `<label class="auto-toggle" title="Show the rules shipped with Yolodesk"><input type="checkbox" id="show-bundled-rules" onchange="setShowBundledRules(this.checked)" ${showBundledRules ? 'checked' : ''}>Bundled</label>`;
+function renderBundledRulesFilter() {
+  if (bundledRulesMode === 'all' && !state.rules.some(r => r.bundled)) return '';
+  return `<span class="sort-pills" role="group" aria-label="Filter by bundled rules">` +
+    BUNDLED_RULES_MODES.map(([mode, label, tip]) =>
+      `<button type="button" class="sort-btn${bundledRulesMode === mode ? ' active' : ''}" onclick="setBundledRulesMode('${mode}')" title="${esc(tip)}">${esc(label)}</button>`
+    ).join('') + `</span>`;
 }
 
 function filteredRules() {
-  return state.rules.filter(r => (showBundledRules || !r.bundled) && (!ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter));
+  return state.rules.filter(r => (bundledRulesMode === 'all' || Boolean(r.bundled) === (bundledRulesMode === 'only'))
+    && (!ruleScopeFilter || ruleScopeKey(r) === ruleScopeFilter));
 }
 
 // The sections of the Rules tab.
@@ -398,7 +410,8 @@ function groupRules(rules) {
 function renderRules() {
   const scopeFilter = renderRuleScopeFilter();
   const rules = filteredRules();
-  const scripts = ruleScopeFilter && ruleScopeFilter !== 'all' ? [] : [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const hideScripts = bundledRulesMode === 'only' || (ruleScopeFilter && ruleScopeFilter !== 'all');
+  const scripts = hideScripts ? [] : [...(state.scripts || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
   if (!state.rules.length && !scripts.length) {
     return '<div class="empty">No saved rules yet. Approve a prefix, domain, or tool on any request to create one.</div>';
   }
@@ -454,6 +467,6 @@ function renderRules() {
     ['rules-commands', 'Commands', cmdRules.length],
     ['rules-ttl', '12h TTL', ttlRules.length],
     ['rules-scripts', 'Scripts', scripts.length],
-  ].filter(([, , n]) => n), undefined, undefined, scopeFilter + renderBundledRulesToggle() + renderRulesExportButton());
+  ].filter(([, , n]) => n), undefined, undefined, scopeFilter + renderBundledRulesFilter() + renderRulesExportButton());
   return nav + html;
 }

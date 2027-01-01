@@ -90,7 +90,9 @@ function clearHistoryFilter() {
 function jumpToRule(ruleId) {
   historyRuleFilter = null;
   ruleScopeFilter = '';
-  if (state.rules.some(r => r.id === ruleId && r.bundled)) showBundledRules = true;
+  // Reset the bundled filter if it hides the target.
+  const bundled = state.rules.some(r => r.id === ruleId && r.bundled);
+  if (bundledRulesMode === (bundled ? 'exclude' : 'only')) bundledRulesMode = 'all';
   highlightedRuleId = ruleId;
   setTab('live');
   const el = document.getElementById('rule-' + ruleId);
