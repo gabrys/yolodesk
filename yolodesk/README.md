@@ -42,7 +42,8 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
   `python3 -m unittest *`, `git -C /* worktree add *` and read/write access to
   `/tmp` and to the session's own directory (`<workdir>`), where it keeps its worktrees.
   Elsewhere in `/home/flynn/yolo`, file tools can only read `AGENTS.md` and `files`. Any command
-  ending in `--version` or `--help` is allowed too. File tools can only
+  ending in `--version` or `--help` is allowed too, and so are `rm` and `rmdir` of one path
+  in `<workdir>`. File tools can only
   read the shared checkouts in `/home/flynn/git`; editing them there needs approval.
   Git commands must start with `git -C /absolute/path`, so that requests show the
   repository; others are denied, as is git run by path (`/usr/bin/git`). Read-only
@@ -64,6 +65,9 @@ holds it until you click Approve/Deny in the Web UI (or on your phone).
 - **Session and project directories in rules.** `<workdir>` stands for the session's own
   directory and `<gitdir>` for the project's repositories, so `git -C <workdir>/* commit *`
   works in every session. Details are in [docs/yolodesk-shell.md](docs/yolodesk-shell.md#submitted-scripts).
+- **Working directory.** Commands may run only in the home directory and in directories
+  that a path rule lets file tools read; elsewhere they ask. Details are in
+  [docs/yolodesk-shell.md](docs/yolodesk-shell.md#working-directory).
 - **Path and domain rules.** File tools (read/edit/write/apply_patch) match on
   paths. Web tools (WebFetch, Codex `webrun`) match on hosts taken from URLs and
   `site:` queries.

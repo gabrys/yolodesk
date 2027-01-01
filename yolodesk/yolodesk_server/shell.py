@@ -559,6 +559,24 @@ def part_directories(parts: list[ShellCommand], cwd: Any) -> list[str | None]:
     return out
 
 
+def possible_directories(parts: list[ShellCommand], cwd: Any) -> list[set[str] | None]:
+    """All directories each part may run in, also where part_directories is not certain
+    which; None when a part may run in an unknown one."""
+    if not isinstance(cwd, str) or not cwd.startswith("/"):
+        return [None] * len(parts)
+    seen: set[str] | None = {os.path.normpath(cwd)}
+    out: list[set[str] | None] = []
+    for part, here in zip(parts, part_directories(parts, cwd)):
+        out.append({here} if here else None if seen is None else set(seen))
+        words = part.words
+        if words[0] in {"cd", "pushd", "popd"} and seen is not None:
+            if words[0] == "cd" and len(words) == 2 and not words[1].startswith("-"):
+                seen |= {os.path.normpath(os.path.join(start, words[1])) for start in seen}
+            else:
+                seen = None
+    return out
+
+
 def _is_temp_path(word: str, here: str | None) -> bool:
     if not word.startswith("/"):
         if here is None:
@@ -844,11 +862,15 @@ def _is_path_or_url_prefix(token: str) -> bool:
     return token.startswith(("/", "http:/", "https:/", *DIRECTORY_TOKENS))
 
 
-def _match_token_wildcard(pattern_tok: str, actual_tok: str) -> bool:
+def _match_token_wildcard(pattern_tok: str, actual_tok: str, parents: bool = True) -> bool:
+    """Without `parents`, wildcards in paths do not match paths with `..`, which may lead
+    out of the directory that the pattern names."""
     if isinstance(actual_tok, YscriptWord) or pattern_tok == YSCRIPT_TOKEN:
         return isinstance(actual_tok, YscriptWord) and pattern_tok == YSCRIPT_TOKEN
     if "*" not in pattern_tok:
         return pattern_tok == actual_tok
+    if not parents and "/" in pattern_tok and ".." in re.split("[/=:,]", actual_tok):
+        return False
     # A trailing /* includes the base itself and slash descendants.
     if pattern_tok.endswith("/*"):
         base = pattern_tok[:-2]
@@ -858,7 +880,7 @@ def _match_token_wildcard(pattern_tok: str, actual_tok: str) -> bool:
     return re.match(regex, actual_tok) is not None
 
 
-def _command_matches_prefix(command: str, prefix: str) -> bool:
+def _command_matches_prefix(command: str, prefix: str, parents: bool = True) -> bool:
     cmd = command.strip()
     pref = prefix.strip()
     if not cmd or not pref:
@@ -873,10 +895,10 @@ def _command_matches_prefix(command: str, prefix: str) -> bool:
         return False
     if not pref_tokens:
         return False
-    return _match_token_sequence(pref_tokens, cmd_tokens)
+    return _match_token_sequence(pref_tokens, cmd_tokens, parents)
 
 
-def _match_token_sequence(pattern: list[str], tokens: list[str]) -> bool:
+def _match_token_sequence(pattern: list[str], tokens: list[str], parents: bool = True) -> bool:
     """Match command tokens against pattern tokens. A standalone "*" token
     matches 0 or more tokens at any position (start, middle or end); other
     tokens match one token each, with in-token `*` wildcards. Only the token
@@ -896,7 +918,7 @@ def _match_token_sequence(pattern: list[str], tokens: list[str]) -> bool:
                 nxt[j] = seen
         else:
             for j in range(m):
-                if reachable[j] and _match_token_wildcard(pat, tokens[j]):
+                if reachable[j] and _match_token_wildcard(pat, tokens[j], parents):
                     nxt[j + 1] = True
         reachable = nxt
         if not any(reachable):

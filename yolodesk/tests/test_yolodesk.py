@@ -2796,7 +2796,7 @@ class YolodeskTest(unittest.TestCase):
 
         directories = {"<workdir>": ["/w"], "<gitdir>": ["/g"]}
         for tool in ("Read", "Edit", "Write"):
-            for file_path, expected in (("/w/repo/x", "bundled-path-workdir"), ("/w2/x", None)):
+            for file_path, expected in (("/w/repo/x", "bundled-path-workdir"), ("/w2/x", None), ("/w/../x", None)):
                 with self.subTest(tool=tool, file_path=file_path):
                     rule = store.match(tool, {"file_path": file_path}, directories=directories)
                     self.assertEqual(rule and rule.id, expected)
@@ -2821,6 +2821,9 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /w/r branch --show-current", "allow"), ("git -C /w/r stash list", "allow"),
             ("git -C /g fetch origin", "ask-allow"), ("git -C /other fetch", "ask"),
             ("git -C /w/r log --output=x", "ask"), ("git -C /w/r worktree add -B x /y", "ask"),
+            ("rm /w/r/x", "allow"), ("rm -rf /w/r", "allow"), ("rm -r -f /w/r", "allow"), ("rmdir /w/r", "allow"),
+            ("rm -rf /w/../g", None), ("rm /w/a /g/b", None), ("rm -rf /g", None), ("rmdir /g", None),
+            ("git -C /w/../g reset --hard", "ask"), ("git -C /w/../g switch x", "ask"),
             ("env -C /w/r", "allow"), ("env -C /w/r rm x", None), ("env -C /other", None),
             ("git -C /w/r grep -Oid x", "ask"), ("git -C /g grep --open-files-in-pager=id x", "ask"),
         ):

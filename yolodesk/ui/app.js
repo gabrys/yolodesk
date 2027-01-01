@@ -1303,7 +1303,7 @@ function askRule(target) {
 function suggestedReason(target) {
   const r = target && target.review;
   if (r && r.status === 'done' && r.decision === 'denied') return r.deny_reason ?? r.summary ?? '';
-  return (target && askRule(target)?.reason) || '';
+  return (target && (target.ask_reason || askRule(target)?.reason)) || '';
 }
 
 async function startReview(id, subIndex = null) {
@@ -1316,6 +1316,7 @@ async function startReview(id, subIndex = null) {
 
 // Why a call was queued although a broader rule may allow it.
 function renderAskRule(target) {
+  if (target.ask_reason) return `<div class="ask-rule">${actionBadge('ask')} Asking because of the working directory. ${esc(target.ask_reason)}</div>`;
   const rule = askRule(target);
   if (!rule) return '';
   return `<div class="ask-rule">${actionBadge(rule.action)} Asking because of rule <a href="#rule-${esc(rule.id)}" class="rule-jump-link" onclick="jumpToRule('${esc(rule.id)}');return false;" title="Jump to rule">${esc(ruleDisplayLabel(rule))}</a></div>`;

@@ -181,7 +181,8 @@ class Rule:
             elif self.tool != "*" and self.tool != tool:
                 return False
             path_val = _extract_path_arg(arguments)
-            return isinstance(path_val, str) and _match_token_wildcard(self.prefix, path_val)
+            return isinstance(path_val, str) and _match_token_wildcard(
+                self.prefix, path_val, parents=self.action in {"deny", "ask"})
         if self.tool != "*" and self.tool != tool and not (
             (self.kind == "command_prefix" and self.tool in SHELL_TOOLS and tool in SHELL_TOOLS)
             or (self.kind == "domain" and self.tool in WEB_TOOLS and tool in WEB_TOOLS)
@@ -191,7 +192,8 @@ class Rule:
             return True
         if self.kind == "command_prefix":
             command = arguments.get("command") or arguments.get("CommandLine")
-            return isinstance(command, str) and _command_matches_prefix(command, self.prefix)
+            return isinstance(command, str) and _command_matches_prefix(
+                command, self.prefix, parents=self.action in {"deny", "ask"})
         if self.kind == "domain":
             if self.prefix == "*":
                 return True
@@ -367,6 +369,10 @@ class RuleStore:
     def reason_of(self, rule_id: str | None) -> str:
         with self._lock:
             return next((r.reason.strip() for r in (*self._rules, *self._bundled) if r.id == rule_id), "")
+
+    def action_of(self, rule_id: str | None) -> str:
+        with self._lock:
+            return next((r.action for r in (*self._rules, *self._bundled) if r.id == rule_id), "")
 
     def match(
         self, tool: str, arguments: dict[str, Any], record_hit: bool = True,

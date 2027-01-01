@@ -16,6 +16,8 @@ from unittest.mock import Mock, patch
 
 import uuid
 from yolodesk_server.approvals import (
+    DIRECTORY_HINT,
+    DIRECTORY_RULE_ID,
     ApprovalHub,
     SCRIPT_MAX_PENDING,
     SCRIPT_TTL_SECONDS,
@@ -56,17 +58,17 @@ class HubCase(unittest.TestCase):
         self.hub = ApprovalHub(self.rules, remote_review=True)
         self.hub._script_ids[sha256(CODE.encode()).digest()] = ID
 
-    def request(self, command, cwd="/work"):
+    def request(self, command, cwd="/root"):
         return self.hub.create_request(
             {"tool": "Bash", "arguments": {"command": command}, "context": {"cwd": cwd}},
             str(len(self.hub._requests)),
         )[0]
 
-    def submit(self, code=CODE, cwd="/work"):
+    def submit(self, code=CODE, cwd="/root"):
         script_id = self.hub.submit_script(code, cwd, "/tmp/x.py")["id"]
         return self.hub._pending_script(script_id)["id"]
 
-    def accept(self, code=CODE, cwd="/work"):
+    def accept(self, code=CODE, cwd="/root"):
         return self.hub.decide_request(self.submit(code, cwd), "approved")
 
     def assertDenied(self, command, reason, **kwargs):
@@ -127,16 +129,16 @@ class ParserTests(unittest.TestCase):
 class HubTests(HubCase):
     def test_accepted_script_runs_repeatedly_without_arguments(self):
         self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
-        self.assertEqual(self.hub.submit_script(CODE, "/work", "/tmp/x.py"), {"id": ID, "status": "pending"})
+        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"), {"id": ID, "status": "pending"})
         self.assertDenied(RUN, YSCRIPT_UNKNOWN_REASON)
         self.assertIsNone(self.hub.fetch_script(ID))
         self.accept()
-        self.assertEqual(self.hub.submit_script(CODE, "/work", "/tmp/x.py")["status"], "accepted")
+        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py")["status"], "accepted")
         self.assertEqual(self.hub.fetch_script(ID), CODE)
         for command in (RUN, RUN, f"echo a | {RUN} | wc -l"):
             self.assertEqual(self.request(command)["status"], "approved", command)
-        self.assertEqual(self.request(RUN, cwd="/other")["status"], "approved")
-        self.assertEqual(self.hub.submit_script(CODE, "/other", "/tmp/x.py")["status"], "accepted")
+        self.assertEqual(self.request(RUN, cwd="/home/u")["status"], "approved")
+        self.assertEqual(self.hub.submit_script(CODE, "/home/u", "/tmp/x.py")["status"], "accepted")
         self.assertEqual([r for r in self.rules.list_rules() if not r.get("bundled")], [])
 
     def test_a_call_with_arguments_is_an_ordinary_command(self):
@@ -144,7 +146,7 @@ class HubTests(HubCase):
                      Rule(id="p", kind="command_prefix", tool="run", prefix="python3 *")):
             self.rules.add_rule(rule)
         self.accept()
-        for command in (RUN + " --delete /home", f"cd /other && {RUN} -v"):
+        for command in (RUN + " --delete /home", f"cd /home/u && {RUN} -v"):
             with self.subTest(command=command):
                 record = self.request(command)
                 self.assertEqual(record["status"], "pending")
@@ -165,14 +167,14 @@ class HubTests(HubCase):
     def test_only_the_submission_is_reviewed(self):
         self.submit()
         job = self.hub.claim_review_job(wait=0)
-        self.assertEqual((job["type"], job["cwd"], job["code"]), ("review_python", "/work", CODE))
+        self.assertEqual((job["type"], job["cwd"], job["code"]), ("review_python", "/root", CODE))
         self.accept()
         for command in (RUN + " -v", f"cd sub && {RUN} -v"):
             self.assertEqual(self.request(command)["status"], "pending")
         self.assertIsNone(self.hub.claim_review_job(wait=0))
 
     def test_each_code_has_its_own_short_id(self):
-        first, second = (self.hub.submit_script(code, "/work", "/tmp/x.py")["id"] for code in ("print(1)", "print(2)"))
+        first, second = (self.hub.submit_script(code, "/root", "/tmp/x.py")["id"] for code in ("print(1)", "print(2)"))
         self.assertRegex(first, "^[0-9a-f]{6}$")
         self.assertEqual(self.hub.submit_script("print(1)", "/other", "/tmp/y.py")["id"], first)
         self.assertNotEqual(first, second)
@@ -213,16 +215,16 @@ class HubTests(HubCase):
         self.hub._requests[old]["script_id"] = ID  # as if recorded before a restart
         self.hub.decide_request(old, "approved")
         self.assertEqual(self.hub.fetch_script(ID), CODE)
-        other = self.hub.submit_script("print('old')", "/work", "/tmp/x.py")
+        other = self.hub.submit_script("print('old')", "/root", "/tmp/x.py")
         self.assertEqual(other["status"], "accepted")
         self.assertEqual(self.hub.fetch_script(other["id"]), "print('old')")
 
     def test_repeated_submission_gets_the_same_decision(self):
         req_id = self.submit()
-        self.assertEqual(self.hub.submit_script(CODE, "/work", "/tmp/x.py")["status"], "pending")
+        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py")["status"], "pending")
         self.assertEqual(len(self.hub._requests), 1)
         self.hub.decide_request(req_id, "denied", "Deletes too much.")
-        self.assertEqual(self.hub.submit_script(CODE, "/work", "/tmp/x.py"),
+        self.assertEqual(self.hub.submit_script(CODE, "/root", "/tmp/x.py"),
                          {"id": ID, "status": "rejected", "reason": "Deletes too much."})
 
     def test_rules_never_decide_a_submitted_script(self):
@@ -233,17 +235,17 @@ class HubTests(HubCase):
         self.assertEqual(self.hub.get_request(req_id)["status"], "pending")
 
     def test_submission_limits(self):
-        for code, cwd in (("", "/work"), (None, "/work"), ("a" * 100_001, "/work"), ("\0", "/work"), ("a", "work")):
+        for code, cwd in (("", "/root"), (None, "/root"), ("a" * 100_001, "/root"), ("\0", "/root"), ("a", "work")):
             with self.subTest(cwd=cwd), self.assertRaises(ValueError):
                 self.hub.submit_script(code, cwd, "/tmp/x.py")
         for n in range(SCRIPT_MAX_PENDING):
-            self.hub.submit_script(f"print({n})", "/work", "/tmp/x.py")
+            self.hub.submit_script(f"print({n})", "/root", "/tmp/x.py")
         with self.assertRaises(ValueError):
-            self.hub.submit_script("print('more')", "/work", "/tmp/x.py")
+            self.hub.submit_script("print('more')", "/root", "/tmp/x.py")
 
     def test_temporary_scripts_are_pointed_to_yscript(self):
         self.rules.add_rule(Rule(id="all", kind="tool", tool="*"))
-        for command in ("python3 /tmp/x.py", "python3 -u -W ignore /tmp/x.py a", "python3 /work/../tmp/x.py",
+        for command in ("python3 /tmp/x.py", "python3 -u -W ignore /tmp/x.py a", "python3 /root/../tmp/x.py",
                         "timeout 5 python3 /var/tmp/x.py", "FOO=1 python3 /dev/shm/x.py", "/tmp/x.py",
                         "cd /tmp && python3 x.py", "bash -c 'python3 /tmp/x.py'", "ls && python3 -- /tmp/x.py"):
             self.assertDenied(command, TEMP_PYTHON_REASON)
@@ -255,6 +257,43 @@ class HubTests(HubCase):
         for command in ("python3 x.py /tmp/data", "python3 -m pytest /tmp/x.py", "cat /tmp/x.py", "bash run.sh /tmp/x",
                         "cat x | python3 -c 'print(1)'", "cat x | python3 -m json.tool", "python3 --version"):
             self.assertEqual(self.request(command)["status"], "approved", command)
+
+
+class WorkingDirectoryTests(HubCase):
+    def test_commands_need_a_directory_that_may_be_read(self):
+        self.rules.add_rule(Rule(id="ro", kind="path_prefix", tool="*", prefix="/srv/ok/*", mode="ro"))
+        for command, cwd, allowed in (
+            ("ls", "/home/u", True), ("ls", "/root", True), ("ls", "/home/u/.ssh", False), ("ls", "/home", False),
+            ("ls", "/srv/ok/a", True), ("ls", "/srv/ok/../x", False), ("ls", "/etc", False), ("ls", None, True),
+            ("cd /home/u", "/etc", True), ("cd /home/u && ls", "/etc", True), ("cd /etc && ls", "/home/u", False),
+            ("cd /srv/ok; ls", "/home/u", True), ("cd /etc; ls", "/home/u", False), ("cd /srv/ok; ls", "/etc", False),
+            ("cd - && ls", "/home/u", False), ("ls | wc", "/etc", False),
+        ):
+            with self.subTest(command=command, cwd=cwd):
+                record = self.request(command, cwd=cwd)
+                self.assertEqual(record["status"], "approved" if allowed else "pending")
+                if not allowed:
+                    target = next((s for s in record["subcommands"] if s["status"] == "pending"), record)
+                    self.assertEqual(target["ask_rule_id"], DIRECTORY_RULE_ID)
+                    self.assertIn(DIRECTORY_HINT, target["ask_reason"])
+
+    def test_denial_gives_the_directory_and_exact_accept_is_remembered(self):
+        record = self.request("ls", cwd="/etc")
+        decided = self.hub.decide_request(record["id"], "denied", lazy=True)
+        self.assertEqual(decided["decision"]["reason"], f"Commands may not run in /etc. {DIRECTORY_HINT}")
+        self.hub.decide_request(self.request("ls", cwd="/etc")["id"], "approved", allow_always="exact")
+        self.assertEqual(self.request("ls", cwd="/etc")["status"], "approved")
+        self.assertEqual(self.request("ls -l", cwd="/etc")["status"], "pending")
+
+    def test_deny_and_ask_rules_come_first(self):
+        self.assertEqual(self.request("git status", cwd="/etc")["status"], "denied")
+        self.assertEqual(self.request("find . -delete", cwd="/etc")["ask_rule_id"], "bundled-find-delete")
+        self.assertEqual(self.request("git clone x", cwd="/etc")["ask_rule_id"], DIRECTORY_RULE_ID)
+
+    def test_new_rule_does_not_accept_other_calls_held_for_their_directory(self):
+        first, second = self.request("zed 1", cwd="/etc"), self.request("zed 2", cwd="/etc")
+        self.hub.decide_request(first["id"], "approved", allow_always="prefix", prefix="zed *")
+        self.assertEqual([self.hub.get_request(r["id"])["status"] for r in (first, second)], ["approved", "pending"])
 
 
 class AskRuleReasonTests(HubCase):

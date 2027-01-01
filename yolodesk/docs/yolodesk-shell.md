@@ -84,13 +84,30 @@ worktrees. Free-form suggests the same; type the path there to name it exactly. 
 is not known, as in sessions without a workspace. The project comes from the session's metadata file, which
 agents can edit, so an agent could switch `<gitdir>` to the repositories of another
 project; `<workdir>` cannot be changed this way. As in other
-rules, paths are compared as text: `..` and symbolic links are not resolved.
+rules, paths are compared as text and symbolic links are not resolved. In allow and ask-allow rules, a
+path with `*`, such as `<workdir>/*`, does not match paths with `..`, which could lead out of
+the directory; deny and ask rules do match them.
 
 Direct calls (`python3 /tmp/x.py`), shell scripts in these directories and code
 piped into Python or a shell are rejected with a hint, ahead of all rules. This
 detection is a convenience: a call it misses goes through the ordinary rules.
 Files in temporary directories run by other interpreters, such as `node`, are
 accepted once at a time instead of for 12 hours.
+
+## Working directory
+
+Commands may run in a home directory itself (not in its subdirectories) and in any
+directory that a path rule lets file tools read. Elsewhere Yolodesk asks, even if a rule
+allows the command, and the countdown denies the call with a hint. To allow another
+directory, add a path rule for it.
+
+- `cd` may run anywhere, so `cd /allowed && make` works from any directory. Yolodesk
+  follows `cd` within a command; if it is not certain which directory a part runs in, all
+  possible ones must be allowed.
+- Deny rules, ask rules and a 12h accept of the exact call come before this check.
+- Only the directory is checked, not the paths in arguments: `cat /etc/hosts` needs only
+  a rule for `cat`. `env -C` and `git -C` do not change which directory is checked.
+- Requests without a working directory are not checked.
 
 ## Built-in rules and rejected syntax
 

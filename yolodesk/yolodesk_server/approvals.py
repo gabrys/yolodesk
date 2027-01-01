@@ -46,6 +46,7 @@ from yolodesk_server.shell import (
     is_reviewable_python_script,
     parse_shell_command,
     part_directories,
+    possible_directories,
     path_tokens_and_prefixes,
     runs_unpinned_code,
     shorten_directories,
@@ -89,6 +90,16 @@ SUBAGENT_REASON = (
     "Built-in rule: agents may not start subagents. Do the work yourself in "
     "this session."
 )
+
+
+# Stands in ask_rule_id for the check of the working directory. It is no saved rule, so the
+# countdown denies these calls.
+DIRECTORY_RULE_ID = "builtin-directory"
+DIRECTORY_HINT = (
+    "Use your home directory, your session workspace or another directory you may read: "
+    "cd /absolute/path && COMMAND."
+)
+HOME_DIRECTORY = re.compile(r"/root|/(?:home|Users)/[^/]+")
 
 
 class ApprovalHub:
@@ -271,6 +282,12 @@ class ApprovalHub:
                     shell_error = str(exc)
             sub_cmds = [part.text for part in shell_parts]
             directories = part_directories(shell_parts, context.get("cwd"))
+            # Clients that do not report a directory are not checked. `cd` itself may run
+            # anywhere, so that agents can leave a directory.
+            directory_reasons = [
+                "" if not context.get("cwd") or part.words[0] == "cd" else self._directory_reason(possible, scope)
+                for part, possible in zip(shell_parts, possible_directories(shell_parts, context.get("cwd")))
+            ]
             # A web search with no resolved domain, or a webrun page given by
             # result reference instead of URL, reaches a domain the rules cannot
             # check; it is denied ahead of every rule. Subagents are never
@@ -284,6 +301,7 @@ class ApprovalHub:
             )
             subcommands: list[dict[str, Any]] = []
             ask_rule_id: str | None = None  # the "ask" or "ask-allow" rule that queued this call
+            ask_reason = ""  # set when its directory queued it
             if pre_deny:
                 status = "denied"
                 decision = {"status": status, "decided_at": now, "reason": pre_deny}
@@ -296,6 +314,9 @@ class ApprovalHub:
                     sc_ask_id = None
                     if sc_rule is not None and sc_rule.action not in {"allow", "deny"}:
                         sc_rule, sc_ask_id = None, sc_rule.id
+                    sc_reason = self._directory_objection(sc_rule, sc_ask_id, directory_reasons[idx])
+                    if sc_reason:
+                        sc_rule, sc_ask_id = None, DIRECTORY_RULE_ID
                     sc_tokens, sc_prefixes = command_tokens_and_prefixes(sc, known_dirs)
                     if sc_rule is not None and sc_rule.action == "allow":
                         allow_labels.add(rule_label(sc_rule))
@@ -320,6 +341,7 @@ class ApprovalHub:
                             "review": None,
                             "rule_id": sc_rule.id if sc_rule else None,
                             "ask_rule_id": sc_ask_id,
+                            "ask_reason": sc_reason,
                             "labels": [rule_label(sc_rule)] if sc_rule else [],
                             "one_time": runs_unpinned_code(shell_parts[idx], directories[idx]),
                         }
@@ -350,7 +372,11 @@ class ApprovalHub:
                 status = "pending"
                 decision = None
                 if matched is not None and matched.action not in {"allow", "deny"}:
-                    ask_rule_id = matched.id
+                    matched, ask_rule_id = None, matched.id
+                ask_reason = self._directory_objection(
+                    matched, ask_rule_id, directory_reasons[0] if directory_reasons else "")
+                if ask_reason:
+                    ask_rule_id = DIRECTORY_RULE_ID
                 elif matched is not None:
                     status = "approved" if matched.action == "allow" else "denied"
                     decision = {
@@ -360,7 +386,7 @@ class ApprovalHub:
                         "rule_id": matched.id,
                         "labels": [rule_label(matched)],
                     }
-                elif is_session_metadata_file_access(tool, arguments):
+                elif ask_rule_id is None and is_session_metadata_file_access(tool, arguments):
                     status = "approved"
                     decision = {
                         "status": "approved",
@@ -392,6 +418,7 @@ class ApprovalHub:
                 "created_at": now,
                 "decision": decision,
                 "ask_rule_id": ask_rule_id,
+                "ask_reason": ask_reason,
                 "consumption": None,
                 "suggested_prefixes": suggest_command_prefixes(cmd_str) if cmd_str else [],
                 "command_tokens": cmd_tokens,
@@ -699,7 +726,11 @@ class ApprovalHub:
         """Decide other pending requests (and steps) that the new rule now
         governs, i.e. where it is the rule RuleStore.match picks."""
 
-        def governs(tool: str, arguments: dict[str, Any]) -> bool:
+        def governs(tool: str, arguments: dict[str, Any], target: dict[str, Any]) -> bool:
+            # An allow rule for the command says nothing about the directory of other calls.
+            if (target.get("ask_reason") and rule.action == "allow" and rule.kind != "exact"
+                    and target is not (target_sub or record)):
+                return False
             winner = self.rules.match(tool, arguments, record_hit=False, **self._record_scope(other),
                                       directories=other.get("directories"))
             return winner is not None and winner.id == rule.id
@@ -716,7 +747,7 @@ class ApprovalHub:
             if other_subs:
                 hit = False
                 for sc in other_subs:
-                    if sc["status"] == "pending" and governs(other["tool"], {"command": sc["command"]}):
+                    if sc["status"] == "pending" and governs(other["tool"], {"command": sc["command"]}, sc):
                         sc["status"] = status
                         sc["rule_id"] = rule.id
                         sc["labels"] = [rule_label(rule)]
@@ -729,7 +760,7 @@ class ApprovalHub:
                     labels = [rule_label(rule)]
                 else:
                     continue
-            elif other is not record and governs(other["tool"], other["arguments"]):
+            elif other is not record and governs(other["tool"], other["arguments"], other):
                 labels = [rule_label(rule)]
                 self.rules.record_hit(rule.id)
             else:
@@ -820,7 +851,7 @@ class ApprovalHub:
 
             target = target_sub if target_sub is not None else record
             if decision_status == "denied" and not reason.strip():
-                reason = self.rules.reason_of(target.get("ask_rule_id"))
+                reason = target.get("ask_reason") or self.rules.reason_of(target.get("ask_rule_id"))
             review = target.get("review")
             own_labels = merge_labels(
                 ["ai-review"] if isinstance(review, dict) and review.get("status") == "done" and review.get("decision") else [],
@@ -1157,6 +1188,24 @@ class ApprovalHub:
             project.strip()[:200] if isinstance(project, str) else "",
             agent_preset if isinstance(agent_preset, str) and agent_preset in self.agent_presets() else "",
         )
+
+    def _directory_objection(self, rule: Rule | None, ask_rule_id: str | None, reason: str) -> str:
+        """`reason`, unless something stronger than the directory check decides: a deny rule,
+        an accept of this exact call or an ask rule with its own reason."""
+        if rule is not None and (rule.action == "deny" or rule.kind == "exact"):
+            return ""
+        return "" if ask_rule_id and self.rules.action_of(ask_rule_id) == "ask" else reason
+
+    def _directory_reason(self, possible: set[str] | None, scope: dict[str, Any]) -> str:
+        """Why a command needs consent for the directory it runs in, or "". Commands may
+        run in a home directory itself and wherever a rule allows reading."""
+        for path in sorted(possible or ()):
+            if HOME_DIRECTORY.fullmatch(path):
+                continue
+            rule = self.rules.match("read", {"file_path": path}, record_hit=False, **scope)
+            if rule is None or rule.action != "allow":
+                return f"Commands may not run in {path}. {DIRECTORY_HINT}"
+        return "" if possible else f"It is not clear in which directory this command runs. {DIRECTORY_HINT}"
 
     def _request_directories(self, context: dict[str, Any], project: str) -> Directories:
         """What `<workdir>` and `<gitdir>` stand for in rules: ~/yolo/<session ID>, and the

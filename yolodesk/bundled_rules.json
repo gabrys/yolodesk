@@ -24,6 +24,10 @@
   {"id": "bundled-timeout", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "timeout *"},
   {"id": "bundled-env", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "env"},
   {"id": "bundled-env-workdir", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "env -C <workdir>/* *"},
+  {"id": "bundled-rm-workdir", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rm <workdir>/*"},
+  {"id": "bundled-rm-workdir-option", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rm -* <workdir>/*"},
+  {"id": "bundled-rm-workdir-options", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rm -* -* <workdir>/*"},
+  {"id": "bundled-rmdir-workdir", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "rmdir <workdir>/*"},
   {"id": "bundled-version-option", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "* --version"},
   {"id": "bundled-help-option", "kind": "command_prefix", "tool": "run", "action": "allow", "prefix": "* --help"},
 
