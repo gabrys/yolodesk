@@ -5,7 +5,6 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import date
 from functools import partial
 import http.client
 import json
@@ -28,7 +27,7 @@ import threading
 import time
 import tomllib
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
 
@@ -48,6 +47,7 @@ CLEANUP_INITIAL_DELAY = 5 * 60
 # A file in a message from Yolodesk; same as in yolodesk_server/files.py.
 FILE_LINK = re.compile(r"\[(image|file)\]\(([0-9a-f]{10})\)")
 FILE_MAX_BYTES = 10 * 1024 * 1024
+ATTACHMENTS_LISTED = 100
 # Agent -> (CLI, cheap model on the agent's quota). agy targets are pinged
 # only while their quota (found by model) has a window to start.
 PING_TARGETS = {
@@ -161,26 +161,18 @@ def work_reviews(base_url, credentials):
 
 
 class FileError(ValueError):
-    """A file of a message could not be fetched, so the message was not sent."""
-
-
-def files_directory():
-    # In the workspace root, which the bundled rules let agents read.
-    return local_sessions.WORKSPACE_ROOT / "files"
+    """A file of a message could not be added, so the message was not sent, or an attachment cannot be read."""
 
 
 def fetch_file(base_url, credentials, file_id):
-    """Path of a local copy of the file."""
-    copy = next(files_directory().glob(f"????-??-??/{file_id}*"), None)
-    if copy:
-        return copy
+    """Name and content of a file added to a message."""
     request = Request(
         f"{base_url}/api/agent/v1/files/get", data=json.dumps({"id": file_id}).encode(), method="POST",
         headers={**credentials, "Content-Type": "application/json"},
     )
     try:
         with build_opener(NoRedirect()).open(request, timeout=5) as response:
-            extension = response.headers.get("X-File-Extension", "")
+            name = unquote(response.headers.get("X-File-Name", ""))
             data = response.read(FILE_MAX_BYTES + 1)
     except HTTPError as exc:
         exc.close()
@@ -188,32 +180,121 @@ def fetch_file(base_url, credentials, file_id):
         raise FileError(f"Could not fetch file {file_id}: {reason}. The message was not sent.") from exc
     except (OSError, http.client.HTTPException) as exc:
         raise FileError(f"Could not fetch file {file_id}. The message was not sent.") from exc
-    if not re.fullmatch(r"[a-z0-9]{0,10}", extension) or len(data) > FILE_MAX_BYTES:
+    if not re.fullmatch(r"[\w-][\w.-]{0,79}", name) or len(data) > FILE_MAX_BYTES:
         raise FileError(f"File {file_id} is not valid. The message was not sent.")
-    directory = files_directory() / date.today().isoformat()
-    path = directory / (f"{file_id}.{extension}" if extension else file_id)
+    return name, data
+
+
+def save_attachment(identifier, name, data):
+    """Path of the file in the session attachments. Never replaces another file, but reuses
+    an identical one, so that a message sent again does not add it twice."""
+    directory = local_sessions.attachments_directory(identifier)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = directory / f".{secrets.token_hex(8)}.tmp"
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        temp = directory / f".{file_id}.{secrets.token_hex(4)}"
         temp.write_bytes(data)
-        temp.replace(path)
-    except OSError as exc:
-        raise FileError(f"Could not save file {file_id}. The message was not sent.") from exc
-    try:
-        # The server no longer needs its file.
-        request_json(build_opener(NoRedirect()), f"{base_url}/api/agent/v1/files/saved", credentials,
-                     {"id": file_id}, method="POST", timeout=3)
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        logging.warning("Could not delete file %s from the server: %s", file_id, exc)
-    return path
+        stem, suffix = os.path.splitext(name)
+        for number in range(1, 1000):
+            path = directory / (name if number == 1 else f"{stem}-{number}{suffix}")
+            try:
+                os.link(temp, path)
+                return path
+            except FileExistsError:
+                if path.is_file() and not path.is_symlink() and path.stat().st_size == len(data) \
+                        and path.read_bytes() == data:
+                    return path
+        raise OSError("Too many files with this name")
+    finally:
+        temp.unlink(missing_ok=True)
 
 
-def add_message_files(base_url, credentials, text):
-    """Download the files of a message and link it to them, so that coding agents can open them.
+def add_message_files(base_url, credentials, text, identifier):
+    """Save the files of a message in the session attachments and link it to them.
 
     Images are links too, not `![image](…)`: CLIs take a message that starts with ! as a shell command."""
-    paths = {file_id: fetch_file(base_url, credentials, file_id) for _, file_id in set(FILE_LINK.findall(text))}
+    ids = set(file_id for _, file_id in FILE_LINK.findall(text))
+    if not ids:
+        return text
+    if not identifier:
+        raise FileError("This session has no ID yet, so it cannot take files. The message was not sent.")
+    # Fetched first, so that a missing file leaves nothing behind.
+    files = {file_id: fetch_file(base_url, credentials, file_id) for file_id in ids}
+    try:
+        paths = {file_id: save_attachment(identifier, *file) for file_id, file in files.items()}
+    except OSError as exc:
+        raise FileError("Could not save the files. The message was not sent.") from exc
     return FILE_LINK.sub(lambda match: f"[{match[1]}]({paths[match[2]]})", text)
+
+
+def list_attachments(identifier):
+    """The newest attachments of a session."""
+    files = []
+    try:
+        with os.scandir(local_sessions.attachments_directory(identifier)) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and not entry.name.startswith(".") and entry.name.isprintable():
+                    files.append({"name": entry.name, "size": info.st_size, "modified": int(info.st_mtime)})
+    except OSError:  # usually there is no such directory
+        pass
+    return sorted(files, key=lambda item: (-item["modified"], item["name"]))[:ATTACHMENTS_LISTED]
+
+
+def read_attachment(identifier, name):
+    """Content of an attachment: only a regular file directly in the directory, never through a link."""
+    if not isinstance(name, str) or not name or name.startswith(".") or "/" in name or "\0" in name:
+        raise FileError("Invalid file name.")
+    try:
+        directory = os.open(local_sessions.attachments_directory(identifier),
+                            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # O_NONBLOCK, as opening a named pipe would wait for its writer.
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with open(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise FileError("This is not a regular file.")
+            data = stream.read(FILE_MAX_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise FileError("This file no longer exists.") from exc
+    except OSError as exc:
+        raise FileError(f"Could not read the file: {exc.strerror}.") from exc
+    if not data:
+        raise FileError("The file is empty.")
+    if len(data) > FILE_MAX_BYTES:
+        raise FileError(f"The file is larger than {FILE_MAX_BYTES // 1024 // 1024} MB.")
+    return data
+
+
+def send_attachment(opener, endpoint, credentials):
+    """Wait for a request to open an attachment, and send the file."""
+    job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
+    if job is None:
+        return
+    if not re.fullmatch(r"[0-9a-f]{32}", job["id"]):
+        raise ValueError("Invalid attachment job ID")
+    result_url = f"{endpoint}/{job['id']}"
+    try:
+        data = read_attachment(job["session_id"], job["name"])
+    except ValueError as exc:
+        request_json(opener, result_url, credentials, {"error": str(exc)}, method="POST")
+        return
+    request = Request(result_url, data=data, method="POST",
+                      headers={**credentials, "Content-Type": "application/octet-stream"})
+    opener.open(request, timeout=60).close()
+
+
+def work_attachments(base_url, credentials):
+    opener = build_opener(NoRedirect())
+    while True:
+        try:
+            send_attachment(opener, base_url + "/api/agent/v1/attachments", credentials)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            logging.warning("Attachment request failed: %s", exc)
+            time.sleep(5)
 
 
 def relay_yscript(base_url, credentials, request):
@@ -516,7 +597,10 @@ Each directory belongs to one agent session and is named after its ID.
 git worktrees and working files. Unmerged work may exist only here, so check
 `git status` and `git log` before deleting anything.
 
-`files` holds files sent in messages from Yolodesk, by day.
+`attachments` in it holds the files shared with the user in Yolodesk. They are
+deleted with the session.
+
+`files` holds files sent in messages before sessions had attachments.
 """
 
 
@@ -536,6 +620,15 @@ unsupported shell constructs, such as long chains, loops or substitutions, are d
   heredocs; use a script only for bulk or computed changes;
 - run simple commands, each in a separate call;
 - if you need logic, write it as a single `python3 -c '...'` command.
+
+## Sharing files with the user
+
+`attachments` in your session workspace is shared with the user: files they send you are
+there. They may be on another device and cannot open your other files. To show them a file,
+such as a screenshot or a report, save or copy it there and mention it in your reply as
+`attachments/<name>`, which they can click in Yolodesk. They see images and text there and
+can download other files, including HTML. Use only letters, digits, `.`, `_` and `-` in the
+name, no subdirectories or links, and at most 10 MB.
 
 ## Working with repositories
 
@@ -575,6 +668,15 @@ def add_workspace(metadata, identifier):
     if not metadata.get("directories"):
         return metadata
     return {**metadata, "workspace": str(local_sessions.WORKSPACE_ROOT / identifier)}
+
+
+def add_attachments_directory(metadata, identifier):
+    """So that sessions told about it in AGENTS.md can write there at once."""
+    if metadata.get("workspace"):
+        try:
+            local_sessions.attachments_directory(identifier).mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as exc:
+            logging.warning("Could not create the attachments of session %s: %s", identifier, exc)
 
 
 def workspace_instructions(workspace):
@@ -786,7 +888,7 @@ def installed_runtimes():
     return [runtime for runtime in RUNTIME_COMMANDS if runtime_executable(runtime)]
 
 
-def launch_session(job, add_files=lambda text: text):
+def launch_session(job, add_files=lambda text, identifier: text):
     action, runtime, job_id = (job.get(key) for key in ("action", "runtime", "id"))
     if runtime not in RUNTIME_COMMANDS or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
         raise ValueError("Invalid session launch.")
@@ -832,7 +934,7 @@ def launch_session(job, add_files=lambda text: text):
         if prompt not in (None, ""):
             if not isinstance(prompt, str) or len(prompt) > 8000 or "\0" in prompt:
                 raise ValueError("Invalid initial prompt.")
-            prompt = add_files(prompt)
+            prompt = add_files(prompt, identifier)
             args.extend({
                 "codex": ["--", prompt],
                 "claude": ["--", prompt],
@@ -845,7 +947,6 @@ def launch_session(job, add_files=lambda text: text):
         model = launch_model(job)
         if not isinstance(prompt, str) or len(prompt) > 8000 or "\0" in prompt:
             raise ValueError("Invalid initial prompt.")
-        prompt = add_files(prompt)
         metadata, _ = validate_session_metadata(job.get("metadata"))
         if metadata and model is not None:
             # agy saves this JSON itself, so it must carry the model too.
@@ -858,10 +959,12 @@ def launch_session(job, add_files=lambda text: text):
             new_id = str(uuid.uuid4())
         elif runtime == "codex" and metadata:
             new_id = start_codex_session(cwd)
+        prompt = add_files(prompt, new_id)
         if metadata:
             metadata = add_workspace(metadata, new_id or local_sessions.SESSION_ID_PLACEHOLDER)
             if new_id:
                 metadata_id = new_id
+                add_attachments_directory(metadata, new_id)
             reset_workspace_files()
         prompt = format_initial_prompt(prompt, metadata, new_id)
         try:
@@ -911,6 +1014,7 @@ def launch_session(job, add_files=lambda text: text):
             raise ValueError("tmux did not report the new pane.")
     except BaseException:
         if metadata_id:
+            local_sessions.remove_attachments(metadata_id)
             try:
                 local_sessions.remove_session_metadata(metadata_id)
             except OSError:
@@ -977,6 +1081,8 @@ def report_launched_session(endpoint, credentials, job, result):
                     if model is not None:
                         save_launch_model(identifier, model)
                     meta = local_sessions.read_session_metadata(identifier)
+                    if metadata:
+                        add_attachments_directory(add_workspace(metadata, identifier), identifier)
                     row = {**row, "metadata": meta, "name": local_sessions.metadata_title(meta) or row.get("name", "")}
                 request_json(opener, endpoint, credentials, {"id": job["id"], "session": row},
                              method="POST")
@@ -1001,6 +1107,7 @@ def delete_recent_session(job):
         local_sessions.session_metadata_path(identifier),
         json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
     )
+    local_sessions.remove_attachments(identifier)
     return {"removed": True}
 
 
@@ -1278,7 +1385,8 @@ def send_tmux_text(target, text):
     preview_tmux("send-keys", "-t", target, "Enter")
 
 
-def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None, add_files=lambda text: text):
+def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None,
+                      add_files=lambda text, identifier: text):
     target = active_tmux_target(pane)
     identity = preview_tmux(
         "display-message", "-p", "-t", target,
@@ -1295,12 +1403,13 @@ def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None,
     if key is not None and (key not in ("Escape", "Up", "Down", "Left", "Right", "BSpace", "TabOnly")
                             or text is not None):
         raise ValueError("Unsupported terminal key")
+    identifier = local_sessions.session_id_at_pane(pane)
     if text is not None:
         if pane_in_mode != "0":
             raise ValueError("The tmux pane is no longer accepting input")
         if not isinstance(text, str) or len(text) > 1024 or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
             raise ValueError("Invalid terminal input")
-        text = add_files(text)
+        text = add_files(text, identifier)
     if sizes.renew(server, window, width, height, mode):
         # Let interactive applications react to the resize before taking a snapshot.
         time.sleep(0.15)
@@ -1321,7 +1430,10 @@ def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None,
     cols, rows, dead = map(int, dimensions.split())
     if dead or not (1 <= cols <= 1000 and 1 <= rows <= 1000 and cols * rows <= 100000):
         raise ValueError("Invalid tmux pane dimensions")
-    return {"cols": cols, "rows": rows, "screen": screen, "target": target_id}
+    frame = {"cols": cols, "rows": rows, "screen": screen, "target": target_id}
+    if identifier:
+        frame["attachments"] = {"session_id": identifier, "files": list_attachments(identifier)}
+    return frame
 
 
 def work_tmux_previews(base_url, credentials, sizes):
@@ -1465,6 +1577,9 @@ def main():
     threading.Thread(
         target=work_tmux_previews, args=(base_url, credentials, preview_sizes),
         name="tmux-previews", daemon=True,
+    ).start()
+    threading.Thread(
+        target=work_attachments, args=(base_url, credentials), name="attachments", daemon=True,
     ).start()
     threading.Thread(
         target=work_session_launches, args=(base_url, credentials), name="session-launches", daemon=True,

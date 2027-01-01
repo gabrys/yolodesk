@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from typing import Any
+from urllib.parse import quote
 import uuid
 
 from yolodesk_server.api import ApiError, ApiHandler, route
@@ -25,7 +26,29 @@ from yolodesk_server.common import (
     session_metadata_title,
     validate_session_metadata,
 )
-from yolodesk_server.files import FILE_LINK, FILE_MAX_BYTES, FileStore
+from yolodesk_server.files import FILE_LINK, FILE_MAX_BYTES, FileStore, attachment_type
+
+ATTACHMENT_WAIT_SECONDS = 30
+ATTACHMENT_MAX_JOBS = 8  # each may hold a whole file
+
+
+def valid_attachments(value: Any) -> dict[str, Any] | None:
+    """The attachments of the session in a pane, as listed by the agent, or None."""
+    if not isinstance(value, dict):
+        return None
+    session_id, files = value.get("session_id"), value.get("files")
+    if (not isinstance(session_id, str) or not re.fullmatch(SESSION_ID_PATTERN, session_id)
+            or not isinstance(files, list) or len(files) > 100):
+        return None
+    result = []
+    for item in files:
+        if not isinstance(item, dict):
+            return None
+        name, size, modified = (item.get(key) for key in ("name", "size", "modified"))
+        if not isinstance(name, str) or not 0 < len(name) <= 255 or type(size) is not int or type(modified) is not int:
+            return None
+        result.append({"name": name, "size": size, "modified": modified})
+    return {"session_id": session_id, "files": result}
 
 
 class SessionJobs:
@@ -39,6 +62,8 @@ class SessionJobs:
         self.input_jobs: dict[tuple[str, str], dict[str, Any]] = {}
         self.launch_condition = threading.Condition()
         self.launch_jobs: dict[str, dict[str, Any]] = {}
+        self.attachment_condition = threading.Condition()
+        self.attachment_jobs: dict[str, dict[str, Any]] = {}
 
     def expire_launches(self) -> None:
         now = time.monotonic()
@@ -65,8 +90,7 @@ class SessionsApi(ApiHandler):
     jobs: SessionJobs  # set by make_handler
     files: FileStore  # set by make_handler
 
-    @route("POST", "/api/ui/files")
-    def _add_file(self) -> None:
+    def _read_file(self) -> bytes:
         length = int(self.headers.get("Content-Length") or "0")
         # Until the body has been read, the connection cannot take another request.
         self.close_connection = True
@@ -82,21 +106,80 @@ class SessionsApi(ApiHandler):
         data = self.rfile.read(length)
         if len(data) != length:
             raise ValueError("The file was cut off")
-        self._send_json(HTTPStatus.CREATED, {"id": self.files.save(data, self.query.get("extension", ""))})
+        return data
+
+    @route("POST", "/api/ui/files")
+    def _add_file(self) -> None:
+        data = self._read_file()
+        self._send_json(HTTPStatus.CREATED, {"id": self.files.save(data, self.query.get("name", ""))})
 
     @route("POST", "/api/agent/v1/files/get")
     def _fetch_file(self) -> None:
         found = self.files.get(self._read_agent_json().get("id"))
         if found is None:
             raise ApiError(HTTPStatus.NOT_FOUND, "file_not_found")
-        extension, data = found
+        name, data = found
         self._send_body(data, "application/octet-stream", {
-            "X-File-Extension": extension, "Cache-Control": "no-store",
+            "X-File-Name": quote(name), "Cache-Control": "no-store",
         })
 
-    @route("POST", "/api/agent/v1/files/saved")
-    def _file_saved(self) -> None:
-        self.files.delete(self._read_agent_json().get("id"))
+    @route("GET", "/api/ui/sessions/attachment")
+    def _get_attachment(self) -> None:
+        session_id, name = self.query.get("session_id", ""), self.query.get("name", "")
+        if not re.fullmatch(SESSION_ID_PATTERN, session_id) or not 0 < len(name) <= 255:
+            raise ValueError("Invalid attachment.")
+        host = normalize_agent_hostname(self.query.get("hostname"))
+        if time.time() - self.usage.host_reported_at().get(host, 0) >= 120:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "The agent is not running, so its files cannot be opened.")
+        job: dict[str, Any] = {"id": uuid.uuid4().hex, "hostname": host, "session_id": session_id, "name": name}
+        jobs = self.jobs.attachment_jobs
+        with self.jobs.attachment_condition:
+            if len(jobs) >= ATTACHMENT_MAX_JOBS:
+                raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "Too many files are being opened. Try again.")
+            jobs[job["id"]] = job
+            try:
+                self.jobs.attachment_condition.notify_all()
+                self.jobs.attachment_condition.wait_for(lambda: "result" in job, timeout=ATTACHMENT_WAIT_SECONDS)
+            finally:
+                del jobs[job["id"]]
+        data = job.get("result")
+        if data is None:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "The agent did not send the file.")
+        if isinstance(data, str):
+            raise ApiError(HTTPStatus.NOT_FOUND, data)
+        content_type = attachment_type(name, data)
+        self._send_body(data, content_type, {
+            "Cache-Control": "no-store",
+            # Opened as a page of its own, a file must not run scripts on this site.
+            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            "X-Content-Type-Options": "nosniff",
+            **({"Content-Disposition": "attachment"} if content_type == "application/octet-stream" else {}),
+        })
+
+    @route("POST", "/api/agent/v1/attachments")
+    def _claim_attachment(self) -> None:
+        host = normalize_agent_hostname(self._read_agent_json().get("hostname"))
+        with self.jobs.attachment_condition:
+            job = self.jobs.attachment_condition.wait_for(
+                lambda: next((job for job in self.jobs.attachment_jobs.values()
+                              if not job.get("claimed") and job["hostname"] == host), None), timeout=20)
+            if job:
+                job["claimed"] = True
+        self._send_json(HTTPStatus.OK, {"job": {key: job[key] for key in ("id", "session_id", "name")} if job else None})
+
+    @route("POST", "/api/agent/v1/attachments/([0-9a-f]{32})")
+    def _add_attachment(self, job_id: str) -> None:
+        if self.headers.get_content_type() == "application/json":
+            error = self._read_agent_json().get("error")
+            result: str | bytes = error[:200] if isinstance(error, str) and error else "Could not read the file."
+        else:
+            result = self._read_file()
+        with self.jobs.attachment_condition:
+            job = self.jobs.attachment_jobs.get(job_id)
+            if job is None or "result" in job:
+                raise ApiError(HTTPStatus.NOT_FOUND, "This request has expired.")
+            job["result"] = result
+            self.jobs.attachment_condition.notify_all()
         self._send_json(HTTPStatus.OK, {})
 
     @route("GET", "/api/ui/sessions")
@@ -588,6 +671,8 @@ class SessionsApi(ApiHandler):
                     job["result"] = {"cols": cols, "rows": rows, "screen": screen}
                     if target is not None:
                         job["result"]["target"] = target
+                    if attachments := valid_attachments(payload.get("attachments")):
+                        job["result"]["attachments"] = {**attachments, "hostname": agent_host}
                     status, response = HTTPStatus.OK, {}
                 else:
                     status, response = HTTPStatus.BAD_REQUEST, {"error": "Invalid terminal snapshot."}

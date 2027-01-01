@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import urllib.request
 
 from browser import BROWSERS, find_browser, mobile_browser, wait_for
 from yolodesk_server.approvals import ApprovalHub
@@ -674,7 +675,7 @@ class UiTest(unittest.TestCase):
             timeout=15, what="the image link")
         match = re.fullmatch(r"Fix this \[image\]\(([0-9a-f]{10})\) now", text)
         self.assertTrue(match, text)
-        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{match[1]}.png")
+        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{match[1]}-x.png")
         stored = path.read_bytes()
         # The PNG header holds the width: larger images are scaled down.
         self.assertEqual((stored[:4], int.from_bytes(stored[16:20], "big")), (b"\x89PNG", 2000))
@@ -690,7 +691,7 @@ class UiTest(unittest.TestCase):
             "document.getElementById('new-session-prompt').value")) and value, timeout=15, what="the file link")
         found = re.fullmatch(r"Fix this \[image\]\([0-9a-f]{10}\) \[file\]\(([0-9a-f]{10})\) now", text)
         self.assertTrue(found, text)
-        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{found[1]}.csv")
+        (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{found[1]}-Data-1.csv")
         self.assertEqual(path.read_bytes(), b"a,b")
 
         add("", "empty.csv")
@@ -698,6 +699,109 @@ class UiTest(unittest.TestCase):
             "document.getElementById('session-list-status').textContent"), timeout=15, what="the error")
         self.assertEqual(self.browser.evaluate("document.getElementById('new-session-prompt').value"), text)
         self.assertFalse(self.browser.evaluate("document.getElementById('new-session-prompt').readOnly"))
+
+    def test_attachments_open_from_the_list_and_from_the_terminal(self) -> None:
+        session_id = "11111111-1111-4111-8111-111111111111"
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30"/></svg>'
+        files = {"wykres-ż.svg": svg, "note.txt": b"<b>not bold</b>\n", "page.html": b"<script>1</script>"}
+        usage, now = UsageCache(), time.time()
+        usage.ingest({"hostname": "vm", "measured_at": now, "usage_measured_at": None, "providers": {},
+                      "local_models": [], "runtimes": ["claude"]},
+                     sessions=[{"runtime": "claude", "session_id": session_id, "name": "Work", "cwd": "~",
+                                "status": "", "updated_at": now, "metadata": {}, "tmux_pane": "1:%1"}])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, usage=usage))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def post(path, body, content_type="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps({"hostname": "vm", **body}).encode()
+            request = urllib.request.Request(url + path, data=data, headers={"Content-Type": content_type})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+
+        def agent(work):
+            while not done.is_set():
+                try:
+                    work()
+                except (OSError, ValueError):
+                    time.sleep(0.1)
+
+        def preview():
+            if job := post("/api/agent/v1/tmux/preview", {})["job"]:
+                post("/api/agent/v1/tmux/preview", {
+                    "id": job["id"], "cols": 60, "rows": 4, "target": "1:%1",
+                    "screen": "日本 ~/yolo/x/attachments/wykres-ż.svg.\nattachments/note.txt\nattachments/other.txt\n\n",
+                    "attachments": {"session_id": session_id, "files": [
+                        {"name": name, "size": len(data), "modified": int(now)} for name, data in files.items()]}})
+
+        def attachments():
+            if job := post("/api/agent/v1/attachments", {})["job"]:
+                self.assertEqual(job["session_id"], session_id)
+                post(f"/api/agent/v1/attachments/{job['id']}", files[job["name"]], "application/octet-stream")
+
+        for work in (preview, attachments):
+            threading.Thread(target=agent, args=(work,), daemon=True).start()
+        self.browser.open(f"{url}/sessions/claude/{session_id}")
+        button = "document.getElementById('session-attachments')"
+        wait_for(lambda: self.browser.evaluate(f"{button}?.checkVisibility() && {button}.textContent === '3'"),
+                 timeout=20, what="the attachments button")
+        body = "document.querySelector('#attachments-dialog[open] .attachment-body')"
+
+        def shown(result):
+            return wait_for(lambda: self.browser.evaluate(f"{body}?.{result}"), timeout=10, what=result)
+
+        def close():
+            self.browser.evaluate("document.getElementById('attachments-dialog').close()")
+
+        self.browser.evaluate(f"{button}.click()")
+        self.assertEqual(self.browser.evaluate(f"{body}.querySelectorAll('.attachment-item').length"), 3)
+        self.browser.evaluate(f"{body}.querySelector('[data-name=\"page.html\"]').click()")
+        self.assertIn("no preview", shown("querySelector('p:not([role])')?.textContent"))
+        self.assertEqual(self.browser.evaluate("document.querySelector('#attachments-dialog a').download"), "page.html")
+        # Escape closes the dialog and leaves the session open.
+        for kind in ("keyDown", "keyUp"):
+            self.browser.call("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        wait_for(lambda: self.browser.evaluate(f"!{body}"), timeout=5, what="the dialog to close")
+        self.assertTrue(self.browser.evaluate("Boolean(selectedSession)"))
+
+        def click(row, column):
+            x, y = self.browser.evaluate(f"""(() => {{
+              const box = document.querySelector('#session-preview .xterm-screen').getBoundingClientRect();
+              const {{ cols, rows }} = selectedSession.terminal;
+              return [box.left + box.width * ({column} + 0.5) / cols, box.top + box.height * ({row} + 0.5) / rows];
+            }})()""")
+            for kind, pressed in (("mouseMoved", "none"), ("mousePressed", "left"), ("mouseReleased", "left")):
+                self.browser.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button=pressed, clickCount=1)
+                time.sleep(0.1)
+
+        # The last letter: the wide characters before the path must not shift the link.
+        click(0, 5 + len("~/yolo/x/attachments/wykres-ż.svg") - 1)
+        self.assertEqual(shown("querySelector('img')?.naturalWidth"), 40)
+        close()
+        click(1, 3)
+        self.assertEqual(shown("querySelector('pre')?.textContent"), "<b>not bold</b>\n")
+        close()
+        click(2, 3)  # not an attachment of this session
+        time.sleep(0.5)
+        self.assertTrue(self.browser.evaluate(f"!{body}"))
+
+    def test_files_cannot_be_added_to_a_new_antigravity_session(self) -> None:
+        self.hub.projects.add_project("Demo", [], 1, None)
+        self.browser.open(f"{self.url}/sessions")
+        button = "document.querySelector('.session-new-prompt-wrap .session-file-btn')"
+        wait_for(lambda: self.browser.evaluate(f"Boolean({button})"), timeout=15, what="the file button")
+        disabled = self.browser.evaluate(f"""['claude', 'antigravity'].map(runtime => {{
+          const input = [...document.querySelectorAll('#new-session-form input[name="runtime"]')]
+            .find(item => AGENT_PRESETS[item.value].runtime === runtime);
+          input.checked = true;
+          input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          return {button}.disabled;
+        }})""")
+        self.assertEqual(disabled, [False, True])
 
     @contextmanager
     def _rules_page(self):

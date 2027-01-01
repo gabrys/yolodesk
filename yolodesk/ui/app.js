@@ -2282,6 +2282,12 @@ function submitNewSession(event) {
     return;
   }
   const preset = AGENT_PRESETS[presetName];
+  // search() ignores the state of the global pattern; the file may have been added for another agent.
+  if (preset.runtime === 'antigravity' && String(data.get('prompt') || '').search(FILE_LINK) >= 0) {
+    sessionActionError = `${NO_FILES_AT_START}. Remove the file or pick another agent.`;
+    render();
+    return;
+  }
   // The session's metadata file keeps the agent preset, so its pill and requests name it.
   const metadata = {
     project: project.name,
@@ -2658,6 +2664,7 @@ function clearSessionSelection() {
   saveSessionDraft(selectedSession);
   stopSessionPreview(selectedSession);
   selectedSession = undefined;
+  document.getElementById('attachments-dialog').close();
   syncQueueCollapsed();
 }
 
@@ -3301,6 +3308,10 @@ function renderSessionFrame(selection, frame, scrollToBottom = false) {
   const host = document.getElementById('session-preview');
   const previous = selection.frame;
   selection.frame = frame;
+  if (frame.attachments) {
+    selection.attachments = frame.attachments;
+    updateAttachmentsButton();
+  }
   const field = document.getElementById('session-input');
   field.disabled = !frame.target || Boolean(selection.copyMode);
   if (!selection.paintPending && previous?.screen === frame.screen
@@ -3318,11 +3329,139 @@ function openSessionPreviewLink(event, uri) {
   } catch {
     return;
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
+  // Some agents link the paths of local files.
+  const attachment = url.protocol === 'file:' && sessionAttachments().find(
+    file => url.pathname.endsWith('/attachments/' + encodeURIComponent(file.name)));
+  if (!attachment && url.protocol !== 'https:' && url.protocol !== 'http:') return;
   event.preventDefault();
   event.stopPropagation();
-  if (IN_APP) window.location.assign(url.href);
+  if (attachment) openAttachment(attachment.name);
+  else if (IN_APP) window.location.assign(url.href);
   else window.open(url.href, '_blank', 'noopener,noreferrer');
+}
+
+// Files the open session shares with the user; the agent lists them with each terminal frame.
+function sessionAttachments() {
+  return selectedSession?.attachments?.files || [];
+}
+
+function updateAttachmentsButton() {
+  const button = document.getElementById('session-attachments');
+  if (!button) return;
+  const count = sessionAttachments().length;
+  button.hidden = !count;
+  button.querySelector('span').textContent = count;
+  button.title = `Attachments (${count})`;
+  button.setAttribute('aria-label', button.title);
+}
+
+// Links `attachments/NAME`, alone or at the end of a longer path, when the session has that file.
+const ATTACHMENT_PATH = /(?:[~\p{L}\p{N}_.\/-]*\/)?attachments\/([\p{L}\p{N}_.-]*[\p{L}\p{N}_-])/gu;
+
+function attachmentLinks(terminal, y) {
+  const line = terminal.buffer.active.getLine(y - 1);
+  if (!line) return [];
+  let text = '';
+  const columns = [];  // of each UTF-16 unit of the text, as wide characters take two cells
+  for (let x = 0; x < line.length; x++) {
+    const cell = line.getCell(x);
+    if (!cell.getWidth()) continue;
+    const chars = cell.getChars() || ' ';
+    for (let i = 0; i < chars.length; i++) columns.push(x + 1);
+    text += chars;
+  }
+  const names = new Set(sessionAttachments().map(file => file.name));
+  return [...text.matchAll(ATTACHMENT_PATH)].filter(match => names.has(match[1])).map(match => ({
+    text: match[0],
+    range: { start: { x: columns[match.index], y }, end: { x: columns[match.index + match[0].length - 1], y } },
+    activate: () => openAttachment(match[1]),
+  }));
+}
+
+// The file shown in the dialog: its request, and the object URL of its content.
+let attachmentView = null;
+
+function endAttachmentView() {
+  attachmentView?.controller.abort();
+  if (attachmentView?.url) URL.revokeObjectURL(attachmentView.url);
+  attachmentView = null;
+}
+
+function showAttachmentDialog(title, body, actions = '') {
+  const dialog = document.getElementById('attachments-dialog');
+  dialog.innerHTML = `
+    <h2 id=\"attachments-title\">${esc(title)}</h2>
+    <div class=\"attachment-body\">${body}</div>
+    <div class=\"vm-actions\">${actions}
+      <button type=\"button\" class=\"ghost\" onclick="this.closest('dialog').close()">Close</button>
+    </div>`;
+  if (!dialog.open) dialog.showModal();
+  return dialog;
+}
+
+function fmtFileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  return bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function openAttachments() {
+  endAttachmentView();
+  const items = sessionAttachments().map(file => `
+    <button type=\"button\" class=\"attachment-item\" data-name=\"${esc(file.name)}\" onclick=\"openAttachment(this.dataset.name)\">
+      <span>${esc(file.name)}</span>
+      <small>${fmtFileSize(file.size)} · ${esc(fmtHumanTime(file.modified * 1000))}</small>
+    </button>`).join('');
+  showAttachmentDialog('Attachments', items || `<p class=\"meta\">No attachments.</p>`);
+}
+
+async function openAttachment(name) {
+  const attachments = selectedSession?.attachments;
+  if (!attachments) return;
+  endAttachmentView();
+  const view = attachmentView = { controller: new AbortController(), url: null };
+  const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`,
+    `<button type=\"button\" class=\"ghost\" onclick=\"openAttachments()\">All files</button>`);
+  const body = dialog.querySelector('.attachment-body');
+  const showText = (tag, className, text) => {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = text;
+    body.replaceChildren(element);
+  };
+  try {
+    const query = new URLSearchParams({ session_id: attachments.session_id, hostname: attachments.hostname, name });
+    const response = await fetch('/api/ui/sessions/attachment?' + query, { signal: view.controller.signal });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || `Could not open the file (HTTP ${response.status}).`);
+    }
+    const blob = await response.blob();
+    const text = blob.type.startsWith('text/') ? await blob.text() : null;
+    if (attachmentView !== view) return;
+    view.url = URL.createObjectURL(blob);
+    if (text !== null) {
+      showText('pre', '', text);
+    } else if (blob.type.startsWith('image/')) {
+      // An image element never runs the scripts of an SVG.
+      const image = document.createElement('img');
+      image.alt = name;
+      image.onerror = () => showText('p', 'dialog-error', 'This image cannot be displayed.');
+      image.src = view.url;
+      body.replaceChildren(image);
+    } else {
+      showText('p', 'meta', IN_APP ? 'This file has no preview. Open Yolodesk in a browser to download it.'
+        : 'This file has no preview, but you can download it.');
+    }
+    if (!IN_APP) {
+      const link = document.createElement('a');
+      link.href = view.url;
+      link.download = name;
+      link.textContent = 'Download';
+      dialog.querySelector('.vm-actions').prepend(link);
+    }
+  } catch (error) {
+    if (attachmentView === view) showText('p', 'dialog-error', error.message);
+  }
 }
 
 function paintSessionScreen(selection, frame, scrollToBottom = false) {
@@ -3335,11 +3474,14 @@ function paintSessionScreen(selection, frame, scrollToBottom = false) {
       cols: frame.cols, rows, theme: { background: '#0d1117', foreground: '#e6edf3' },
       disableStdin: true, convertEol: true, scrollback: 0, cursorInactiveStyle: 'none',
       fontFamily: SESSION_PREVIEW_FONT,
-      linkHandler: { activate: openSessionPreviewLink },
+      linkHandler: { activate: openSessionPreviewLink, allowNonHttpProtocols: true },
     });
     if (window.WebLinksAddon) {
       selection.terminal.loadAddon(new window.WebLinksAddon.WebLinksAddon(openSessionPreviewLink));
     }
+    selection.terminal.registerLinkProvider({
+      provideLinks: (y, callback) => callback(attachmentLinks(selection.terminal, y)),
+    });
     // Without scrollback xterm turns wheel events into arrow keys and cancels
     // them, so the surrounding preview could only scroll from its padding.
     selection.terminal.attachCustomWheelEventHandler(() => false);
@@ -3461,7 +3603,7 @@ function resizeSessionInput(field) {
   field.style.height = (field.scrollHeight + border) + 'px';
 }
 
-// An uploaded file in a message; the agent replaces the ID with the path of its copy.
+// An uploaded file in a message; the agent replaces the ID with its path in the session attachments.
 const FILE_LINK = /\[(image|file)\]\([0-9a-f]{10}\)/g;
 const IMAGE_MAX_SIDE = 2000;
 const FILE_MAX_BYTES = 10 * 1024 * 1024;
@@ -3471,10 +3613,20 @@ function renderFileButton(fieldId) {
     title="Add a file" aria-label="Add a file">${ICON_PAPERCLIP}</button>`;
 }
 
+// Files go to the directory of their session, named after an ID that Antigravity picks only after starting.
+const NO_FILES_AT_START = 'Antigravity can take files only once the session has started';
+
+function newSessionTakesFiles() {
+  const preset = document.querySelector('#new-session-form input[name="runtime"]:checked')?.value;
+  return !Object.hasOwn(AGENT_PRESETS, preset || '') || AGENT_PRESETS[preset].runtime !== 'antigravity';
+}
+
 function updateFileButtons() {
   for (const button of document.querySelectorAll('.session-file-btn')) {
     const field = document.getElementById(button.dataset.field);
-    button.disabled = Boolean(!field || field.readOnly);
+    const tooEarly = button.dataset.field === 'new-session-prompt' && !newSessionTakesFiles();
+    button.disabled = Boolean(!field || field.readOnly || tooEarly);
+    button.title = tooEarly ? NO_FILES_AT_START : 'Add a file';
     button.classList.toggle('uploading', Boolean(field?.uploadingFile));
   }
 }
@@ -3545,8 +3697,8 @@ async function addFile(field, file) {
     const body = image || file;
     if (!body.size) throw new Error('The file is empty.');
     if (body.size > FILE_MAX_BYTES) throw new Error('The file is larger than 10 MB.');
-    const extension = image ? (image.type === 'image/png' ? 'png' : 'jpg') : file.name.match(/\.([^.]+)$/)?.[1] || '';
-    const response = await fetch('/api/ui/files?extension=' + encodeURIComponent(extension), {
+    const name = image ? file.name.replace(/\.[^.]*$/, '') + (image.type === 'image/png' ? '.png' : '.jpg') : file.name;
+    const response = await fetch('/api/ui/files?name=' + encodeURIComponent(name), {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
     });
     // A proxy may refuse a large body with a page of its own.
@@ -4188,7 +4340,7 @@ function renderSessionsView(app) {
           <input type="hidden" id="new-session-project-id" name="project_id" value="">
           <div class="session-launch-options">
             <div class="session-launch-agents" role="group" aria-label="Agent"
-              onchange="prefSet(NEW_SESSION_RUNTIME_KEY, event.target.value)">
+              onchange="prefSet(NEW_SESSION_RUNTIME_KEY, event.target.value); updateFileButtons()">
               ${renderAgentPresetInputs()}
             </div>
           </div>
@@ -4220,6 +4372,7 @@ function renderSessionsView(app) {
           <h2 id="session-terminal-title" class="panel-title"></h2>
           <div class="session-terminal-actions">
             <button id="session-copy-done-top" type="button" class="ghost" onclick="toggleSessionCopyMode()" title="Leave copy mode">Done</button>
+            <button id="session-attachments" type="button" class="ghost icon-btn" onclick="openAttachments()" hidden>${ICON_PAPERCLIP}<span></span></button>
             <button id="session-terminate" type="button" class="ghost" onclick="closeSelectedSession()" hidden>Close</button>
             <div id="session-terminal-overflow" class="session-overflow">
               <button type="button" class="ghost icon-btn session-overflow-toggle"
@@ -4334,6 +4487,7 @@ function renderSessionsView(app) {
     promptField.placeholder = closed ? (canReopen ? 'Session closed · type to reopen' : 'Session closed · its agent is not installed') : '↲ to send · Shift+↲ for a new line';
     if (closed) promptField.disabled = reopening || !canReopen;
   }
+  updateAttachmentsButton();
   const ttydBtn = document.getElementById('session-ttyd');
   // A closed session has no pane for ttyd to attach to; reopening brings the item back.
   ttydBtn.hidden = closed;
@@ -4446,7 +4600,8 @@ const tmuxShortcutKeys = new Map([
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey
       || activeTab !== 'sessions') return;
-  if (!selectedSession) return;
+  // Escape closes only the dialog over the session.
+  if (!selectedSession || document.querySelector('dialog[open]')) return;
   if (!event.shiftKey && event.key === 'Escape') {
     event.preventDefault();
     closeSessionTerminal();

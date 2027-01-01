@@ -97,15 +97,24 @@ they are still running.
   ask. It also asks for simple commands instead of complex Bash scripts, which AAP
   denies. This is an instruction, not a sandbox. Do not edit
   `AGENTS.md` or `README.md` in `~/yolo`: they are read-only, and the agent resets
-  them whenever it starts a new session. Deleting a session removes its metadata, but
+  them whenever it starts a new session. Deleting a session removes its metadata and attachments, but
   not its worktrees; use `git worktree remove`.
-- **Files.** The paperclip button of a message uploads a file of up to 10 MB to Yolodesk and
-  adds `[file](<ID>)` to the text, or `[image](<ID>)` for an image, which is scaled down to
-  2000 px and loses its EXIF data. Before passing the message on, the agent downloads the
-  file to `~/yolo/files/<date>/<ID>.<extension>` and replaces the ID with the path, which the
-  coding agent opens like any other file. The original file name is not sent. If that fails, the message is not sent. Yolodesk deletes its
-  file once the agent has saved the copy. The agent never deletes the copies, so reopened
-  sessions can still open them.
+- **Attachments.** Each session shares `~/yolo/<session ID>/attachments` with you.
+  - *From you.* The paperclip button of a message uploads a file of up to 10 MB to Yolodesk and
+    adds `[file](<ID>)` to the text, or `[image](<ID>)` for an image, which is scaled down to
+    2000 px and loses its EXIF data. Before passing the message on, the agent downloads the file to
+    the attachments and replaces the ID with the path, which the coding agent opens like any other
+    file. It keeps its name, with spaces and special characters replaced. If that fails, the
+    message is not sent. Yolodesk keeps its copy for 7 days, so that the message can be sent
+    again. Antigravity picks the session ID itself, so its first prompt cannot have files.
+  - *From the agent.* Any file a coding agent saves there shows up under the paperclip button in
+    the bar of the open session. You can also click `attachments/<name>` in its terminal. Images
+    (PNG, JPEG, GIF, WebP, SVG) and UTF-8 text open in Yolodesk; other files, HTML included, can
+    only be downloaded, which the Android app does not support. `~/yolo/AGENTS.md` tells agents
+    about it, so sessions of projects without repositories do not know it.
+  - The files stay on the agent's machine and can be opened only while the agent runs. The 100
+    newest are listed; subdirectories, hidden files and symbolic links are not. Deleting a session
+    deletes its attachments.
 - **Preview.** While a preview is open, the agent resizes the tmux window to
   100×160. It restores the previous sizing 15 seconds after the last request.
 - **Closing.** Closing a session ends the CLI and discards unsent text. The

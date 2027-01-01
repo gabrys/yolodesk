@@ -1,54 +1,84 @@
-"""Files added to messages in the Web UI, kept until the agent has saved its copy.
+"""Files added to messages in the Web UI, on their way to the session's attachments.
 
-A message names a file as `[image](ID)` or `[file](ID)`. The Yolodesk Agent downloads
-it and puts the path of its copy there before the message reaches the coding agent.
+A message names a file as `[image](ID)` or `[file](ID)`. Before the message reaches the
+coding agent, the Yolodesk Agent saves the file in the attachments of the session and
+puts its path there. Files are kept here for a while, so that a message that could not
+be sent can be sent again.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import re
 import secrets
+import shutil
+import unicodedata
 
 FILE_MAX_BYTES = 10 * 1024 * 1024
+FILE_KEEP_DAYS = 7
+FILE_NAME_MAX = 60
 FILE_ID_PATTERN = r"[0-9a-f]{10}"
-FILE_EXTENSION_PATTERN = r"[a-z0-9]{1,10}"
 # Same as FILE_LINK in yolodesk_agent.py and in app.js.
 FILE_LINK = re.compile(rf"\[(image|file)\]\(({FILE_ID_PATTERN})\)")
 
+IMAGE_TYPES = {
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+    "webp": "image/webp", "svg": "image/svg+xml",
+}
+
+
+def clean_file_name(name: str) -> str:
+    """A name without spaces or brackets, as its path goes into a Markdown link."""
+    name = re.sub(r"[^\w.-]+", "-", unicodedata.normalize("NFC", name)).strip(".-")
+    stem, dot, extension = name.rpartition(".")
+    if stem and len(extension) <= 10:
+        return stem[:FILE_NAME_MAX - len(extension) - 1] + dot + extension
+    return name[:FILE_NAME_MAX] or "file"
+
+
+def attachment_type(name: str, data: bytes) -> str:
+    """Content type for the Web UI, which shows images and text and offers the rest for download."""
+    extension = name.rpartition(".")[2].lower()
+    if extension in IMAGE_TYPES:
+        return IMAGE_TYPES[extension]
+    if extension not in ("html", "htm", "xhtml") and b"\0" not in data:
+        try:
+            data.decode("utf-8")
+            return "text/plain; charset=utf-8"
+        except UnicodeDecodeError:
+            pass
+    return "application/octet-stream"
+
 
 class FileStore:
-    """Files DIRECTORY/YYYY-MM-DD/ID.EXTENSION, by the day they were added."""
+    """Files DIRECTORY/YYYY-MM-DD/ID-NAME, by the day they were added."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
 
-    def save(self, data: bytes, extension: str) -> str:
+    def save(self, data: bytes, name: str) -> str:
+        self._delete_old()
         folder = self.directory / date.today().isoformat()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         file_id = secrets.token_hex(5)
-        extension = extension.lower()
-        # Anything unusual is left out, as the path goes into a Markdown link.
-        suffix = f".{extension}" if re.fullmatch(FILE_EXTENSION_PATTERN, extension) else ""
         temp = folder / f".{file_id}.tmp"
         temp.write_bytes(data)
-        temp.replace(folder / f"{file_id}{suffix}")
+        temp.replace(folder / f"{file_id}-{clean_file_name(name)}")
         return file_id
 
     def get(self, file_id: object) -> tuple[str, bytes] | None:
-        """Extension, which may be empty, and content."""
-        path = self._find(file_id)
+        """Name and content."""
+        if not isinstance(file_id, str) or not re.fullmatch(FILE_ID_PATTERN, file_id):
+            return None
+        path = next(self.directory.glob(f"????-??-??/{file_id}-*"), None)
         try:
-            return (path.suffix[1:], path.read_bytes()) if path else None
+            return (path.name.partition("-")[2], path.read_bytes()) if path else None
         except FileNotFoundError:
             return None
 
-    def delete(self, file_id: object) -> None:
-        if path := self._find(file_id):
-            path.unlink(missing_ok=True)
-
-    def _find(self, file_id: object) -> Path | None:
-        if not isinstance(file_id, str) or not re.fullmatch(FILE_ID_PATTERN, file_id):
-            return None
-        return next(self.directory.glob(f"????-??-??/{file_id}*"), None)
+    def _delete_old(self) -> None:
+        oldest = (date.today() - timedelta(days=FILE_KEEP_DAYS)).isoformat()
+        for folder in self.directory.glob("????-??-??"):
+            if folder.name < oldest:
+                shutil.rmtree(folder, ignore_errors=True)

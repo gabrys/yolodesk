@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -189,6 +190,10 @@ def copilot_live_id(root, pane):
     return copilot_cmdline_id(pane.pid) if not ids else None
 
 
+LIVE_IDS = {"codex": codex_live_id, "claude": claude_live_id, "antigravity": antigravity_live_id,
+            "copilot": copilot_live_id, "pi": pi_live_id}
+
+
 def pane_addresses(panes, identify):
     addresses = {}
     # Prefer the oldest pane when a session is visible in more than one.
@@ -218,6 +223,7 @@ def state_dir():
 # Each session has its own directory here, named after its ID, with its metadata and worktrees.
 WORKSPACE_ROOT = Path.home() / "yolo"
 METADATA_FILE = "ysession.json"
+ATTACHMENTS = "attachments"
 # Stands for the ID in the first prompt of an Antigravity session, which has no ID yet.
 SESSION_ID_PLACEHOLDER = "<Conversation ID>"
 
@@ -232,10 +238,20 @@ def remove_session_metadata(identifier):
     """Remove the metadata file, and the session's directory unless it holds anything else."""
     path = session_metadata_path(identifier)
     path.unlink(missing_ok=True)
-    try:
-        path.parent.rmdir()
-    except OSError:
-        pass
+    for directory in (path.parent / ATTACHMENTS, path.parent):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
+def attachments_directory(identifier):
+    """Files that the session shares with the user."""
+    return session_metadata_path(identifier).parent / ATTACHMENTS
+
+
+def remove_attachments(identifier):
+    shutil.rmtree(attachments_directory(identifier), ignore_errors=True)
 
 
 def read_session_metadata(identifier):
@@ -494,7 +510,7 @@ def prompt_title(text):
     except (ValueError, RecursionError):
         pass
     # Files added in Yolodesk; see add_message_files() in yolodesk_agent.py.
-    text = re.sub(r"\[(image|file)\]\(/[^()\n]*/yolo/files/[0-9-]{10}/[0-9a-f]{10}(?:\.[a-z0-9]+)?\)", r"[\1]", text)
+    text = re.sub(r"\[(image|file)\]\(/[^()\n]*/yolo/(?:files/[0-9-]{10}|[0-9a-f-]{36}/attachments)/[\w.-]+\)", r"[\1]", text)
     return " ".join(text.split())[:100]
 
 
@@ -987,14 +1003,25 @@ def is_running(runtime, identifier):
 
 def find_session_pane(runtime, identifier, address):
     reader, root = next((reader, root) for reader, root in session_sources() if reader.__name__ == runtime)
-    identify = {"codex": codex_live_id, "claude": claude_live_id, "antigravity": antigravity_live_id,
-                "copilot": copilot_live_id, "pi": pi_live_id}[reader.__name__]
+    identify = LIVE_IDS[reader.__name__]
     root = root.expanduser().resolve()
     for pane in tmux_panes().get(runtime, ()):
         if pane.address == address:
             live_id = identify(root, pane)
             if isinstance(live_id, str) and live_id.lower() == identifier:
                 return pane
+    return None
+
+
+def session_id_at_pane(address):
+    """ID of the session now running in the pane, or None."""
+    panes = tmux_panes()
+    for reader, root in session_sources():
+        for pane in panes.get(reader.__name__, ()):
+            if pane.address == address:
+                live_id = LIVE_IDS[reader.__name__](root.expanduser().resolve(), pane)
+                if isinstance(live_id, str) and re.fullmatch(UUID, live_id, re.I):
+                    return live_id.lower()
     return None
 
 

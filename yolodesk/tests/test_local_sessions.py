@@ -24,6 +24,7 @@ class PreviewWindowSizeTests(unittest.TestCase):
             return ""
 
         with (sizes, patch.object(yolodesk_agent, "active_tmux_target", return_value="%1"),
+              patch.object(local_sessions, "session_id_at_pane", return_value=None),
               patch.object(yolodesk_agent, "preview_tmux", side_effect=tmux),
               patch.object(yolodesk_agent.time, "sleep", side_effect=lambda delay: events.append(delay))):
             yolodesk_agent.capture_tmux_pane("123:%1", yolodesk_agent.PreviewWindowSizes(),
