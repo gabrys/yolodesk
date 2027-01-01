@@ -73,7 +73,7 @@ def collect_usage():
     measured_at = time.time()
     data = ai_usage.usage_data(use_history=False)
     return {"usage_measured_at": measured_at, "providers": data["providers"],
-            "openrouter_models": openrouter_models()}
+            "openrouter_models": openrouter_models(), "runtime_models": runtime_models()}
 
 
 def build_report(usage):
@@ -744,6 +744,11 @@ ACP_TIMEOUT_SECONDS = 30
 def start_antigravity_session(executable, cwd):
     """ID of a new, empty conversation. agy picks the ID itself, and only its ACP server tells it
     without running a prompt; `agy --conversation` then opens the conversation."""
+    return new_antigravity_session(executable, cwd)["sessionId"]
+
+
+def new_antigravity_session(executable, cwd):
+    """The answer of agy's ACP server to session/new: the ID of an empty conversation and the models."""
     proc = subprocess.Popen([executable, "acp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
     watchdog = threading.Timer(ACP_TIMEOUT_SECONDS, proc.kill)
@@ -761,7 +766,7 @@ def start_antigravity_session(executable, cwd):
             raise ValueError("Antigravity did not return a valid session ID.")
         proc.stdin.close()
         proc.wait()  # it may still be saving the conversation
-        return session_id.lower()
+        return {**response, "sessionId": session_id.lower()}
     except OSError as exc:
         raise ValueError(f"Antigravity did not start a session: {exc}") from exc
     finally:
@@ -790,6 +795,52 @@ def acp_response(stream, request_id):
         result = message.get("result")
         return result if isinstance(result, dict) else {}
     raise ValueError("Antigravity did not start a session: its ACP server stopped or took too long.")
+
+
+def delete_antigravity_session(executable, identifier):
+    try:
+        subprocess.run([executable, "conversations", "clean", "--yes", identifier],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.warning("Could not delete the Antigravity session %s: %s", identifier, exc)
+
+
+ANTIGRAVITY_MODELS_SECONDS = 60 * 60
+ANTIGRAVITY_MODELS_RETRY_SECONDS = 5 * 60
+_antigravity_models = {"next": 0.0, "models": []}
+
+
+def list_antigravity_models(executable):
+    """IDs of the models that the account can use, as `agy --model` takes them."""
+    with tempfile.TemporaryDirectory(prefix=local_sessions.PING_DIR_PREFIX) as cwd:
+        response = new_antigravity_session(executable, cwd)
+    delete_antigravity_session(executable, response["sessionId"])  # agy saves even an empty one
+    models = response.get("models")
+    available = models.get("availableModels") if isinstance(models, dict) else None
+    identifiers = [model.get("modelId") if isinstance(model, dict) else None
+                   for model in (available if isinstance(available, list) else [])]
+    if not identifiers or not all(isinstance(model, str) for model in identifiers):
+        raise ValueError("its ACP server did not list any.")
+    return identifiers
+
+
+def runtime_models():
+    """Models of the runtimes that list them. Without a list, for example when agy is signed
+    out, Yolodesk guesses from the usage limits which models the plan offers."""
+    executable = runtime_executable("antigravity")
+    if not executable:
+        return {}
+    now = time.monotonic()
+    if now >= _antigravity_models["next"]:
+        try:
+            models = list_antigravity_models(executable)
+        except (OSError, ValueError) as exc:
+            logging.warning("Could not list Antigravity models: %s", exc)
+            models = []
+        wait = ANTIGRAVITY_MODELS_SECONDS if models else ANTIGRAVITY_MODELS_RETRY_SECONDS
+        _antigravity_models.update(models=models, next=now + wait)
+    models = _antigravity_models["models"]
+    return {"antigravity": models} if models else {}
 
 
 COPILOT_AAP_HOOK = "yolodesk-aap.json"
@@ -1277,10 +1328,7 @@ def ping_agent(runtime, model):
         except (ValueError, AttributeError):
             conv_id = None
         if isinstance(conv_id, str) and re.fullmatch(local_sessions.UUID, conv_id, re.I):
-            subprocess.run(
-                [binary, "conversations", "clean", "--yes", conv_id],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
-            )
+            delete_antigravity_session(binary, conv_id)
     if proc.returncode != 0:
         logging.warning("Ping %s (%s) failed: %s", runtime, model, (proc.stderr or proc.stdout).strip()[:200])
         return False

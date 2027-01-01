@@ -160,13 +160,17 @@ def quota_used(data: dict[str, Any] | None, provider: str, model: str | None) ->
 def model_offered(data: dict[str, Any] | None, provider: str, model: str | None) -> bool | None:
     """Whether the provider's plan offers `model`; None when unknown.
 
-    A provider that reported quota groups but none covering the model does not
-    offer it: free Antigravity lists only its single Gemini model, so Claude on
-    agy fails there.
+    The agent lists the models of some CLIs. Without a list, a provider that
+    reported quota groups but none covering the model does not offer it. Free
+    Antigravity, for example, has no Claude. Same rule as agentPresetUsage() in the UI.
     """
     entry = ((data or {}).get("providers") or {}).get(provider) or {}
     groups = entry.get("groups") or []
-    if not model or entry.get("error") or not groups:
+    if not model or entry.get("error"):
+        return None
+    if entry.get("models"):
+        return model in entry["models"]
+    if not groups:
         return None
     return bool(groups_for_model(groups, model))
 

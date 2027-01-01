@@ -157,9 +157,9 @@ function runtimeInstalled(runtime) {
 
 // Usage of an agent preset from the groups its model draws on: the worst pace score
 // and, when a window is used up, the latest reset among the used-up ones.
-// null without usage data for its provider. `unavailable` when the provider lists
-// quota groups but none for the preset's model: its plan does not offer the model
-// (Claude on free Antigravity).
+// null without usage data for its provider. `unavailable` when the plan does not offer the
+// preset's model (Claude on free Antigravity): the agent's list of models lacks it or,
+// without a list, no quota group covers it.
 function agentPresetAvailable(name) {
   const preset = AGENT_PRESETS[name];
   const providers = usage && usage.data && usage.data.providers;
@@ -177,7 +177,8 @@ function agentPresetUsage(name) {
   const p = preset && usage && usage.data && usage.data.providers && usage.data.providers[preset.provider];
   if (!p || p.error) return null;
   const groups = groupsForModel(p.groups || [], preset.model);
-  if (preset.model && (p.groups || []).length && !groups.length) {
+  const offered = p.models ? p.models.includes(preset.model) : !p.groups?.length || groups.length > 0;
+  if (preset.model && !offered) {
     return { score: null, exhausted: true, unavailable: true, reset: null };
   }
   let score = null, exhausted = false, reset = null;

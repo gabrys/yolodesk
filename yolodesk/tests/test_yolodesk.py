@@ -1625,6 +1625,10 @@ class YolodeskTest(unittest.TestCase):
         self.assertTrue(model_offered(free, "agy", "gemini-4-hydrogen-low"))
         self.assertFalse(model_offered(free, "agy", "gemini-4-neon-low"))
         self.assertFalse(model_offered(free, "agy", "claude-sonnet-5-5-medium"))
+        # The CLI's own list of models is exact, so it goes before the groups.
+        free["providers"]["agy"]["models"] = ["gemini-4-hydrogen-low", "claude-sonnet-5-5-medium"]
+        self.assertTrue(model_offered(free, "agy", "claude-sonnet-5-5-medium"))
+        self.assertFalse(model_offered(free, "agy", "gemini-4-hydrogen-medium"))
         # Groups from an agent too old to list models count as provider-wide.
         old = [{"name": "Gemini Models"}, {"name": "Claude and GPT models"}]
         self.assertEqual(groups_for_model(old, "gemini-4-hydrogen-medium"), old)

@@ -302,6 +302,13 @@ class UsageCache:
                 or any(not isinstance(model, str) or len(model) > 100
                        or not re.fullmatch(OPENROUTER_MODEL_PATTERN, model) for model in openrouter_models)):
             raise ValueError("Invalid OpenRouter models")
+        runtime_models = data.get("runtime_models", {})
+        if not isinstance(runtime_models, dict) or any(
+            runtime not in SESSION_RUNTIMES or not isinstance(models, list) or not 0 < len(models) <= 200
+            or any(not isinstance(model, str) or not re.fullmatch(MODEL_PATTERN, model) for model in models)
+            for runtime, models in runtime_models.items()
+        ):
+            raise ValueError("Invalid runtime models")
         runtimes = data.get("runtimes")
         if not isinstance(runtimes, list) or any(runtime not in SESSION_RUNTIMES for runtime in runtimes):
             raise ValueError("Invalid runtimes")
@@ -331,6 +338,7 @@ class UsageCache:
             host_state: dict[str, Any] = {
                 "measured_at": measured_at, "usage_measured_at": usage_measured_at, "providers": records,
                 "local_models": local_models, "runtimes": runtimes, "openrouter_models": openrouter_models,
+                "runtime_models": runtime_models,
             }
             if sessions is not None:
                 host_state["sessions"] = [
@@ -525,6 +533,19 @@ class UsageCache:
             windows.append(window)
         return {**group, "windows": windows}
 
+    @staticmethod
+    def _models_by_runtime(active: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Models the active hosts can use in each runtime. A runtime is left out when a host
+        that has it did not list its models, as they are then unknown."""
+        listed: dict[str, list[list[str] | None]] = {}
+        for host_state in active:
+            for runtime in host_state["runtimes"]:
+                listed.setdefault(runtime, []).append(host_state.get("runtime_models", {}).get(runtime))
+        return {
+            runtime: sorted({model for models in lists for model in models})
+            for runtime, lists in listed.items() if all(lists)
+        }
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             records = self._state["providers"]
@@ -538,6 +559,7 @@ class UsageCache:
         # None: no host is active, so what is installed is not known.
         runtimes = sorted({runtime for host_state in active for runtime in host_state["runtimes"]}) if active else None
         provider_runtimes = {provider: runtime for provider, runtime, _ in AGENT_PRESETS.values()}
+        models_by_runtime = self._models_by_runtime(active)
         providers = {}
         newest = 0
         for key, record in records.items():
@@ -551,6 +573,9 @@ class UsageCache:
                 if self.history is not None:
                     groups = [self._with_history(key, group) for group in groups]
                 providers[key] = {"name": provider["name"], "groups": groups, "error": None}
+                models = models_by_runtime.get(provider_runtimes.get(key))
+                if models:
+                    providers[key]["models"] = models
             else:
                 providers[key] = {
                     "name": record["name"],

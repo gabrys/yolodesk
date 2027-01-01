@@ -900,6 +900,41 @@ for line in sys.stdin:
             with patch.object(yolodesk_agent, "ACP_TIMEOUT_SECONDS", 0.5), self.assertRaisesRegex(ValueError, "too long"):
                 start("time.sleep(30)")
 
+    def test_antigravity_models_are_listed_once_an_hour_without_leaving_a_session(self):
+        identifier = "66666666-6666-4666-8666-666666666666"
+        answer = {"sessionId": identifier, "models": {"availableModels": [{"modelId": "gemini-low"}, {"modelId": "b"}]}}
+        now = [1000.0]
+        with (
+            patch.dict(yolodesk_agent._antigravity_models, {"next": 0.0, "models": []}),
+            patch.object(yolodesk_agent, "runtime_executable", return_value="/usr/bin/agy") as executable,
+            patch.object(yolodesk_agent.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(yolodesk_agent, "new_antigravity_session", return_value=answer) as new_session,
+            patch.object(yolodesk_agent.subprocess, "run") as run,
+        ):
+            for _ in range(2):
+                self.assertEqual(yolodesk_agent.runtime_models(), {"antigravity": ["gemini-low", "b"]})
+            self.assertEqual(new_session.call_count, 1)
+            self.assertEqual([call.args[0] for call in run.call_args_list],
+                             [["/usr/bin/agy", "conversations", "clean", "--yes", identifier]])
+            # Its empty session stays off the list even if it cannot be deleted.
+            self.assertTrue(local_sessions.is_review_path(new_session.call_args.args[1]))
+            run.side_effect = OSError("broken")
+            now[0] += yolodesk_agent.ANTIGRAVITY_MODELS_SECONDS
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(yolodesk_agent.runtime_models(), {"antigravity": ["gemini-low", "b"]})
+            # No list: unknown again, and asked again sooner.
+            for bad in ({}, {"models": None}, {"models": {"availableModels": [{}]}}, ValueError("signed out")):
+                now[0] += yolodesk_agent.ANTIGRAVITY_MODELS_SECONDS
+                new_session.side_effect = [bad if isinstance(bad, Exception) else {"sessionId": identifier, **bad}]
+                with self.subTest(bad=bad), self.assertLogs(level="WARNING"):
+                    self.assertEqual(yolodesk_agent.runtime_models(), {})
+            now[0] += yolodesk_agent.ANTIGRAVITY_MODELS_RETRY_SECONDS
+            new_session.side_effect = None
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(yolodesk_agent.runtime_models(), {"antigravity": ["gemini-low", "b"]})
+            executable.return_value = None
+            self.assertEqual(yolodesk_agent.runtime_models(), {})
+
     def test_session_metadata_reads_persisted_file_only(self):
         with TemporaryDirectory(prefix="yolodesk-state-") as state_home:
             with patch.object(local_sessions, "WORKSPACE_ROOT", Path(state_home) / "yolo"):

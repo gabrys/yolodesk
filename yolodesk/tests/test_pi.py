@@ -252,6 +252,50 @@ class LocalModelAvailabilityTests(PiTestCase):
             with self.assertRaisesRegex(ValueError, "Invalid runtimes"):
                 report("vm", runtimes=bad)
 
+    def test_server_passes_on_the_models_of_a_runtime_when_all_its_hosts_list_them(self):
+        now = [1000.0]
+        cache = UsageCache(clock=lambda: now[0])
+
+        def models(hostname, runtimes, **fields):
+            now[0] += 1
+            agy = {"name": "agy", "error": None, "groups": [{"name": "Gemini", "windows": []}]}
+            cache.ingest({"hostname": hostname, "measured_at": now[0], "usage_measured_at": now[0],
+                          "providers": {"agy": agy}, "local_models": [], "runtimes": runtimes, **fields})
+            return cache.snapshot()["data"]["providers"]["agy"].get("models")
+
+        self.assertIsNone(models("vm", ["antigravity"]))
+        self.assertEqual(models("vm", ["antigravity"], runtime_models={"antigravity": ["b", "a"]}), ["a", "b"])
+        self.assertEqual(models("laptop", ["codex"]), ["a", "b"])
+        self.assertIsNone(models("laptop", ["antigravity"]))
+        self.assertEqual(models("laptop", ["antigravity"], runtime_models={"antigravity": ["c"]}), ["a", "b", "c"])
+        for bad in (None, [], {"other": ["a"]}, {"antigravity": []}, {"antigravity": "a"}, {"antigravity": ["a b"]}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Invalid runtime models"):
+                models("vm", ["antigravity"], runtime_models=bad)
+
+    def test_launcher_marks_presets_whose_model_is_not_offered(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        source = UI_HTML[UI_HTML.index("function agentPresetUsage("):UI_HTML.index("function usagePaceClass(")]
+        script = f"""const AGENT_PRESETS = {ui_agent_presets_json()};
+let usage = null;
+let covering = [];
+const groupsForModel = () => covering;
+{source}
+const group = {{windows: []}};
+const seen = [];
+for (const [models, groups, covers] of [
+  [["gemini-4-hydrogen-medium"], [group], []], [["other"], [group], [group]], [undefined, [group], []],
+  [undefined, [group], [group]], [undefined, [], []]]) {{
+  covering = covers;
+  usage = {{data: {{providers: {{agy: {{models, groups}}}}}}}};
+  seen.push(Boolean(agentPresetUsage("gemini").unavailable));
+}}
+console.log(JSON.stringify(seen));"""
+        result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [False, True, True, False, False])
+
     def test_launcher_shows_only_available_presets(self):
         node = shutil.which("node")
         if not node:

@@ -136,6 +136,10 @@ Every 30 minutes the agent also sends a one-line prompt to Claude Code (Haiku),
 and to Antigravity when one of its limit windows has not started yet. This
 starts the time window of the limit and uses a small part of it.
 
+Once an hour the agent asks Antigravity, over ACP (Agent Client Protocol), which models
+the account can use. Yolodesk then does not offer sessions with other models or pick them as
+reviewers. This uses no quota.
+
 ## Script reviews
 
 Yolodesk picks a reviewer based on which agent wrote the script and how much of

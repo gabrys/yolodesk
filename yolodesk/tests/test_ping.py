@@ -31,7 +31,7 @@ class UsagePingTests(unittest.TestCase):
         calls = []
         conv_id = "11111111-2222-3333-4444-555555555555"
 
-        def fake_run(cmd, *, cwd=None, stdin=None, text=None, capture_output=None, timeout=None):
+        def fake_run(cmd, *, cwd=None, stdin=None, text=None, capture_output=None, timeout=None, check=False):
             calls.append((cmd, cwd, stdin))
             if cmd[0] == "/usr/bin/agy" and "--print" in cmd:
                 return subprocess.CompletedProcess(
