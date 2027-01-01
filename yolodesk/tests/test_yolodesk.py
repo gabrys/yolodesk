@@ -2833,6 +2833,25 @@ class YolodeskTest(unittest.TestCase):
             ("git -C /g worktree remove /y", "ask-deny"), ("git -C /g worktree remove --force /w/r", "ask-deny"),
             ("git -C /other worktree remove /w/r", "ask-deny"),
             ("git -C /w/r worktree remove --force /w/r", "ask-deny"), ("git -C /w/r worktree remove /w/r --force", "ask-deny"),
+            # Changes to what all worktrees share.
+            *((f"git -C /w/r {c}", "ask-deny") for c in (
+                "tag v1", "tag -d v1", "remote add x y", "remote set-url origin x", "update-ref -d refs/heads/x",
+                "switch -C main", "switch --force-create main", "checkout -B main", "worktree prune", "gc",
+                "reflog expire --all", "reflog delete x", "branch -a -D x", "branch x", "config a.b c")),
+            *((f"git -C /w/r {c}", "ask-allow") for c in ("switch -c x", "checkout -b x", "ls-remote origin")),
+            # Reading is fine in every repository.
+            *((f"git -C {d} {c}", "allow") for d in ("/w/r", "/g", "/other") for c in (
+                "branch -a", "branch -r", "branch -v", "branch -vv", "branch --list x", "tag -l", "tag --list v1", "remote -v",
+                "config --get a.b", "config --get-all a.b", "config --list", "cat-file -p HEAD", "show-ref",
+                "rev-list HEAD", "reflog", "reflog show main", "stash show -p")),
+            *((f"git -C {d} {c} --output=x", "ask-deny") for d in ("/w/r", "/g") for c in (
+                "rev-list HEAD", "reflog show", "stash show")),
+            *((f"git -C /w/r {c}", "allow") for c in ("branch", "tag", "remote")),
+            ("git -C /g reflog expire --all", "ask-deny"), ("git -C /g tag -d v1", "ask-deny"),
+            ("git -C /g ls-remote origin", "ask-allow"), ("git -C /other ls-remote origin", "ask-deny"),
+            *((f"git -C /w/r {c} {f} x", "allow") for c in ("add", "rm", "mv") for f in ("-f", "--force")),
+            ("git -C /g rm --force x", "ask-deny"),
+            ("git -C /w/r merge --ff-only x", "allow"), ("git -C /w/r merge x", "ask-allow"),
             ("git -C /w/r -c core.editor=true rebase --continue", "allow"),
             ("git -C /w/r -c core.editor=id rebase --continue", "ask-deny"),
             ("git -C /w/r -c core.editor=true commit", "ask-deny"),
