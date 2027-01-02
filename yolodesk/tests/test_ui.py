@@ -1398,13 +1398,15 @@ class UiTest(unittest.TestCase):
         self.assertTrue(self.browser.evaluate("document.querySelector('[data-step=\"-1\"]').disabled"))
         place = ("(r => [r.x, r.y])(document.querySelector('.attachment-steps [data-step=\"1\"]')"
                  ".getBoundingClientRect())")
-        before = self.browser.evaluate(place)
+        before = None
         for name in [*names[1:], names[-1]]:
             for kind in ("keyDown", "keyUp"):
                 self.browser.call("Input.dispatchKeyEvent", type=kind, key="ArrowRight", code="ArrowRight",
                                   windowsVirtualKeyCode=39)
             self.assertEqual(self.browser.evaluate(title), name)
-            self.assertEqual(self.browser.evaluate(place), before)
+            if not name.endswith(".svg"):  # the dialog of an image fits the image
+                before = before or self.browser.evaluate(place)
+                self.assertEqual(self.browser.evaluate(place), before)
         self.assertEqual(self.browser.evaluate("document.activeElement.dataset.step"), "-1")
         self.browser.click("#attachments-dialog .attachments-back", "‹")
         self.assertEqual(shown("querySelector('.attachment-tile img')?.naturalWidth"), 40)
@@ -1435,6 +1437,44 @@ class UiTest(unittest.TestCase):
         click(2, 3)  # not an attachment of this session
         time.sleep(0.5)
         self.assertTrue(self.browser.evaluate(f"!{body}"))
+
+    def test_image_preview_fits_the_image(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof openAttachment === 'function' && "
+                                               "Boolean(document.getElementById('attachments-dialog'))"),
+                 timeout=10, what="the page")
+        self.browser.evaluate("""(() => {
+          const sizes = { 'small.svg': [40, 30], 'square.svg': [800, 800], 'tall.svg': [300, 3000] };
+          selectedSession = { attachments: { session_id: 's', hostname: 'vm', files:
+            Object.keys(sizes).map(name => ({ name, size: 1, modified: 1 })) } };
+          window.fetchAttachment = async (_, name) => new Blob([`<svg xmlns="http://www.w3.org/2000/svg"
+            width="${sizes[name][0]}" height="${sizes[name][1]}"><rect width="100%" height="100%"/></svg>`],
+            { type: 'image/svg+xml' });
+        })()""")
+        layouts = {}
+        for name in ("small.svg", "square.svg", "tall.svg", "small.svg"):
+            self.browser.evaluate(f"void openAttachment('{name}')")
+            layouts[name] = wait_for(lambda: self.browser.evaluate("""(() => {
+              const dialog = document.getElementById('attachments-dialog');
+              const body = dialog.querySelector('.attachment-body');
+              const image = body.querySelector('img');
+              if (!image?.naturalWidth || body.style.minHeight) return null;
+              const [d, b, i] = [dialog, body, image].map(element => element.getBoundingClientRect());
+              return { dialog: d.height, body: b.height, image: i.height, width: i.width, bodyWidth: b.width,
+                       above: i.top - b.top, below: b.bottom - i.bottom, left: i.left - b.left, right: b.right - i.right,
+                       scrolls: body.scrollHeight > body.clientHeight, window: innerHeight };
+            })()"""), timeout=10, what=name)
+        small, square, tall = (layouts[name] for name in ("small.svg", "square.svg", "tall.svg"))
+        self.assertEqual(small["dialog"], 360)
+        self.assertEqual((small["width"], small["image"]), (40, 30))
+        self.assertAlmostEqual(small["above"], small["below"], delta=1)
+        self.assertGreater(small["above"], 50)
+        self.assertAlmostEqual(small["left"], small["right"], delta=1)
+        self.assertAlmostEqual(square["width"], square["bodyWidth"], delta=1)
+        self.assertAlmostEqual(square["image"], square["body"], delta=1)
+        self.assertTrue(360 < square["dialog"] < square["window"] - 32, square)
+        self.assertEqual(tall["dialog"], tall["window"] - 32)
+        self.assertEqual((tall["above"], tall["image"], tall["scrolls"]), (0, 3000, True))
 
     def test_files_can_be_added_to_a_new_session_of_any_agent(self) -> None:
         self.hub.projects.add_project("Demo", [], 1, None)

@@ -97,9 +97,10 @@ function closeAttachments() {
   attachmentImages.clear();
 }
 
-function showAttachmentDialog(title, body, { actions = '', tools = '', gallery = false, preview = false } = {}) {
+function showAttachmentDialog(title, body, { actions = '', tools = '', gallery = false, preview = false, image = false } = {}) {
   const dialog = document.getElementById('attachments-dialog');
   dialog.classList.toggle('attachments-preview', preview);
+  dialog.classList.toggle('attachments-image', image);
   dialog.classList.toggle('attachments-gallery', gallery);
   dialog.innerHTML = `
     <div class="attachments-head">
@@ -207,12 +208,18 @@ async function openAttachment(name) {
   if (!attachments) return;
   endAttachmentView();
   const view = attachmentView = { controller: new AbortController(), url: null, name };
+  const isImage = ATTACHMENT_IMAGE.test(name);
+  const previousHeight = document.querySelector('#attachments-dialog[open].attachments-preview .attachment-body')?.offsetHeight;
   const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`, {
     preview: true,
+    image: isImage,
     actions: renderAttachmentSteps(name),
   });
   const body = dialog.querySelector('.attachment-body');
+  // Keeps the height of the previous file until the image loads, so that the dialog does not flicker.
+  if (isImage && previousHeight) body.style.minHeight = previousHeight + 'px';
   const showText = (tag, className, text) => {
+    body.style.minHeight = '';
     const element = document.createElement(tag);
     element.className = className;
     element.textContent = text;
@@ -232,6 +239,7 @@ async function openAttachment(name) {
       // An image element never runs the scripts of an SVG.
       const image = document.createElement('img');
       image.alt = name;
+      image.onload = () => { body.style.minHeight = ''; };
       image.onerror = () => showText('p', 'dialog-error', 'This image cannot be displayed.');
       image.src = view.url;
       body.replaceChildren(image);

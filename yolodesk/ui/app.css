@@ -1076,10 +1076,14 @@
   #attachments-dialog { width: fit-content; min-width: min(320px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
   #session-attachments { gap: 5px; }
   #attachments-dialog.attachments-gallery { width: min(760px, calc(100vw - 32px)); }
-  /* The same size for every file, so that the previous and next buttons stay in place. */
+  /* The same size for every file but images, so that the previous and next buttons stay in place. */
   #attachments-dialog.attachments-preview { width: min(1100px, calc(100vw - 32px)); height: calc(100dvh - 32px); flex-direction: column; }
   #attachments-dialog.attachments-preview[open] { display: flex; }
   .attachments-preview .attachment-body { flex: 1; min-height: 0; overflow-y: auto; }
+  /* As high as the image, which is centered in a dialog of the minimum height. */
+  #attachments-dialog.attachments-image { height: fit-content; min-height: min(360px, calc(100dvh - 32px)); }
+  .attachments-image .attachment-body { display: flex; }
+  .attachments-image .attachment-body img { flex: none; margin: auto; }
   .attachment-steps { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .attachment-steps button { min-width: 44px; font-size: 18px; line-height: 1; }
   .attachments-head {
