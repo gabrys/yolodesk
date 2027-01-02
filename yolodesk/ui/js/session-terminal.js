@@ -414,53 +414,24 @@ const promptResizeObserver = new ResizeObserver(entries => requestAnimationFrame
   for (const { target } of entries) if (target.isConnected) resizeSessionInput(target);
 }));
 
-// Fits the height to the text. The stylesheet's right padding keeps every line clear of the buttons in
-// the bottom right corner; longer text takes the full width instead, with room for them only at the end.
+// One line stays beside the buttons. Longer text gets the full width, and the buttons go below it.
 function resizeSessionInput(field) {
-  // Back to the stylesheet's padding, which also fits an empty field: its placeholder has other buttons.
-  field.style.paddingRight = field.style.paddingBottom = '';
-  if (!field.value) {
-    field.style.height = '';
-    return;
-  }
   // A hidden field has no width to wrap at; the observer calls again once it is shown.
-  // The old height stays until the new one is known: without it the frame would lose its scroll position.
-  if (!field.offsetWidth) return;
-  const style = getComputedStyle(field);
-  const px = name => parseFloat(style[name]);
-  const fullWidth = field.offsetWidth - 2 * px('paddingLeft');
-  const buttonsWidth = px('paddingRight') - px('paddingLeft');
-
-  // A textarea does not tell where its last line ends, so a copy of the text is measured.
-  const copy = document.createElement('div');
-  copy.style.cssText = 'position: absolute; visibility: hidden; white-space: pre-wrap; overflow-wrap: break-word;';
-  for (const name of ['font', 'lineHeight', 'letterSpacing', 'tabSize']) copy.style[name] = style[name];
-  const end = document.createElement('span');
-  end.style.display = 'inline-block';
-  copy.append(field.value, end);
-  const textHeight = (width, endWidth) => {
-    copy.style.width = width + 'px';
-    end.style.width = endWidth + 'px';
-    return copy.getBoundingClientRect().height;
-  };
-  document.body.append(copy);
-  const narrow = textHeight(fullWidth - buttonsWidth, 0);
-  const wide = textHeight(fullWidth, 0);
-  const buttonsFit = textHeight(fullWidth, buttonsWidth) === wide;
-  copy.remove();
-
-  let height = narrow + px('paddingTop') + px('paddingBottom');
-  if (narrow > 1.5 * px('lineHeight')) {
-    // The buttons are taller than a line: 12px keeps them off the line above, 32px puts them below the text.
-    const paddingBottom = buttonsFit ? 12 : 32;
-    height = wide + px('paddingTop') + paddingBottom;
-    field.style.paddingRight = style.paddingLeft;
-    field.style.paddingBottom = paddingBottom + 'px';
+  if (field.value && !field.offsetWidth) return;
+  const editor = field.parentElement;
+  // Keeps everything around the editor in place, with its scroll position, while the text is measured.
+  editor.style.height = editor.offsetHeight + 'px';
+  editor.classList.remove('multiline');
+  field.style.height = '';
+  // A scrollbar would take some of the width.
+  field.style.overflow = 'hidden';
+  if (field.value && field.scrollHeight > field.clientHeight) {
+    editor.classList.add('multiline');
+    const borders = field.offsetHeight - field.clientHeight;
+    field.style.height = field.scrollHeight + borders + 'px';
   }
-  field.style.height = height + 'px';
-  // The browser scrolls only as far as the cursor; at the end of the text, show the buttons too.
-  if (field.selectionEnd === field.value.length) {
-    const frame = field.closest('.prompt-scroll');
-    frame.scrollTop = frame.scrollHeight;
-  }
+  field.style.overflow = '';
+  editor.style.height = '';
+  // The browser does not scroll to a line added by handleSessionPromptKey().
+  if (field.selectionEnd === field.value.length) field.scrollTop = field.scrollHeight;
 }

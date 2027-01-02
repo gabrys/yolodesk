@@ -915,50 +915,46 @@ class UiTest(unittest.TestCase):
         self.browser.call("Input.insertText", text="two")
         self.assertEqual(self.browser.evaluate("document.getElementById('session-input').value"), "one\ntwo")
         self.assertEqual(self.browser.evaluate("sent.length"), 0)
-        # The file button and the send button are side by side in the corner.
-        self.assertTrue(self.browser.evaluate("""(() => {
-            const [file, send] = [".session-file-btn", ".session-send-btn"]
-                .map(name => document.querySelector(".session-input " + name).getBoundingClientRect());
-            const box = document.getElementById("session-input").getBoundingClientRect();
-            return file.right <= send.left && send.right <= box.right
-                && file.top === send.top && send.top >= box.top && send.bottom <= box.bottom;
-        })()"""))
-        # Only a single line stays beside the buttons. Longer text takes the full width, and the buttons
-        # get a row of their own when its last line would reach them.
+        # A single line has the buttons beside it. Longer text, wrapped or with a line break, takes the
+        # full width and has them below its frame, also when it is long enough to scroll.
         layouts = self.browser.evaluate("""(() => {
             const field = document.getElementById("session-input");
-            const frame = field.closest(".prompt-scroll");
+            const editor = field.closest(".prompt-editor");
             const layout = text => {
                 field.value = text;
                 resizeSessionInput(field);
-                const style = getComputedStyle(field);
-                return [style.paddingRight, style.paddingBottom, field.offsetHeight,
-                    frame.scrollHeight > frame.clientHeight];
+                const [file, send] = [".session-file-btn", ".session-send-btn"]
+                    .map(name => editor.querySelector(name).getBoundingClientRect());
+                const box = field.getBoundingClientRect();
+                const outer = editor.getBoundingClientRect();
+                const sideBySide = file.right <= send.left && file.top === send.top
+                    && send.right <= outer.right && send.bottom <= outer.bottom;
+                const place = file.left >= box.right && send.top >= box.top && send.bottom <= box.bottom ? "beside"
+                    : file.top >= box.bottom && box.width === outer.width ? "below" : "overlapping";
+                return [sideBySide, place, field.scrollHeight > field.clientHeight, field.offsetHeight];
             };
-            let long = "one\\nx";
-            while (layout(long)[1] === "12px" && long.length < 1000) long += " x";
-            return [layout("one"), layout("one\\ntwo"), layout(long), layout(long + "\\ntwo"),
-                layout("one\\n".repeat(50) + "one")];
+            return ["one", "one\\ntwo", "x ".repeat(40), "one\\n".repeat(50) + "one", "one"].map(layout);
         })()""")
-        self.assertEqual(layouts, [
-            ["69px","8px", 36, False], ["8px", "12px", 60, False], ["8px", "32px", 80, False],
-            ["8px", "12px", 80, False], ["8px", "12px", 51 * 20 + 20, True]])
-        # The buttons scroll with a long text: in view while writing at its end, away from its start.
-        # Editing at the start keeps the scroll position.
+        self.assertEqual([layout[:3] for layout in layouts], [
+            [True, "beside", False], [True, "below", False], [True, "below", False],
+            [True, "below", True], [True, "beside", False]])
+        # Two lines with padding and border; a long text stops at the height limit.
+        self.assertEqual([layouts[i][3] for i in (0, 1, 4)], [36, 58, 36])
+        self.assertLessEqual(layouts[3][3], 218)
+        # Writing at the end of a long text keeps the end in view; editing at its start keeps the scroll position.
         self.assertEqual(self.browser.evaluate("""(() => {
             const field = document.getElementById("session-input");
-            const frame = field.closest(".prompt-scroll");
-            const inView = () => document.querySelector(".session-input .session-send-btn").getBoundingClientRect().bottom
-                <= frame.getBoundingClientRect().bottom;
-            const views = [inView()];
-            frame.scrollTop = 0;
+            field.value = "one\\n".repeat(50) + "one";
+            resizeSessionInput(field);
+            const atEnd = field.scrollTop + field.clientHeight >= field.scrollHeight - 1;
+            field.scrollTop = 40;
             field.setRangeText("x", 0, 0, "end");
             resizeSessionInput(field);
-            views.push(inView(), frame.scrollTop);
+            const kept = field.scrollTop;
             field.value = "one\\ntwo";
             resizeSessionInput(field);
-            return views;
-        })()"""), [True, False, 0])
+            return [atEnd, kept];
+        })()"""), [True, 40])
         box = self.browser.evaluate(
             f"(r => ({{ x: r.x + r.width / 2, y: r.y + r.height / 2 }}))({button}.getBoundingClientRect())")
         for event in ("mousePressed", "mouseReleased"):
