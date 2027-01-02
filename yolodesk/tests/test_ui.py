@@ -1113,7 +1113,7 @@ class UiTest(unittest.TestCase):
           const canvas = document.createElement('canvas');
           canvas.width = 3000; canvas.height = 30;
           canvas.getContext('2d').fillRect(0, 0, 9, 9);
-          canvas.toBlob(blob => addFile(field, new File([blob], 'x.png', { type: 'image/png' })));
+          canvas.toBlob(blob => addFiles(field, [new File([blob], 'x.png', { type: 'image/png' })]));
         })()""")
 
         def files(count):
@@ -1134,22 +1134,45 @@ class UiTest(unittest.TestCase):
             return send.width > 0 && file.right <= send.left && file.top === send.top;
         })()"""))
 
-        def add(content, name):
-            self.browser.evaluate("addFile(document.getElementById('new-session-prompt'),"
-                                  f" new File([{content!r}], {name!r}, {{ type: 'text/csv' }})); 0")
+        def add(*contents):
+            # Through the file picker of the button, which opens no dialog here.
+            self.browser.evaluate("""(contents => {
+                const click = HTMLInputElement.prototype.click;
+                HTMLInputElement.prototype.click = function () {
+                    if (!this.multiple) throw new Error('takes one file');
+                    const transfer = new DataTransfer();
+                    for (const [content, name] of contents) transfer.items.add(new File([content], name, { type: 'text/csv' }));
+                    this.files = transfer.files;
+                    this.onchange();
+                };
+                try {
+                    document.querySelector('.session-new-prompt-wrap .session-file-btn').click();
+                } finally {
+                    HTMLInputElement.prototype.click = click;
+                }
+            })(%s)""" % json.dumps(contents))
 
         # Any other file goes unchanged, after the image.
-        add("a,b", "Data 1.csv")
+        add(("a,b", "Data 1.csv"))
         _, data = files(2)
         self.assertEqual((data["kind"], data["name"]), ("file", "Data 1.csv"))
         (path,) = self.hub.rules.path.with_name("message-files").glob(f"*/{data['id']}-Data-1.csv")
         self.assertEqual(path.read_bytes(), b"a,b")
 
-        add("", "empty.csv")
+        add(("", "empty.csv"))
         wait_for(lambda: "The file is empty" in self.browser.evaluate(
             "document.getElementById('session-list-status').textContent"), timeout=15, what="the error")
         self.assertEqual(files(2), [image, data])
         self.assertFalse(self.browser.evaluate("document.getElementById('new-session-prompt').readOnly"))
+
+        # Several files at once: one that fails is named and the rest are added in order.
+        add(("c", "c.csv"), ("", "none.csv"), ("d", "d.csv"))
+        self.assertEqual([file["name"] for file in files(4)], ["x.png", "Data 1.csv", "c.csv", "d.csv"])
+        wait_for(lambda: "none.csv: The file is empty" in self.browser.evaluate(
+            "document.getElementById('session-list-status').textContent"), timeout=15, what="the named error")
+        for _ in range(2):
+            self.browser.evaluate("document.querySelector('#new-session-prompt-files li:last-child button').click()")
+        self.assertEqual(files(2), [image, data])
 
         # The draft survives a reload with its files, which can be removed.
         self.browser.open(f"{self.url}/sessions")

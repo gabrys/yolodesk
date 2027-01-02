@@ -19,8 +19,8 @@ function renderSendButton(label) {
 }
 
 function renderFileButton(fieldId) {
-  return `<button type="button" class="session-file-btn" data-field="${fieldId}" onclick="pickFile(this.dataset.field)"
-    title="Add a file" aria-label="Add a file">${ICON_ADD_FILE}</button>`;
+  return `<button type="button" class="session-file-btn" data-field="${fieldId}" onclick="pickFiles(this.dataset.field)"
+    title="Add files" aria-label="Add files">${ICON_ADD_FILE}</button>`;
 }
 
 function updateFileButtons() {
@@ -31,12 +31,11 @@ function updateFileButtons() {
   }
 }
 
-function pickFile(fieldId) {
+function pickFiles(fieldId) {
   const picker = document.createElement('input');
   picker.type = 'file';
-  picker.onchange = () => {
-    if (picker.files[0]) addFile(document.getElementById(fieldId), picker.files[0]);
-  };
+  picker.multiple = true;
+  picker.onchange = () => addFiles(document.getElementById(fieldId), [...picker.files]);
   picker.click();
 }
 
@@ -127,8 +126,25 @@ function promptTitle(prompt) {
   return prompt.replace(FILE_LIST, '').replace(FILE_LINK, '[$1]').trim().replace(/\s+/g, ' ').slice(0, 240);
 }
 
-async function addFile(field, file) {
-  if (!field || field.disabled || field.readOnly) return;
+// Returns the file as listed in a message.
+async function uploadFile(file) {
+  const image = await prepareImage(file);
+  const body = image || file;
+  if (!body.size) throw new Error('The file is empty.');
+  if (body.size > FILE_MAX_BYTES) throw new Error('The file is larger than 10 MB.');
+  const name = image ? file.name.replace(/\.[^.]*$/, '') + (image.type === 'image/png' ? '.png' : '.jpg') : file.name;
+  const response = await fetch('/api/ui/files?name=' + encodeURIComponent(name), {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
+  });
+  // A proxy may refuse a large body with a page of its own.
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `Could not upload the file (HTTP ${response.status}).`);
+  return { id: result.id, kind: image ? 'image' : 'file', name };
+}
+
+// Uploads one file at a time, in order; one that fails does not stop the rest.
+async function addFiles(field, files) {
+  if (!files.length || !field || field.disabled || field.readOnly) return;
   const showError = message => {
     if (field.id === 'new-session-prompt') {
       sessionActionError = message;
@@ -138,34 +154,25 @@ async function addFile(field, file) {
     }
   };
   showError('');
-  // Read-only also keeps the message from being sent without the file.
+  // Read-only also keeps the message from being sent without the files.
   field.readOnly = true;
   field.uploadingFile = true;
   updateFileButtons();
-  let error = '';
-  try {
-    const image = await prepareImage(file);
-    const body = image || file;
-    if (!body.size) throw new Error('The file is empty.');
-    if (body.size > FILE_MAX_BYTES) throw new Error('The file is larger than 10 MB.');
-    const name = image ? file.name.replace(/\.[^.]*$/, '') + (image.type === 'image/png' ? '.png' : '.jpg') : file.name;
-    const response = await fetch('/api/ui/files?name=' + encodeURIComponent(name), {
-      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body,
-    });
-    // A proxy may refuse a large body with a page of its own.
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || `Could not upload the file (HTTP ${response.status}).`);
-    if (field.isConnected) {
-      changeMessageFiles(field, [...(field.messageFiles || []), { id: result.id, kind: image ? 'image' : 'file', name }]);
+  const errors = [];
+  for (const file of files) {
+    try {
+      const added = await uploadFile(file);
+      if (field.isConnected) changeMessageFiles(field, [...(field.messageFiles || []), added]);
+    } catch (exc) {
+      errors.push(files.length > 1 ? `${file.name}: ${exc.message}` : exc.message);
     }
-  } catch (exc) {
-    error = exc.message;
+    if (!field.isConnected) break;
   }
   field.readOnly = false;
   field.uploadingFile = false;
   updateFileButtons();
   if (!field.isConnected) return;
-  if (error) showError(error);
+  if (errors.length) showError(errors.join(' '));
   field.focus({ preventScroll: true });
 }
 

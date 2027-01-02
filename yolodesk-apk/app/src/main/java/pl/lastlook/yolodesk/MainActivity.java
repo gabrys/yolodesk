@@ -2,6 +2,7 @@ package pl.lastlook.yolodesk;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -193,7 +194,11 @@ public class MainActivity extends Activity {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                 filePathCallback = callback;
                 try {
-                    startActivityForResult(params.createIntent(), FILE_CHOOSER_REQUEST);
+                    Intent intent = params.createIntent();
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
                 } catch (Exception e) {
                     filePathCallback = null;
                     return false;
@@ -325,10 +330,21 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- lifecycle
 
+    /** Several chosen files come as ClipData, which parseResult() may ignore. */
+    private static Uri[] chosenFiles(int resultCode, Intent data) {
+        ClipData clip = resultCode == RESULT_OK && data != null ? data.getClipData() : null;
+        if (clip == null || clip.getItemCount() == 0) {
+            return WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        }
+        Uri[] files = new Uri[clip.getItemCount()];
+        for (int i = 0; i < files.length; i++) files[i] = clip.getItemAt(i).getUri();
+        return files;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == FILE_CHOOSER_REQUEST && filePathCallback != null) {
-            filePathCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            filePathCallback.onReceiveValue(chosenFiles(resultCode, data));
             filePathCallback = null;
             return;
         }
