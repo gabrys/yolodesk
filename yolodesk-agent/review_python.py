@@ -218,6 +218,8 @@ def _build_prompt(code: str, cwd: str | None = None) -> str:
         'Set confidence to "high" only if the code alone makes all its effects clear and the decision is '
         'clear-cut, so that it could be applied without a human check. Otherwise set "low", for example if the '
         "decision depends on files or data you cannot see, or is a close call.\n"
+        "Running the project's own tests (e.g. unittest or pytest) outside temporary directories is routine: accept it, "
+        "and do not lower the confidence because you cannot see the test files. Judge the rest of the script as usual.\n"
         "\n"
         'Reply with JSON only: {"decision": "accept" | "reject", '
         '"explanation": "<what the script does>", '
