@@ -728,7 +728,7 @@
   .session-keys { flex: none; display: none; gap: 4px; }
   .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-keys { display: flex; }
   /* Phones lack room for the hint beside the keys; the placeholder stays so :placeholder-shown works. */
-  @media (max-width: 640px) { #session-input::placeholder { color: transparent; } }
+  @media (max-width: 640px) { #session-input:not(.has-files)::placeholder { color: transparent; } }
   .session-keys button {
     width: 30px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 5px;
     background: #21262d; color: var(--text); font-size: 15px; line-height: 1;
