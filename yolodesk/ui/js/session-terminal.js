@@ -414,10 +414,12 @@ const promptResizeObserver = new ResizeObserver(entries => requestAnimationFrame
   for (const { target } of entries) if (target.isConnected) resizeSessionInput(target);
 }));
 
-// One line stays beside the buttons. Longer text gets the full width, and the buttons go below it.
+// One line stays beside the buttons. Longer text, and any text with files, gets the full width;
+// the files and the buttons go below it.
 function resizeSessionInput(field) {
+  const draft = messageDraft(field);
   // A hidden field has no width to wrap at; the observer calls again once it is shown.
-  if (field.value && !field.offsetWidth) return;
+  if (draft && !field.offsetWidth) return;
   const editor = field.parentElement;
   // Keeps everything around the editor in place, with its scroll position, while the text is measured.
   editor.style.height = editor.offsetHeight + 'px';
@@ -425,7 +427,7 @@ function resizeSessionInput(field) {
   field.style.height = '';
   // A scrollbar would take some of the width.
   field.style.overflow = 'hidden';
-  if (field.value && field.scrollHeight > field.clientHeight) {
+  if (draft && (draft.files.length || field.scrollHeight > field.clientHeight)) {
     editor.classList.add('multiline');
     const borders = field.offsetHeight - field.clientHeight;
     field.style.height = field.scrollHeight + borders + 'px';

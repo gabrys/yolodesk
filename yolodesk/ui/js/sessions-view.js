@@ -17,12 +17,12 @@ function renderSessionsView(app) {
             <textarea id="new-session-prompt" class="session-prompt" name="prompt" aria-label="Initial prompt"
               placeholder="Initial prompt" maxlength="8000" rows="1" enterkeyhint="${PROMPT_ENTER_HINT}"
               onkeydown="handleSessionPromptKey(event)" oninput="handleNewSessionPromptInput(this)"></textarea>
+            ${renderMessageFiles('new-session-prompt')}
             ${renderFileButton('new-session-prompt')}
             ${renderSendButton('Create session')}
             <button id="new-session-create-btn" type="submit" class="session-create-btn"
               title="Create session" aria-label="Create session">${ICON_SEND}</button>
           </div>
-          ${renderMessageFiles('new-session-prompt')}
         </form>
         <output id="session-list-status" class="meta" role="status"></output>
         <div class="session-launch-controls">
@@ -183,6 +183,7 @@ function renderSessionsView(app) {
             placeholder="${SESSION_INPUT_PLACEHOLDER}"
             onkeydown="handleSessionPromptKey(event)" oninput="resizeSessionInput(this)"
             maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="${PROMPT_ENTER_HINT}" disabled></textarea>
+          ${renderMessageFiles('session-input')}
           ${renderFileButton('session-input')}
           ${renderSendButton('Send')}
           <div class="session-keys">
@@ -200,8 +201,7 @@ function renderSessionsView(app) {
             <button type="button" class="ghost" onclick="copySessionCopy(this)" title="Copy the selection, or everything when nothing is selected">Copy</button>
             <button type="button" class="ghost" onclick="toggleSessionCopyMode()" title="Leave copy mode">Done</button>
           </div>
-        </form>
-        ${renderMessageFiles('session-input')}`;
+        </form>`;
     updateFileButtons();
     promptResizeObserver.observe(document.getElementById('session-input'));
     const draft = takeSessionDraft(selectedSession);

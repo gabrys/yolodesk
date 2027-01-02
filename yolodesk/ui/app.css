@@ -720,7 +720,7 @@
   .session-live .xterm-viewport { overflow-y: hidden; }
   #session-live-done { display: none; }
   #session-terminal.live-mode .session-live { display: block; }
-  #session-terminal.live-mode :is(.session-preview, .session-input, .message-files, #session-preview-status) { display: none; }
+  #session-terminal.live-mode :is(.session-preview, .session-input, #session-preview-status) { display: none; }
   #session-terminal.live-mode .session-terminal-actions > :not(#session-live-done) { display: none; }
   #session-terminal.live-mode #session-live-done { display: inline-flex; }
   .session-copy-actions button { flex: 1; min-height: 38px; padding: 8px 12px; font-size: 15px; line-height: 20px; }
@@ -752,10 +752,10 @@
   .session-reopen-key:hover { background: #30363d; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-reopen-key { display: block; }
   #session-terminal.session-closed .session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-file-btn { display: none; }
-  /* A prompt of one line shares its frame with the buttons. In a longer one (see resizeSessionInput())
-     the frame is only around the text, and the buttons are in a row below it. */
+  /* A prompt of one line shares its frame with the buttons. In a longer one, or one with files (see
+     resizeSessionInput()), the frame is only around the text, and the files and buttons are in a row below it. */
   .prompt-editor { display: flex; align-items: center; justify-content: flex-end; padding-right: 4px; }
-  .prompt-editor.multiline { flex-wrap: wrap; row-gap: 4px; padding-right: 0; }
+  .prompt-editor.multiline { flex-wrap: wrap; align-items: flex-start; row-gap: 4px; padding-right: 0; }
   .prompt-editor:not(.multiline), .prompt-editor.multiline .session-prompt {
     border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
   }
@@ -774,13 +774,13 @@
   .session-send-btn svg, .session-create-btn svg { width: 21px; height: 21px; fill: currentColor; }
   .session-prompt:is(:not(:placeholder-shown), .has-files):enabled ~ .session-send-btn { display: inline-flex; }
   .session-prompt::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* Files of the unsent message, under its prompt. */
+  /* Files of the unsent message, under its prompt and beside the buttons. With a zero basis they would
+     still fit in the row of the prompt. */
   .message-files {
-    display: flex; flex: none; flex-wrap: wrap; gap: 6px; max-height: 30dvh; margin: 0; padding: 0;
+    display: flex; flex: 1 1 50%; min-width: 0; flex-wrap: wrap; gap: 6px; max-height: 30dvh; margin: 0; padding: 0;
     overflow-y: auto; list-style: none;
   }
-  .message-files[hidden], #session-terminal.copy-mode .message-files { display: none; }
-  .session-terminal-content > .message-files { padding: 0 6px 6px; }
+  .message-files[hidden] { display: none; }
   .message-files li {
     display: inline-flex; align-items: center; min-width: 0; max-width: 100%; padding-left: 8px;
     border: 1px solid var(--border); border-radius: 6px; background: #21262d; font-size: 12.5px;

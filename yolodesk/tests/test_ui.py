@@ -1046,10 +1046,14 @@ class UiTest(unittest.TestCase):
                                          { id: "abcdef0123", kind: "file", name: "b.txt" }]);
         })()""")
         self.assertEqual(self.browser.evaluate("listed()"), ["<b>.png", "b.txt"])
-        # The list is below the prompt.
-        self.assertTrue(self.browser.evaluate(
-            "document.getElementById('session-input-files').getBoundingClientRect().top"
-            " >= field().getBoundingClientRect().bottom"))
+        # The list is below the prompt, even one of a single line, and left of the buttons.
+        self.assertTrue(self.browser.evaluate("""(() => {
+            const [list, button] = ["#session-input-files", ".session-input .session-file-btn"]
+                .map(name => document.querySelector(name).getBoundingClientRect());
+            const bottom = field().getBoundingClientRect().bottom;
+            return list.top >= bottom && button.top >= bottom && list.width > 0 && list.right <= button.left
+                && button.top < list.bottom;
+        })()"""))
         # A long name is shortened in the middle, so that its pill fits the list.
         shown = self.browser.evaluate("""(() => {
             const files = field().messageFiles;
