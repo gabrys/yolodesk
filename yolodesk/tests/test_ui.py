@@ -102,9 +102,9 @@ class UiTest(unittest.TestCase):
                 .find(b => b.textContent === {json.dumps(label)}).click()""")
 
         cards(3, "all Log entries")
-        click("Bundled only")
+        click("Bundled")
         cards(1, "only the call decided by a bundled rule")
-        click("No bundled")
+        click("Non-bundled")
         cards(2, "the Log without bundled rules")
         click("AI high")
         cards(1, "high confidence only")
@@ -115,7 +115,7 @@ class UiTest(unittest.TestCase):
         self.browser.open(self.url + "/history")
         wait_for(lambda: self.browser.evaluate(
             "[...document.querySelectorAll('.filter-bar .sort-btn.active')].map(b => b.textContent)")
-            == ["All", "Manual", "AI low", "No bundled"], timeout=10, what="the saved filters")
+            == ["Any", "Manual", "AI low", "Non-bundled"], timeout=10, what="the saved filters")
         self.browser.evaluate("document.querySelector('.filter-clear').click()")
         cards(3, "the cleared filters")
         # Filters saved when this was a checkbox.

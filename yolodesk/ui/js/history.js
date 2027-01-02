@@ -1,12 +1,12 @@
 const HISTORY_FILTERS_STORAGE_KEY = 'yolodesk:history-filters';
 const HISTORY_STATUS_MODES = [
-  ['all', 'All', 'All statuses'],
+  ['all', 'Any', 'Any status'],
   ['approved', 'Approved', 'Approved requests'],
   ['denied', 'Denied', 'Denied requests'],
   ['other', 'Other', 'Expired or cancelled requests'],
 ];
 const HISTORY_SOURCE_MODES = [
-  ['all', 'All', 'All decision sources'],
+  ['all', 'Any', 'Any decision source'],
   ['non-rule', 'Non-rule', 'Exclude automatic rule and 12h matches'],
   ['lazy', 'Lazy', 'Auto-decided after 30s idle'],
   ['click', 'Manual', 'Decided manually by clicking'],
@@ -19,9 +19,9 @@ const HISTORY_CONFIDENCE_MODES = [
   ['low', 'AI low', 'The AI reviewer had low confidence in its verdict'],
 ];
 const HISTORY_BUNDLED_MODES = [
-  ['all', 'With bundled', 'Include requests decided only by rules shipped with Yolodesk'],
-  ['exclude', 'No bundled', 'Hide requests decided only by rules shipped with Yolodesk'],
-  ['only', 'Bundled only', 'Show just the requests decided only by rules shipped with Yolodesk'],
+  ['all', 'All', 'Include requests decided only by rules shipped with Yolodesk'],
+  ['only', 'Bundled', 'Show just the requests decided only by rules shipped with Yolodesk'],
+  ['exclude', 'Non-bundled', 'Hide requests decided only by rules shipped with Yolodesk'],
 ];
 
 function defaultHistoryFilters() {
