@@ -1242,6 +1242,36 @@ class YolodeskTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
+    def test_repos_used_by_projects_in_the_vm_cannot_be_removed(self) -> None:
+        vm_manager = mock.Mock()
+        vm = vm_manager.get.return_value
+        vm.hostname = "vm:default"
+        vm.get_repos.return_value = ["me/used", "me/elsewhere", "me/free"]
+        vm.repos_status.return_value = {"vm_ready": True, "repos": []}
+        self.hub.projects.add_project("Demo", ["Me/Used"], 1, "vm:default")
+        self.hub.projects.add_project("Laptop", ["me/elsewhere"], 2, "laptop")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.hub, vm_manager=vm_manager))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def put(repos):
+            return urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/ui/vm/repos",
+                data=json.dumps({"repos": repos}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PUT",
+            ), timeout=5.0)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            put(["me/elsewhere", "me/free"])
+        self.assertEqual(ctx.exception.code, 409)
+        self.assertEqual(json.load(ctx.exception)["error"], "Me/Used is used by the project Demo.")
+        vm.save_repos.assert_not_called()
+        with put(["me/used"]) as response:
+            self.assertEqual(response.status, 200)
+        vm.save_repos.assert_called_once_with(["me/used"])
+
     def test_vm_auth_is_pending_until_usage_is_measured(self) -> None:
         now = time.time()
         vm_manager = mock.Mock()

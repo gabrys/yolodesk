@@ -654,7 +654,7 @@ class UiTest(unittest.TestCase):
 
         def dialog(text: str) -> str:
             return wait_for(lambda: (now := self.browser.evaluate(
-                "(d => d?.open ? d.innerText : \"\")(document.getElementById(\"repo-push-dialog\"))"
+                "(d => d?.open ? d.innerText : \"\")(document.getElementById(\"repo-dialog\"))"
             )) and text in now and now, timeout=10, what=f"the dialog with {text!r}")
 
         shown = ["me/demo 2 commits ahead · 1 uncommitted Push… ×", "me/late clone failed↻ ×",
@@ -664,58 +664,51 @@ class UiTest(unittest.TestCase):
         text = dialog("Push to main")
         for part in ("Add <b>push</b>", "Move the section", "1 uncommitted file will not"):
             self.assertIn(part, text)
-        self.browser.click("#repo-push-dialog button", "Push to main")
+        self.browser.click("#repo-dialog button", "Push to main")
         dialog("remote: Protected branch")
         vm.push_repo.assert_called_once_with("me/demo", head, "main")
 
         # A diverged checkout cannot be pushed.
         checkout["behind"] = 3
-        self.browser.click("#repo-push-dialog button", "Check again")
+        self.browser.click("#repo-dialog button", "Refresh")
         dialog("origin/main has 3 commits that this checkout lacks")
-        self.assertTrue(self.browser.evaluate("document.querySelector(\"#repo-push-dialog .approve\").disabled"))
+        self.assertTrue(self.browser.evaluate("document.querySelector(\"#repo-dialog .approve\").disabled"))
 
         checkout["behind"] = 0
         vm.push_repo.side_effect = lambda *args: checkout.update(ahead=0)
-        self.browser.click("#repo-push-dialog button", "Check again")
+        self.browser.click("#repo-dialog button", "Refresh")
         wait_for(lambda: self.browser.evaluate(
-            "document.querySelector(\"#repo-push-dialog .approve\")?.disabled === false"),
+            "document.querySelector(\"#repo-dialog .approve\")?.disabled === false"),
             timeout=10, what="the second review")
-        self.browser.click("#repo-push-dialog button", "Push to main")
+        self.browser.click("#repo-dialog button", "Push to main")
         wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
                  == "Pushed 2 commits of me/demo to main.", timeout=10, what="the message")
-        self.assertFalse(self.browser.evaluate("document.getElementById(\"repo-push-dialog\").open"))
+        self.assertFalse(self.browser.evaluate("document.getElementById(\"repo-dialog\").open"))
         self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted ×")
-
-        def refresh_button() -> list:
-            return self.browser.evaluate(
-                "(b => [b.textContent, b.disabled, b.hidden])(document.getElementById(\"vm-repos-refresh\"))")
 
         def message(text: str) -> None:
             wait_for(lambda: self.browser.evaluate("document.getElementById(\"vm-repos-msg\").textContent")
                      == text, timeout=10, what=f"the message {text!r}")
 
         # Opening the tab has refreshed the clones once. Only a clone that is behind can be pulled.
-        wait_for(lambda: refresh_button() == ["Refresh", False, False], timeout=10, what="the first refresh")
+        wait_for(lambda: self.browser.evaluate("reposRefreshedAt > 0"), timeout=10, what="the first refresh")
         vm.fetch_repos.assert_called_once_with()
-        fetched = threading.Event()
-        self.addCleanup(fetched.set)
 
         def fetch() -> dict:
-            fetched.wait(10)
             checkout["behind"] = 3
             return {"me/other": "No access"}
 
+        def background_refresh() -> None:
+            self.browser.evaluate("reposRefreshedAt = Date.now() - REPOS_REFRESH_MS; fetchVmRepos(); null")
+
         vm.fetch_repos.side_effect = fetch
-        self.browser.click("#vm-repos-refresh", "Refresh")
-        wait_for(lambda: refresh_button() == ["Refreshing", True, False], timeout=10, what="the running refresh")
-        fetched.set()
+        background_refresh()
         message("Could not refresh me/other: No access")
-        self.assertEqual(refresh_button(), ["Refresh", False, False])
         self.assertEqual(rows()[0], "me/demo 3 behind · 1 uncommitted Pull ×")
 
-        # The next refresh, here the automatic one, clears the error.
+        # The next refresh clears the error.
         vm.fetch_repos.side_effect = None
-        self.browser.evaluate("reposRefreshedAt = Date.now() - REPOS_REFRESH_MS; fetchVmRepos(); null")
+        background_refresh()
         message("")
         self.assertEqual(vm.fetch_repos.call_count, 3)
 
@@ -726,6 +719,34 @@ class UiTest(unittest.TestCase):
         self.browser.click(".repo-row button", "Pull")
         message("Pulled me/demo.")
         self.assertEqual(rows()[0], "me/demo up to date · 1 uncommitted ×")
+
+        # A project in the VM keeps its repository on the list.
+        self.hub.projects.add_project("Demo", ["Me/Demo"], 1, "vm:default")
+        self.browser.evaluate("fetchState(), undefined")
+        wait_for(lambda: rows()[0] == "me/demo up to date · 1 uncommitted", timeout=10, what="the row without ×")
+
+        # A click anywhere on a row opens the repository, also with nothing to push.
+        self.browser.evaluate("""(row => {
+            row.scrollIntoView({ block: "center" });
+            const box = row.getBoundingClientRect();
+            document.elementFromPoint(box.right - 3, box.top + box.height / 2).click();
+        })(document.querySelector(".repo-row"))""")
+        wait_for(lambda: "Refreshing" not in dialog("Used by Demo"), timeout=10, what="the review")
+        text = dialog("up to date · 1 uncommitted")
+        self.assertIn("~/git/me/demo", text)
+        self.assertNotIn("Push", text)
+        self.assertEqual(self.browser.evaluate("document.querySelector(\"#repo-dialog a\").href"),
+                         "https://github.com/me/demo")
+        self.browser.click("#repo-dialog button", "Close")
+
+        # Nothing is fetched for a repository that is not cloned or not on its default branch.
+        reviews = vm.review_repo.call_count
+        self.browser.click(".repo-row button", "me/late")
+        self.assertIn("No access", dialog("clone failed"))
+        self.browser.click("#repo-dialog button", "Close")
+        self.browser.click(".repo-row button", "me/other")
+        dialog("not on main")
+        self.assertEqual(vm.review_repo.call_count, reviews)
 
     def test_reset_all_data_asks_first_and_opens_the_setup(self) -> None:
         status = {"state": "ready", "onboarding_state": "complete", "logs": [], "settings": {},

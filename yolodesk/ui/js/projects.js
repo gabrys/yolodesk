@@ -194,7 +194,10 @@ async function fetchKnownHosts() {
       vmAgentReported = true;
       if (activeTab === 'setup') updateVmOnboarding();
     }
-    if (activeTab === 'projects') renderProjectsList();
+    if (activeTab === 'projects') {
+      renderProjectsList();
+      updateVmReposCard();
+    }
     const hidden = document.getElementById('project-host-select');
     if (hidden) {
       let current = hidden.value;
@@ -498,9 +501,7 @@ function renderProjectsView(app) {
         <div id="projects-list"></div>
         <section id="vm-repos-card" aria-labelledby="vm-repos-title" hidden>
           <div class="projects-header">
-            <h2 id="vm-repos-title" class="panel-title">Repositories</h2>
-            <button id="vm-repos-refresh" type="button" class="ghost" onclick="refreshRepos()" title="Check GitHub for new commits" hidden>Refresh</button>
-          </div>
+            <h2 id="vm-repos-title" class="panel-title">Repositories</h2>          </div>
           <div id="vm-repos-list" class="card"></div>
           <p id="vm-repos-note" class="meta" hidden></p>
           <p id="vm-repos-msg" class="vm-msg" role="status"></p>
@@ -510,7 +511,8 @@ function renderProjectsView(app) {
     fetchKnownHosts();
     fetchVmStatus();
     fetchVmRepos();
-    updateVmReposCard();
   }
   renderProjectsList();
+  // Projects decide which repositories can be removed.
+  updateVmReposCard();
 }

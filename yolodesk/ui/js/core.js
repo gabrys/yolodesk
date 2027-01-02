@@ -65,7 +65,7 @@ function setTab(tab, push = true) {
   stopSessionsGrid();
   if (tab !== 'projects') {
     clearProjectRepoSuggestions();
-    if (repoPush) closeRepoPush();
+    if (repoDialog) closeRepoDialog();
   }
   if (tab !== 'sessions') closeSessionOverflow();
   if (tab !== 'vm') closeVmTerminal();

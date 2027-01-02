@@ -1756,7 +1756,8 @@ class ManagedVM:
 
     def review_repo(self, repo: Any) -> dict[str, Any]:
         """Fetch a clone and return its checkout status, with the commits its default branch lacks."""
-        return self._run_repo_action({"action": "review", "repo": repo}, timeout=100)
+        with self._repo_fetch_lock:  # not during the background fetch of all clones
+            return self._run_repo_action({"action": "review", "repo": repo}, timeout=100)
 
     def pull_repo(self, repo: Any) -> None:
         """Fast-forward a clone to its default branch on GitHub."""

@@ -10,6 +10,7 @@ import threading
 from typing import Any
 
 from yolodesk_server.api import ApiError, ApiHandler, route
+from yolodesk_server.common import normalize_repo_names
 from yolodesk_server.websocket import _WS_MAGIC, _bridge_websocket_pty
 
 
@@ -83,7 +84,13 @@ class VmApi(ApiHandler):
     def _put_vm_repos(self) -> None:
         payload = self._read_json()
         vm = self._vm(payload.get("name"))
-        vm.save_repos(payload.get("repos"))
+        repos = normalize_repo_names(payload.get("repos"))
+        removed = {repo.lower() for repo in vm.get_repos()} - {repo.lower() for repo in repos}
+        for project in self.hub.projects.list_projects():
+            used = [repo for repo in project["repos"] if repo.lower() in removed]
+            if used and project["hostname"] == vm.hostname:
+                raise ApiError(HTTPStatus.CONFLICT, f"{used[0]} is used by the project {project['name']}.")
+        vm.save_repos(repos)
         vm.start_repo_sync()
         self._send_json(HTTPStatus.OK, vm.repos_status())
 

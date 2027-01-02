@@ -1046,11 +1046,18 @@
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   #vm-repos-card { margin-top: 24px; }
-  #vm-repos-refresh:disabled { opacity: 0.5; cursor: default; }
   #vm-repos-list { padding: 4px 14px; }
   #vm-repos-list:empty, #vm-repos-note[hidden] { display: none; }
-  .repo-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; }
+  .repo-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; }
   .repo-row + .repo-row { border-top: 1px solid var(--border); }
+  /* The name's button covers the whole row, below the other buttons. */
+  .repo-row button.repo-row-name { padding: 0; background: none; color: var(--text); text-align: left; }
+  .repo-row-name::after { content: ""; position: absolute; inset: 0 -14px; }
+  .repo-row:hover .repo-row-name { color: #a5d6ff; }
+  .repo-row-name:focus-visible { outline: none; }
+  .repo-row-name:focus-visible::after { outline: 2px solid #58a6ff; outline-offset: -2px; border-radius: 6px; }
+  .repo-row button:not(.repo-row-name) { position: relative; z-index: 1; }
+  #repo-dialog a { color: #58a6ff; }
   .repo-row-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
   .repo-row-name { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
   .repo-row-status { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
