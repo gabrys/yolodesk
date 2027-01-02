@@ -1388,6 +1388,7 @@ class UiTest(unittest.TestCase):
         self.assertFalse(self.browser.evaluate("Boolean(document.querySelector('#attachments-dialog a'))"))
         # From file to file with the buttons and the arrow keys, which stop at the ends.
         names = self.browser.evaluate("sessionAttachments().map(file => file.name)")
+        self.assertEqual(names, ["note.txt", "page.html", "wykres-ż.svg"])
         position = "document.querySelector('#attachments-dialog .attachment-steps span').textContent"
         title = "document.getElementById('attachments-title').textContent"
         start = names.index("wykres-ż.svg")
@@ -1476,6 +1477,15 @@ class UiTest(unittest.TestCase):
         self.assertTrue(360 < square["dialog"] < square["window"] - 32, square)
         self.assertEqual(tall["dialog"], tall["window"] - 32)
         self.assertEqual((tall["above"], tall["image"], tall["scrolls"]), (0, 3000, True))
+
+    def test_attachments_are_sorted_by_name(self) -> None:
+        self.browser.open(f"{self.url}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionAttachments === 'function'"), timeout=10, what="the page")
+        self.assertEqual(self.browser.evaluate("""(() => {
+          selectedSession = { attachments: { files: ['shot-10.png', 'Zdjęcie.png', 'shot-2.png', 'ala.txt']
+            .map(name => ({ name })) } };
+          return sessionAttachments().map(file => file.name);
+        })()"""), ["ala.txt", "shot-2.png", "shot-10.png", "Zdjęcie.png"])
 
     def test_files_can_be_added_to_a_new_session_of_any_agent(self) -> None:
         self.hub.projects.add_project("Demo", [], 1, None)

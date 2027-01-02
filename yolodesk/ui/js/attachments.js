@@ -1,6 +1,8 @@
-// Files the open session shares with the user; the agent lists them with each terminal frame.
+const ATTACHMENT_ORDER = new Intl.Collator(undefined, { numeric: true });
+
+// Files the open session shares with the user, by name; the agent lists the newest with each terminal frame.
 function sessionAttachments() {
-  return selectedSession?.attachments?.files || [];
+  return [...(selectedSession?.attachments?.files || [])].sort((a, b) => ATTACHMENT_ORDER.compare(a.name, b.name));
 }
 
 function updateAttachmentsButton() {
