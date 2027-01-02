@@ -1398,15 +1398,13 @@ class UiTest(unittest.TestCase):
         self.assertTrue(self.browser.evaluate("document.querySelector('[data-step=\"-1\"]').disabled"))
         place = ("(r => [r.x, r.y])(document.querySelector('.attachment-steps [data-step=\"1\"]')"
                  ".getBoundingClientRect())")
-        before = None
+        before = self.browser.evaluate(place)
         for name in [*names[1:], names[-1]]:
             for kind in ("keyDown", "keyUp"):
                 self.browser.call("Input.dispatchKeyEvent", type=kind, key="ArrowRight", code="ArrowRight",
                                   windowsVirtualKeyCode=39)
             self.assertEqual(self.browser.evaluate(title), name)
-            if not name.endswith(".svg"):  # the dialog of an image fits the image
-                before = before or self.browser.evaluate(place)
-                self.assertEqual(self.browser.evaluate(place), before)
+            self.assertEqual(self.browser.evaluate(place), before)
         self.assertEqual(self.browser.evaluate("document.activeElement.dataset.step"), "-1")
         self.browser.click("#attachments-dialog .attachments-back", "‹")
         self.assertEqual(shown("querySelector('.attachment-tile img')?.naturalWidth"), 40)
@@ -1460,11 +1458,14 @@ class UiTest(unittest.TestCase):
               const image = body.querySelector('img');
               if (!image?.naturalWidth || body.style.minHeight) return null;
               const [d, b, i] = [dialog, body, image].map(element => element.getBoundingClientRect());
-              return { dialog: d.height, body: b.height, image: i.height, width: i.width, bodyWidth: b.width,
+              const next = dialog.querySelector('[data-step="1"]').getBoundingClientRect();
+              return { next: [next.x, next.y], dialog: d.height, body: b.height, image: i.height, width: i.width, bodyWidth: b.width,
                        above: i.top - b.top, below: b.bottom - i.bottom, left: i.left - b.left, right: b.right - i.right,
                        scrolls: body.scrollHeight > body.clientHeight, window: innerHeight };
             })()"""), timeout=10, what=name)
         small, square, tall = (layouts[name] for name in ("small.svg", "square.svg", "tall.svg"))
+        self.assertEqual(small["next"], square["next"])
+        self.assertEqual(small["next"], tall["next"])
         self.assertEqual(small["dialog"], 360)
         self.assertEqual((small["width"], small["image"]), (40, 30))
         self.assertAlmostEqual(small["above"], small["below"], delta=1)

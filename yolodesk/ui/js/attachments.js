@@ -97,7 +97,7 @@ function closeAttachments() {
   attachmentImages.clear();
 }
 
-function showAttachmentDialog(title, body, { actions = '', tools = '', gallery = false, preview = false, image = false } = {}) {
+function showAttachmentDialog(title, body, { tools = '', gallery = false, preview = false, image = false } = {}) {
   const dialog = document.getElementById('attachments-dialog');
   dialog.classList.toggle('attachments-preview', preview);
   dialog.classList.toggle('attachments-image', image);
@@ -106,12 +106,11 @@ function showAttachmentDialog(title, body, { actions = '', tools = '', gallery =
     <div class="attachments-head">
       ${preview ? `<button type="button" class="ghost attachments-back" onclick="openAttachments()"
         title="All files" aria-label="All files">‹</button>` : ''}
-      <h2 id="attachments-title">${esc(title)}</h2>${tools}
+      <h2 id="attachments-title" title="${esc(title)}">${esc(title)}</h2>${tools}
       <button type="button" class="attachments-close" onclick="this.closest('dialog').close()"
         title="Close" aria-label="Close">×</button>
     </div>
-    <div class="attachment-body">${body}</div>
-    <div class="vm-actions">${actions}</div>`;
+    <div class="attachment-body">${body}</div>`;
   if (!dialog.open) dialog.showModal();
   return dialog;
 }
@@ -213,7 +212,7 @@ async function openAttachment(name) {
   const dialog = showAttachmentDialog(name, `<p class=\"meta\" role=\"status\">Loading…</p>`, {
     preview: true,
     image: isImage,
-    actions: renderAttachmentSteps(name),
+    tools: renderAttachmentSteps(name),
   });
   const body = dialog.querySelector('.attachment-body');
   // Keeps the height of the previous file until the image loads, so that the dialog does not flicker.

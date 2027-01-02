@@ -1076,16 +1076,17 @@
   #attachments-dialog { width: fit-content; min-width: min(320px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
   #session-attachments { gap: 5px; }
   #attachments-dialog.attachments-gallery { width: min(760px, calc(100vw - 32px)); }
-  /* The same size for every file but images, so that the previous and next buttons stay in place. */
-  #attachments-dialog.attachments-preview { width: min(1100px, calc(100vw - 32px)); height: calc(100dvh - 32px); flex-direction: column; }
+  /* At the top of the window and with a title of one line, so that the previous and next buttons stay in place. */
+  #attachments-dialog.attachments-preview { width: min(1100px, calc(100vw - 32px)); height: calc(100dvh - 32px); margin-top: 16px; flex-direction: column; }
+  .attachments-preview .attachments-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #attachments-dialog.attachments-preview[open] { display: flex; }
   .attachments-preview .attachment-body { flex: 1; min-height: 0; overflow-y: auto; }
   /* As high as the image, which is centered in a dialog of the minimum height. */
   #attachments-dialog.attachments-image { height: fit-content; min-height: min(360px, calc(100dvh - 32px)); }
   .attachments-image .attachment-body { display: flex; }
   .attachments-image .attachment-body img { flex: none; margin: auto; }
-  .attachment-steps { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .attachment-steps button { min-width: 44px; font-size: 18px; line-height: 1; }
+  .attachment-steps { display: flex; flex: none; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .attachment-steps button { min-width: 40px; height: 32px; padding: 0; font-size: 18px; line-height: 1; }
   .attachments-head {
     position: sticky; top: -16px; z-index: 1; display: flex; align-items: center; gap: 8px;
     margin: -16px -16px 0; padding: 12px 16px 8px; background: var(--card);
@@ -1095,7 +1096,6 @@
     background: #21262d; color: var(--text); font-size: 13px; text-decoration: none;
   }
   .attachment-download:hover { background: #30363d; }
-  #attachments-dialog .vm-actions:empty { display: none; }
   .attachments-head h2 { flex: 1; min-width: 0; margin: 0; }
   .attachments-back { flex: none; min-width: 36px; height: 32px; padding: 0; font-size: 18px; line-height: 1; }
   .attachments-close {
@@ -1127,7 +1127,6 @@
   .attachment-item small { flex: none; color: var(--muted); }
   .attachment-body img { display: block; max-width: 100%; margin: 0 auto; background: #fff; }
   .attachment-body pre { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-  #attachments-dialog .vm-actions { position: sticky; bottom: -16px; margin: 12px -16px -16px; padding: 12px 16px; align-items: center; background: var(--card); }
   .project-card-dirs-empty { margin-top: 12px; font-size: 12px; color: var(--muted); }
   body.setup-onboarding header { justify-content: center; }
   body.setup-onboarding header .tabs,
