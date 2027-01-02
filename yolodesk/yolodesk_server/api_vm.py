@@ -191,7 +191,7 @@ class VmApi(ApiHandler):
             raise ValueError("Expected WebSocket upgrade.")
         cols = max(20, min(300, int(self.query.get("cols", "100"))))
         rows = max(5, min(120, int(self.query.get("rows", "30"))))
-        cmd = vm.ssh_pty_command(self.query.get("mode", "shell"))
+        cmd = vm.ssh_pty_command(self.query.get("mode", "shell"), pane=self.query.get("pane"))
         accept = base64.b64encode(sha1((ws_key + _WS_MAGIC).encode("ascii")).digest()).decode("ascii")
         self.wfile.write((
             "HTTP/1.1 101 Switching Protocols\r\n"

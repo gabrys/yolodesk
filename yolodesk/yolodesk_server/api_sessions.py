@@ -1,4 +1,4 @@
-"""HTTP API of agent sessions: launching, terminal previews, input and shares.
+"""HTTP API of agent sessions: launching, terminal previews and input.
 
 The Web UI queues a job and an agent collects it by long polling the matching
 /api/agent/v1 endpoint, then posts the result there.
@@ -55,8 +55,6 @@ class SessionJobs:
     """Jobs waiting for an agent or for its result; each kind has its own condition."""
 
     def __init__(self) -> None:
-        self.share_condition = threading.Condition()
-        self.share_job: dict[str, Any] = {}
         self.preview_condition = threading.Condition()
         self.preview_jobs: dict[tuple[str, str], dict[str, Any]] = {}
         self.input_jobs: dict[tuple[str, str], dict[str, Any]] = {}
@@ -80,10 +78,6 @@ class SessionJobs:
             for key, job in list(jobs.items()):
                 if now >= job["deadline"]:
                     del jobs[key]
-
-    def expire_share(self) -> None:
-        if self.share_job and time.monotonic() >= self.share_job["deadline"]:
-            self.share_job.clear()
 
 
 class SessionsApi(ApiHandler):
@@ -679,79 +673,3 @@ class SessionsApi(ApiHandler):
                     job["deadline"] = time.monotonic() + 2
                     self.jobs.preview_condition.notify_all()
         self._send_json(status, response)
-
-    @route("POST", "/api/ui/sessions/share")
-    def _share_session(self) -> None:
-        self._require_json_content()
-        payload = self._read_agent_json()
-        pane = payload.get("pane")
-        report, targets = self._sessions_with_launches()
-        target_host = self._resolve_pane_host(pane, report, payload.get("hostname"))
-        if not target_host:
-            raise ValueError("This tmux session is no longer active.")
-        share_job = self.jobs.share_job
-        with self.jobs.share_condition:
-            self.jobs.expire_share()
-            target = targets.get((target_host, pane))
-            if (share_job.get("hostname") == target_host and share_job.get("pane") == pane
-                    and share_job.get("target") == target
-                    and not share_job.get("result", {}).get("error")):
-                job_id = share_job["id"]
-            else:
-                job_id = uuid.uuid4().hex
-                share_job.clear()
-                share_job.update(id=job_id, hostname=target_host, pane=pane, state="pending",
-                                 deadline=time.monotonic() + 75)
-                if target:
-                    share_job["target"] = target
-                self.jobs.share_condition.notify_all()
-        self._send_json(HTTPStatus.ACCEPTED, {"id": job_id})
-
-    @route("GET", "/api/ui/sessions/share/([0-9a-f]{32})")
-    def _get_session_share(self, job_id: str) -> None:
-        with self.jobs.share_condition:
-            self.jobs.expire_share()
-            if job_id != self.jobs.share_job.get("id"):
-                raise ApiError(HTTPStatus.NOT_FOUND, "Terminal share expired.")
-            result = self.jobs.share_job.get("result", {})
-        self._send_json(HTTPStatus.OK, result)
-
-    @route("POST", "/api/agent/v1/tmux")
-    def _agent_session_share(self) -> None:
-        payload = self._read_agent_json()
-        agent_host = normalize_agent_hostname(payload.get("hostname"))
-        share_job = self.jobs.share_job
-
-        def pending() -> bool:
-            return share_job.get("state") == "pending" and share_job.get("hostname") == agent_host
-
-        with self.jobs.share_condition:
-            self.jobs.expire_share()
-            if "id" not in payload:
-                self.jobs.share_condition.wait_for(pending, timeout=20)
-                self.jobs.expire_share()
-                job = None
-                if pending():
-                    share_job["state"] = "claimed"
-                    job = {key: share_job[key] for key in ("id", "pane", "target") if key in share_job}
-                response = {"job": job}
-            elif payload.get("check") is True:
-                response = {"keep": payload["id"] == share_job.get("id") and share_job.get("hostname") == agent_host}
-            elif (payload["id"] != share_job.get("id")
-                  or share_job.get("hostname") != agent_host
-                  or share_job.get("state") == "pending"):
-                if payload.get("closed") is not True:
-                    raise ApiError(HTTPStatus.NOT_FOUND, "Terminal share expired.")
-                response = {}
-            else:
-                url = payload.get("url")
-                if payload.get("closed") is True or payload.get("failed") is True:
-                    message = "Terminal share closed." if payload.get("closed") else "The agent could not start the terminal."
-                    share_job.update(state="finished", result={"error": message}, deadline=time.monotonic() + 75)
-                elif (share_job["state"] == "claimed" and isinstance(url, str)
-                      and re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com/[A-Za-z0-9_-]{32}/?", url)):
-                    share_job.update(state="active", result={"url": url}, deadline=time.monotonic() + 600)
-                else:
-                    raise ValueError("Invalid terminal share result.")
-                response = {}
-        self._send_json(HTTPStatus.OK, response)

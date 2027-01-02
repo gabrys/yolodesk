@@ -7,10 +7,12 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +20,84 @@ ROOT = Path(__file__).resolve().parents[1]
 
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
     import vm_manager
+    from yolodesk_server import websocket
+
+
+@unittest.skipUnless(shutil.which("tmux") or os.environ.get("CI"), "needs tmux")
+class SessionTerminalTests(unittest.TestCase):
+    """The guest command of a session terminal, against a tmux server of its own."""
+
+    def setUp(self):
+        self.socket = f"yolodesk-test-{os.getpid()}"
+        self.addCleanup(subprocess.run, ["tmux", "-L", self.socket, "kill-server"], capture_output=True)
+        address = ("-d", "-P", "-F", "#{pid}:#{pane_id}")
+        self.other = self.tmux("-f", "/dev/null", "new-session", "-s", "main", *address, "cat")
+        self.pane = self.tmux("new-window", "-t", "main:", *address, "cat")
+
+    def tmux(self, *args):
+        return subprocess.check_output(["tmux", "-L", self.socket, *args], text=True, timeout=5).strip()
+
+    def wait(self, probe):
+        deadline = time.monotonic() + 10
+        while not probe():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.05)
+
+    def sessions(self):
+        return self.tmux("list-sessions", "-F", "#{session_name}").splitlines()
+
+    def open(self, pane):
+        command = vm_manager._session_terminal_command(pane).replace("-L persistent", f"-L {self.socket}")
+        browser, server = socket.socketpair()
+        self.addCleanup(browser.close)
+        self.addCleanup(server.close)
+        bridge = threading.Thread(target=websocket._bridge_websocket_pty, args=(server, ["bash", "-c", command]),
+                                  kwargs={"cols": 90, "rows": 20}, daemon=True)
+        # Leave TMUX out: tmux refuses to nest when the tests run inside it.
+        with patch.dict(os.environ):
+            os.environ.pop("TMUX", None)
+            bridge.start()
+            self.wait(lambda: not bridge.is_alive() or any(n.startswith("web-") for n in self.sessions()))
+        return browser, bridge
+
+    def test_terminal_shows_only_its_window_and_leaves_no_session_behind(self):
+        pane_id = self.pane.split(":")[1]
+        self.tmux("resize-window", "-t", pane_id, "-x", "100", "-y", "300")
+        browser, bridge = self.open(self.pane)
+        size = lambda: self.tmux("display-message", "-p", "-t", pane_id, "#{window_width}x#{window_height}")
+        self.wait(lambda: size() == "90x20")
+        web = next(name for name in self.sessions() if name.startswith("web-"))
+        self.assertEqual(self.tmux("list-panes", "-s", "-t", web, "-F", "#{pane_id}"), pane_id)
+        # The agent recognizes the window by this list.
+        self.assertIn(web, self.tmux("display-message", "-p", "-t", pane_id,
+                                     "#{window_linked_sessions_list}").split(","))
+        # Other clients of main stay where they were.
+        self.assertEqual(self.tmux("display-message", "-p", "-t", "=main:", "#{pane_id}"), self.other.split(":")[1])
+
+        for message in ({"type": "resize", "cols": 70, "rows": 15}, {"type": "input", "data": "zażółć"}):
+            websocket._ws_send_frame(browser, json.dumps(message).encode())
+        self.wait(lambda: size() == "70x15")
+        self.wait(lambda: "zażółć" in self.tmux("capture-pane", "-p", "-t", pane_id))
+
+        browser.close()
+        bridge.join(timeout=10)
+        self.wait(lambda: self.sessions() == ["main"])
+        self.assertIn(pane_id, self.tmux("list-panes", "-s", "-t", "main", "-F", "#{pane_id}").splitlines())
+
+    def test_terminal_closes_with_its_pane(self):
+        _, bridge = self.open(self.pane)
+        pane_id = self.pane.split(":")[1]
+        self.wait(lambda: "web-" in self.tmux("display-message", "-p", "-t", pane_id, "#{window_linked_sessions_list}"))
+        self.tmux("kill-pane", "-t", pane_id)
+        bridge.join(timeout=10)
+        self.assertFalse(bridge.is_alive())
+        self.assertEqual(self.sessions(), ["main"])
+
+    def test_a_pane_of_another_server_is_refused(self):
+        _, bridge = self.open("1:" + self.pane.split(":")[1])
+        bridge.join(timeout=10)
+        self.assertFalse(bridge.is_alive())
+        self.assertEqual(self.sessions(), ["main"])
 
 
 class TmuxSetupTests(unittest.TestCase):
@@ -867,6 +947,12 @@ class LoginSessionTests(unittest.TestCase):
         command = self.vm.ssh_pty_command("gh", wide_login=True)
 
         self.assertIn("gh auth login -h github.com -p https -w --insecure-storage", command[-1])
+
+    def test_session_terminal_needs_a_valid_pane(self):
+        self.assertIn("link-window -k -s %5 ", self.vm.ssh_pty_command("session", pane="12:%5")[-1])
+        for pane in (None, "", "%5", "12:%5; id", "12:%5\n"):
+            with self.subTest(pane=pane), self.assertRaises(ValueError):
+                self.vm.ssh_pty_command("session", pane=pane)
 
     def test_guest_agy_login_uses_explicit_no_browser_login(self):
         command = self.vm.ssh_pty_command("agy", wide_login=True)

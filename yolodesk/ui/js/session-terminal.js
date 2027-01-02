@@ -52,7 +52,7 @@ async function refreshSessionPreview(selection) {
   const status = document.getElementById('session-preview-status');
   const revision = selection.inputRevision;
   try {
-    if (selection.sending) return;
+    if (selection.sending || selection.live) return;
     if (!window.Terminal) throw new Error('The terminal renderer is unavailable.');
     const query = new URLSearchParams({ pane: selection.pane });
     if (selection.hostname) query.set('hostname', selection.hostname);
@@ -61,7 +61,7 @@ async function refreshSessionPreview(selection) {
       cache: 'no-store',
     });
     const frame = await response.json();
-    if (selectedSession !== selection || revision !== selection.inputRevision) return;
+    if (selectedSession !== selection || revision !== selection.inputRevision || selection.live) return;
     // Gone from the server and from the agent's fresh report: the session ended outside the UI.
     // A 404 alone can be brief (a restart in between), so the report has to agree.
     if (response.status === 404 && !selectionPaneLive(selection)
@@ -77,7 +77,7 @@ async function refreshSessionPreview(selection) {
     status.textContent = error.message;
   } finally {
     if (selectedSession === selection && !selection.closed) {
-      selection.previewTimer = setTimeout(() => refreshSessionPreview(selection), 3000);
+      selection.previewTimer = setTimeout(() => refreshSessionPreview(selection), selection.live ? 500 : 3000);
     }
   }
 }

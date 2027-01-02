@@ -20,7 +20,7 @@ class PreviewWindowSizeTests(unittest.TestCase):
         def tmux(*args):
             events.append(args)
             if args[0] == "display-message":
-                return "123 @1 %1 0 100 40 manual 0\n" if "#{window_id}" in args[4] else "100 40 0\n"
+                return "123 @1 %1 0 100 40 manual 0 main\n" if "#{window_id}" in args[4] else "100 40 0\n"
             return ""
 
         with (sizes, patch.object(yolodesk_agent, "active_tmux_target", return_value="%1"),

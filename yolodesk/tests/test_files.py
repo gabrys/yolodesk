@@ -258,7 +258,7 @@ class FileTests(unittest.TestCase):
 
     def test_terminal_input_gets_the_path_and_nothing_is_typed_without_it(self):
         def tmux(*args):
-            return "1 @1 %1 0 100 40 manual 0\n" if "#{window_id}" in args[4] else "100 40 0\n"
+            return "1 @1 %1 0 100 40 manual 0 main\n" if "#{window_id}" in args[4] else "100 40 0\n"
 
         def send(text, add_files):
             with (patch.object(yolodesk_agent.PreviewWindowSizes, "renew", return_value=False),

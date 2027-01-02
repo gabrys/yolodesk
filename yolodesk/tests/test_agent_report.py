@@ -24,7 +24,7 @@ class AgentReportTests(unittest.TestCase):
             if payload["providers"] or len(reports) > 200:
                 raise SystemExit(0)
 
-        workers = ("work_reviews", "work_tmux_shares", "work_tmux_previews",
+        workers = ("work_reviews", "work_tmux_previews",
                    "work_session_launches", "work_attachments", "work_yscript", "run_every")
         for name in workers:
             patcher = patch.object(yolodesk_agent, name)

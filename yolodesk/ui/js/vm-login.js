@@ -17,6 +17,27 @@ function closeVmTerminal() {
   updateActiveVmUi();
 }
 
+// Connects an xterm.js terminal to a PTY in the VM; `params` go to /api/ui/vm/terminal.
+function connectVmTerminal(term, params) {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const qs = new URLSearchParams({ ...params, cols: String(term.cols), rows: String(term.rows) });
+  const ws = new WebSocket(`${proto}//${location.host}/api/ui/vm/terminal?${qs}`);
+  const send = message => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+  };
+  const sendSize = () => send({ type: 'resize', cols: term.cols, rows: term.rows });
+  ws.onopen = () => {
+    sendSize();
+    term.focus();
+  };
+  ws.onmessage = event => {
+    if (typeof event.data === 'string') term.write(event.data);
+  };
+  term.onData(data => send({ type: 'input', data }));
+  term.onResize(sendSize);
+  return ws;
+}
+
 function openVmTerminal(mode = 'shell') {
   if (!vmStatus || vmStatus.state !== 'ready') return;
   closeVmTerminal();
@@ -42,20 +63,8 @@ function openVmTerminal(mode = 'shell') {
   term.open(host);
   vmTerm = term;
   vmTermMode = mode;
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const qs = new URLSearchParams({ name: 'default', mode, cols: String(cols), rows: String(rows) });
-  const ws = new WebSocket(`${proto}//${location.host}/api/ui/vm/terminal?${qs}`);
-  vmTermWs = ws;
+  const ws = vmTermWs = connectVmTerminal(term, { name: 'default', mode });
   updateActiveVmUi();
-
-  ws.onopen = () => {
-    term.focus();
-  };
-  ws.onmessage = event => {
-    if (vmTerm === term && typeof event.data === 'string') {
-      term.write(event.data);
-    }
-  };
   ws.onclose = () => {
     if (vmTerm === term) {
       term.write('\r\n\x1b[90m[Disconnected]\x1b[0m\r\n');
@@ -63,11 +72,6 @@ function openVmTerminal(mode = 'shell') {
       if (activeTab === 'vm') updateVmView();
     }
   };
-  term.onData(data => {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'input', data }));
-    }
-  });
 }
 
 async function fetchVmLoginStatus() {

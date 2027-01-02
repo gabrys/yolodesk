@@ -32,6 +32,7 @@ JS_FILES = (
     "session-terminal.js",
     "attachments.js",
     "session-input.js",
+    "session-live.js",
     "session-cards.js",
     "sessions-view.js",
     "queue-panel.js",

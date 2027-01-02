@@ -1183,6 +1183,80 @@ class UiTest(unittest.TestCase):
                 self.assertTrue(result["text"].endswith("Fix this now"), result)
                 self.assertEqual(result["files"], [data])
 
+    def test_terminal_of_a_vm_session_takes_keys_and_returns_to_the_preview(self) -> None:
+        commands = []
+
+        def ssh_pty_command(mode, pane=None):
+            commands.append((mode, pane))
+            return ["sh", "-c", "stty size; read line; echo \"got $line\"; read line"]
+
+        vm_manager = mock.Mock()
+        vm_manager.get.return_value.ssh_pty_command = ssh_pty_command
+        handler = make_handler(self.hub)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.browser.open(f"http://127.0.0.1:{server.server_address[1]}/sessions")
+        wait_for(lambda: self.browser.evaluate("typeof sessionReport === 'object'"),
+                 timeout=10, what="the Sessions tab")
+        self.browser.evaluate("""(() => {
+            window.fetch = () => new Promise(() => {});
+            const now = Date.now() / 1000;
+            window.live = hostname => ({ runtime: "claude", session_id: "a", name: "a", cwd: "~/x", metadata: {},
+                status: "", hostname, tmux_pane: "123:%1", activity: "ready", updated_at: now });
+            window.show = hostname => {
+                if (selectedSession) closeSessionTerminal();
+                sessionReport = { reported_at: now, sessions: [live(hostname)] };
+                openSessionPane(live(hostname), false);
+            };
+            window.screenText = () => {
+                const buffer = selectedSession.live?.terminal.buffer.active;
+                return buffer ? Array.from({ length: buffer.length },
+                    (_, i) => buffer.getLine(i).translateToString(true)).join("\\n") : "";
+            };
+            show("elsewhere");
+        })()""")
+        # Only now: the page would otherwise start with the setup of this VM.
+        handler.vm_manager = vm_manager
+        item = "document.getElementById('session-live-item')"
+        self.assertTrue(self.browser.evaluate(f"{item}.hidden"))
+        self.browser.evaluate("show('vm:default')")
+        self.assertFalse(self.browser.evaluate(f"{item}.hidden"))
+        self.browser.evaluate(f"{item}.click()")
+        size = "(t => `${t.rows} ${t.cols}`)(selectedSession.live.terminal)"
+        wait_for(lambda: self.browser.evaluate(size) in self.browser.evaluate("screenText()"),
+                 timeout=10, what="the terminal with the size of its host")
+        self.assertEqual(commands, [("session", "123:%1")])
+        vm_manager.get.assert_called_with("default")
+        visible = """['session-live', 'session-live-done', 'session-preview', 'session-input', 'session-terminate']
+            .filter(id => document.getElementById(id).checkVisibility())"""
+        self.assertEqual(self.browser.evaluate(visible), ["session-live", "session-live-done"])
+        self.assertTrue(self.browser.evaluate("""(() => {
+            const host = document.getElementById('session-live').getBoundingClientRect();
+            const screen = document.querySelector('#session-live .xterm-screen').getBoundingClientRect();
+            return screen.right <= host.right && screen.bottom <= host.bottom && host.bottom <= innerHeight;
+        })()"""))
+        self.browser.call("Input.insertText", text="hi")
+        enter = {"key": "Enter", "windowsVirtualKeyCode": 13}
+        self.browser.call("Input.dispatchKeyEvent", type="keyDown", text="\r", **enter)
+        self.browser.call("Input.dispatchKeyEvent", type="keyUp", **enter)
+        wait_for(lambda: "got hi" in self.browser.evaluate("screenText()"), timeout=10, what="the typed line")
+        # Escape belongs to the terminal and does not leave the session.
+        self.browser.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", windowsVirtualKeyCode=27)
+        wait_for(lambda: "^[" in self.browser.evaluate("screenText()"), timeout=10, what="Escape in the terminal")
+
+        self.browser.evaluate("document.getElementById('session-live-done').click()")
+        self.assertEqual(self.browser.evaluate(visible),
+                         ["session-preview", "session-input", "session-terminate"])
+        self.assertEqual(self.browser.evaluate("document.getElementById('session-live').childElementCount"), 0)
+        # A terminal that ends by itself also returns to the preview.
+        vm_manager.get.return_value.ssh_pty_command = lambda mode, pane=None: ["true"]
+        self.browser.evaluate(f"{item}.click()")
+        wait_for(lambda: self.browser.evaluate("document.getElementById('session-action-status').textContent")
+                 == "The terminal was disconnected.", timeout=10, what="the end of the terminal")
+        self.assertFalse(self.browser.evaluate("Boolean(selectedSession.live)"))
+
     def test_attachments_open_from_the_list_and_from_the_terminal(self) -> None:
         session_id = "11111111-1111-4111-8111-111111111111"
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30"/></svg>'

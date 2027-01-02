@@ -34,7 +34,7 @@ from vm_builder import (
     download_prebuilt_base_image,
     run_steps_ordered,
 )
-from yolodesk_server.common import normalize_repo_name, normalize_repo_names
+from yolodesk_server.common import TMUX_PANE_PATTERN, normalize_repo_name, normalize_repo_names
 
 VM_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?"
 # Agents chosen in the settings, each with a boot step of its name. Every VM gets Pi.
@@ -675,6 +675,27 @@ LOGIN_USAGE_WAIT_SECONDS = 3 * 60
 
 _HTTP_STATUS_RE = re.compile(r"^HTTP/[0-9.]+\s+([0-9]{3})", re.MULTILINE)
 _HTML_TAG_RE = re.compile(r"<(h1|p)\b[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
+
+
+def _session_terminal_command(pane: str) -> str:
+    """Attach to the window of one pane ("<tmux server pid>:%<pane id>") and to nothing else.
+
+    The window is linked into a tmux session of its own, so that other clients of `main` keep
+    their current window, and the terminal closes with the agent instead of showing another one.
+    The agent recognizes the "web-" prefix.
+    """
+    pane_id = pane.split(":", 1)[1]
+    name = f"web-{secrets.token_hex(4)}"
+    return (
+        f"[ \"$(tmux -L persistent display-message -p -t {pane_id} '#{{pid}}:#{{pane_id}}')\" = '{pane}' ]"
+        " || exit 1; "
+        # The link replaces the placeholder; if it fails, the placeholder soon ends the session.
+        f"exec tmux -L persistent new-session -s {name} 'sleep 2'"
+        " \\; set-option destroy-unattached on \\; set-option status off"
+        f" \\; link-window -k -s {pane_id} -t '{name}:^' \\; select-pane -t {pane_id}"
+        # Drop the fixed size left by a preview, so that the window follows this terminal.
+        f" \\; set-option -wu -t {pane_id} window-size"
+    )
 
 
 def _callback_result(returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
@@ -1965,8 +1986,13 @@ class ManagedVM:
         )
         return _callback_result(proc.returncode, proc.stdout or "", proc.stderr or "")
 
-    def ssh_pty_command(self, mode: str = "shell", *, wide_login: bool = False) -> list[str]:
-        """Build an interactive `ssh -tt` command into the running VM."""
+    def ssh_pty_command(
+        self, mode: str = "shell", *, wide_login: bool = False, pane: str | None = None,
+    ) -> list[str]:
+        """Build an interactive `ssh -tt` command into the running VM.
+
+        Mode "session" needs the address of the tmux pane of an agent session.
+        """
         if self._state != "ready" or self._ssh_port is None:
             raise ValueError("VM is not ready.")
         extra_env = "BROWSER=echo NO_BROWSER=1 " if wide_login else ""
@@ -1976,6 +2002,10 @@ class ManagedVM:
         )
         if mode == "shell":
             remote_cmd = env_prefix + "exec tmux -L persistent attach -t main || exec bash -l"
+        elif mode == "session":
+            if not isinstance(pane, str) or not re.fullmatch(TMUX_PANE_PATTERN, pane):
+                raise ValueError("Invalid tmux pane.")
+            remote_cmd = env_prefix + _session_terminal_command(pane)
         elif mode == "claude":
             remote_cmd = env_prefix + "exec claude auth login || exec claude"
         elif mode == "agy":

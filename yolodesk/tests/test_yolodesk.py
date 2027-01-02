@@ -404,35 +404,6 @@ class YolodeskTest(unittest.TestCase):
         )
         self.assertEqual(r5["status"], "pending")
 
-    def test_tmux_share_lifecycle(self) -> None:
-        now = time.time()
-        self._req("PUT", "/api/agent/v1/report", {
-            "measured_at": now, "usage_measured_at": now, **INSTALLED, "providers": {"codex": {
-                "name": "Codex", "error": None, "agents": {}, "groups": [],
-            }}, "sessions": [
-                {"runtime": "codex", "cwd": "", "name": pane, "status": "",
-                 "updated_at": now, "tmux_pane": pane} for pane in ("1:%1", "2:%1")
-            ],
-        })
-        ui = "/api/ui/sessions/share"
-        agent = "/api/agent/v1/tmux"
-        with self.assertRaises(urllib.error.HTTPError) as missing:
-            self._req("POST", ui, {"pane": "9:9"})
-        self.assertEqual(missing.exception.code, 400)
-        status, request = self._req("POST", ui, {"pane": "1:%1"})
-        self.assertEqual(status, 202)
-        job_id = request["id"]
-        self.assertEqual(self._req("POST", agent, {})[1], {"job": {"id": job_id, "pane": "1:%1"}})
-        with self.assertRaises(urllib.error.HTTPError) as invalid_url:
-            self._req("POST", agent, {"id": job_id, "url": "https://terminal.trycloudflare.com"})
-        self.assertEqual(invalid_url.exception.code, 400)
-        result = {"url": "https://terminal.trycloudflare.com/" + "a" * 32}
-        self.assertEqual(self._req("POST", agent, {"id": job_id, **result})[0], 200)
-        self.assertEqual(self._req("GET", f"{ui}/{job_id}")[1], result)
-        _, replacement = self._req("POST", ui, {"pane": "2:%1"})
-        self.assertNotEqual(replacement["id"], job_id)
-        self.assertEqual(self._req("POST", agent, {"id": job_id, "check": True})[1], {"keep": False})
-
     def test_close_request_requires_the_reported_active_session_and_pane(self) -> None:
         now = time.time()
         session_id = "7d40f948-6d68-4df6-a044-7fcd4c75c9dc"
@@ -556,11 +527,6 @@ class YolodeskTest(unittest.TestCase):
                 "pane": "2:%0", "target": "123:%3", "text": "hello",
             })
         self.assertEqual(changed_target.exception.code, 400)
-        share_status, share = self._req("POST", "/api/ui/sessions/share", {"pane": "2:%0"})
-        self.assertEqual(share_status, 202)
-        self.assertEqual(self._req("POST", "/api/agent/v1/tmux", {})[1], {
-            "job": {"id": share["id"], "pane": "2:%0", "target": "123:%2"},
-        })
         self.assertEqual(self._req("POST", agent, {"id": resume["id"], "error": "Already running"})[0], 200)
         self.assertEqual(self._req("GET", f"{ui}/{resume['id']}")[1],
                          {"state": "finished", "error": "Already running"})
@@ -1139,17 +1105,12 @@ class YolodeskTest(unittest.TestCase):
                 self.assertIn('class="session-reopen-key" onclick="reopenClosedSession(\'\')"', page_html)
                 self.assertIn(".session-activity--closed .session-status-icon", page_html)
                 self.assertIn("forkItem.textContent = closed ? 'Continue' : 'Fork session';", page_html)
-                self.assertIn("ttydBtn.hidden = closed;", page_html)
-                # ttyd and Fork are in the session bar's menu; wide screens move Select there too.
+                # Terminal and Fork are in the session bar's menu; wide screens move Select there too.
                 self.assertLess(
                     page_html.index('id="session-terminal-overflow"'),
-                    page_html.index('id="session-ttyd"'),
+                    page_html.index('id="session-live-item"'),
                 )
                 self.assertIn('id="session-copy-mode-item"', page_html)
-                self.assertIn(
-                    'onclick="closeSessionOverflow(); openSessionTtyd(event)">Start ttyd <span aria-hidden="true">↗</span></button>',
-                    page_html,
-                )
                 # Copy mode: Done replaces the bar's actions; Select all / Copy / Done replace the prompt.
                 self.assertIn('id="session-copy-done-top"', page_html)
                 self.assertIn('onclick="copySessionCopy(this)"', page_html)

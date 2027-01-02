@@ -42,6 +42,7 @@ function renderSessionsView(app) {
           <h2 id="session-terminal-title" class="panel-title"></h2>
           <div class="session-terminal-actions">
             <button id="session-copy-done-top" type="button" class="ghost" onclick="toggleSessionCopyMode()" title="Leave copy mode">Done</button>
+            <button id="session-live-done" type="button" class="ghost" onclick="closeSessionLive()" title="Back to the preview">Done</button>
             <button id="session-attachments" type="button" class="ghost icon-btn" onclick="openAttachments()" hidden>${ICON_PAPERCLIP}<span></span></button>
             <button id="session-terminate" type="button" class="ghost" onclick="closeSelectedSession()" hidden>Close</button>
             <div id="session-terminal-overflow" class="session-overflow">
@@ -52,8 +53,8 @@ function renderSessionsView(app) {
               <div class="session-overflow-menu" role="menu" hidden>
                 <button id="session-copy-mode-item" type="button" role="menuitem" title="Select text to copy"
                   onclick="closeSessionOverflow(); toggleSessionCopyMode()">Select</button>
-                <button id="session-ttyd" type="button" role="menuitem"
-                  onclick="closeSessionOverflow(); openSessionTtyd(event)">Start ttyd <span aria-hidden="true">↗</span></button>
+                <button id="session-live-item" type="button" role="menuitem" title="Type directly in the session's terminal"
+                  onclick="closeSessionOverflow(); openSessionLive()">Terminal</button>
                 <button id="session-fork-item" type="button" role="menuitem" onclick="forkSelectedSession()">Fork session</button>
               </div>
             </div>
@@ -159,24 +160,23 @@ function renderSessionsView(app) {
     if (closed) promptField.disabled = reopening || !canReopen;
   }
   updateAttachmentsButton();
-  const ttydBtn = document.getElementById('session-ttyd');
-  // A closed session has no pane for ttyd to attach to; reopening brings the item back.
-  ttydBtn.hidden = closed;
-  ttydBtn.disabled = !pane || closed;
+  document.getElementById('session-live-item').hidden = !canOpenSessionLive(selectedSession);
   const forkItem = document.getElementById('session-fork-item');
   forkItem.hidden = !sessionId;
   // As on the session cards: a running session forks, a closed one continues.
   forkItem.textContent = closed ? 'Continue' : 'Fork session';
-  // Select and ttyd stay usable while the session is busy; only Fork waits.
+  // Select and Terminal stay usable while the session is busy; only Fork waits.
   forkItem.disabled = termBusy;
   // Copy mode swaps the bar's actions and the prompt for its own buttons (see the CSS).
   terminal.classList.toggle('copy-mode', Boolean(selectedSession.copyMode));
+  terminal.classList.toggle('live-mode', Boolean(selectedSession.live));
   if (opening) {
     terminal.sessionSelection = selectedSession;
     terminal.style.removeProperty('--preview-grid-width');
     content.innerHTML = `<p id="session-preview-status" class="session-terminal-status" role="status">${selectedSession.pending ? 'Reopening session…' : 'Loading terminal preview…'}</p>
-        <p id="session-share-status" class="session-terminal-status" role="status"></p>
+        <p id="session-action-status" class="session-terminal-status" role="status"></p>
         <div id="session-preview" class="session-preview" aria-label="Terminal screen"></div>
+        <div id="session-live" class="session-live"></div>
         <form class="session-input" onsubmit="submitSessionInput(event)">
           <div class="prompt-scroll"><div class="prompt-content">
           <textarea id="session-input" class="session-prompt" rows="1" aria-label="Terminal input"
@@ -278,6 +278,8 @@ document.addEventListener('keydown', event => {
       || activeTab !== 'sessions') return;
   // Escape closes only the dialog over the session.
   if (!selectedSession || document.querySelector('dialog[open]')) return;
+  // The open terminal gets every key itself.
+  if (selectedSession.live) return;
   if (!event.shiftKey && event.key === 'Escape') {
     event.preventDefault();
     closeSessionTerminal();

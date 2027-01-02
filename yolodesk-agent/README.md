@@ -116,13 +116,13 @@ they are still running.
     newest are listed; subdirectories, hidden files and symbolic links are not. Deleting a session
     deletes its attachments.
 - **Preview.** While a preview is open, the agent resizes the tmux window to
-  100×300. It restores the previous sizing 15 seconds after the last request.
+  100×300. It restores the previous sizing 15 seconds after the last request. While the
+  session's terminal is open, the window keeps the terminal's size instead.
 - **Closing.** Closing a session ends the CLI and discards unsent text. The
   conversation can be reopened.
-- **ttyd.** This shares the tmux window through a temporary Cloudflare Quick
-  Tunnel for up to ten minutes. **Anyone with the full URL can type in the
-  terminal with your user's permissions.** It needs `uvx`, `ttyd` and
-  `cloudflared`.
+- **Terminal.** For sessions in the Yolodesk VM, *Terminal* in the menu of an open session
+  attaches to its tmux window, with full keyboard input. Like the terminal in the VM tab, it
+  goes through Yolodesk over SSH. Sessions of agents elsewhere have only the preview.
 
 Reports are sent every 15 seconds and include session titles and directory
 paths.

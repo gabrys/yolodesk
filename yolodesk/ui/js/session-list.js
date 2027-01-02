@@ -54,6 +54,7 @@ function stopSessionPreview(selection) {
   clearTimeout(selection.previewTimer);
   selection.terminal?.dispose();
   selection.terminal = undefined;
+  stopSessionLive(selection);
 }
 
 // Unsent terminal input per session, kept until the page reloads.

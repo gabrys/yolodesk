@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import codecs
 import fcntl
 import json
 import os
 import pty
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -85,6 +87,8 @@ def _bridge_websocket_pty(sock: socket.socket, cmd: list[str], *, cols: int = 10
         close_fds=True,
     )
     os.close(slave_fd)
+    # A read may end in the middle of a character.
+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
     sock.settimeout(None)
     try:
         while True:
@@ -96,7 +100,7 @@ def _bridge_websocket_pty(sock: socket.socket, cmd: list[str], *, cols: int = 10
                     break
                 if not chunk:
                     break
-                _ws_send_frame(sock, chunk.decode("utf-8", errors="replace").encode("utf-8"), opcode=0x1)
+                _ws_send_frame(sock, decode(chunk).encode("utf-8"), opcode=0x1)
             if sock in readable:
                 frame = _ws_recv_frame(sock)
                 if frame is None:
@@ -119,6 +123,8 @@ def _bridge_websocket_pty(sock: socket.socket, cmd: list[str], *, cols: int = 10
                         r = max(5, min(120, int(msg.get("rows") or 30)))
                         try:
                             fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", r, c, 0, 0))
+                            # The PTY is not the controlling terminal, so the kernel does not send this.
+                            proc.send_signal(signal.SIGWINCH)
                         except OSError:
                             pass
             if proc.poll() is not None:
@@ -133,7 +139,7 @@ def _bridge_websocket_pty(sock: socket.socket, cmd: list[str], *, cols: int = 10
                         break
                     if not chunk:
                         break
-                    _ws_send_frame(sock, chunk.decode("utf-8", errors="replace").encode("utf-8"), opcode=0x1)
+                    _ws_send_frame(sock, decode(chunk).encode("utf-8"), opcode=0x1)
                 break
     except OSError:
         pass

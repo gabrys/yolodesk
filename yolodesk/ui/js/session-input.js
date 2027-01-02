@@ -134,7 +134,7 @@ async function addFile(field, file) {
       sessionActionError = message;
       render();
     } else {
-      document.getElementById('session-share-status').textContent = message;
+      document.getElementById('session-action-status').textContent = message;
     }
   };
   showError('');
@@ -232,70 +232,5 @@ async function sendSessionInput(action) {
     if (selectedSession === selection && selection.pendingKeys.length) {
       sendSessionInput({ key: selection.pendingKeys.shift() });
     }
-  }
-}
-
-async function openSessionTtyd(event) {
-  event.preventDefault();
-  const selection = selectedSession;
-  if (!selection || !selection.pane || selection.sharing) return;
-  const tab = IN_APP ? null : window.open('about:blank', '_blank');
-  let opened = false;
-  selection.sharing = true;
-  const statusLabel = document.getElementById('session-share-status');
-  statusLabel.textContent = 'Starting ttyd…';
-  const signal = selection.controller.signal;
-  try {
-    if (tab) {
-      tab.opener = null;
-      tab.document.title = 'ttyd';
-      tab.document.body.textContent = 'Starting ttyd…';
-      const referrer = tab.document.createElement('meta');
-      referrer.name = 'referrer';
-      referrer.content = 'no-referrer';
-      tab.document.head.append(referrer);
-    }
-    const response = await fetch('/api/ui/sessions/share', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pane: selection.pane,
-        ...(selection.hostname ? { hostname: selection.hostname } : {}),
-      }),
-      signal,
-    });
-    const request = await response.json();
-    if (!response.ok) throw new Error(request.error || 'Could not request a terminal share.');
-    for (let attempt = 0; attempt < 40 && selectedSession === selection; attempt++) {
-      const status = await fetch('/api/ui/sessions/share/' + encodeURIComponent(request.id), { signal });
-      const result = await status.json();
-      if (selectedSession !== selection) return;
-      if (!status.ok || result.error) throw new Error(result.error || 'Could not get the terminal URL.');
-      if (result.url) {
-        if (IN_APP) {
-          statusLabel.textContent = '';
-          window.location.assign(result.url);
-        } else if (tab && !tab.closed) {
-          tab.location.replace(result.url);
-          opened = true;
-          statusLabel.textContent = '';
-        } else {
-          const link = document.createElement('a');
-          link.href = result.url;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.textContent = 'Open ttyd in a new tab ↗';
-          statusLabel.replaceChildren(link);
-        }
-        return;
-      }
-      await new Promise(resolve => setTimeout(resolve, 2000));
-    }
-    throw new Error('Timed out waiting for the terminal.');
-  } catch (error) {
-    if (selectedSession === selection) statusLabel.textContent = error.message;
-  } finally {
-    if (!opened) tab?.close();
-    selection.sharing = false;
   }
 }

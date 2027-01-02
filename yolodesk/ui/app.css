@@ -349,7 +349,7 @@
   }
   .session-overflow-menu button:hover { background: #21262d; }
   .session-card:has(.session-overflow-menu:not([hidden])) { position: relative; z-index: 15; }
-  /* The session bar keeps Close (and Done in copy mode); Select, ttyd and Fork session are in its menu. */
+  /* The session bar keeps Close (and Done in copy mode); Select, Terminal and Fork session are in its menu. */
   .session-terminal-bar .session-overflow:not([hidden]) { display: inline-flex; }
   .session-terminal-bar .session-overflow-toggle:not([hidden]) { min-width: 32px; padding: 0 6px; }
   .session-terminal-bar .session-overflow-menu button:not([hidden]) { justify-content: flex-start; height: auto; padding: 7px 10px; }
@@ -715,6 +715,15 @@
   #session-terminal.copy-mode #session-copy-done-top { display: inline-flex; }
   #session-terminal.copy-mode .session-input > :not(.session-copy-actions) { display: none; }
   #session-terminal.copy-mode .session-input .session-copy-actions { display: flex; gap: 6px; }
+  /* The interactive terminal replaces the preview and the prompt. */
+  .session-live { display: none; flex: 1; min-height: 0; overflow: hidden; background: #0d1117; padding: var(--preview-padding); }
+  .session-live .xterm { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; font-kerning: none; }
+  .session-live .xterm-viewport { overflow-y: hidden; }
+  #session-live-done { display: none; }
+  #session-terminal.live-mode .session-live { display: block; }
+  #session-terminal.live-mode :is(.session-preview, .session-input, .message-files, #session-preview-status) { display: none; }
+  #session-terminal.live-mode .session-terminal-actions > :not(#session-live-done) { display: none; }
+  #session-terminal.live-mode #session-live-done { display: inline-flex; }
   .session-copy-actions button { flex: 1; min-height: 38px; padding: 8px 12px; font-size: 15px; line-height: 20px; }
   /* Terminal keys for touch devices; they only make sense, and only fit, while the prompt is empty. */
   .session-keys { position: absolute; top: 50%; right: 5px; transform: translateY(-50%); display: none; gap: 4px; }

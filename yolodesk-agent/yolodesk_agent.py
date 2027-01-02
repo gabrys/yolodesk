@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import selectors
 import shutil
 import signal
 import socket
@@ -40,7 +39,6 @@ import yscript
 
 
 INTERVAL = 15
-SHARE_SECONDS = 600
 PREVIEW_IDLE_SECONDS = 15
 PREVIEW_SIZE = ("100", "300")
 PING_INTERVAL = 30 * 60
@@ -380,44 +378,6 @@ def active_tmux_target(pane):
     return target
 
 
-def start_tmux_share(pane, expected_target=None):
-    target = subprocess.check_output(
-        ["tmux", "-L", "persistent", "display-message", "-p", "-t", active_tmux_target(pane),
-         "#{socket_path},#{pid},0\t#{window_id}\t#{pid}:#{pane_id}"],
-        text=True, timeout=5,
-    ).strip()
-    tmux_env, window, identity = target.split("\t")
-    if not re.fullmatch(r"@[0-9]+", window) or expected_target not in (None, identity):
-        raise ValueError("Invalid tmux window")
-    base_path = "/" + secrets.token_urlsafe(24)
-    env = {**os.environ, "TMUX": tmux_env}
-    env.pop("TTYD_CREDENTIAL", None)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    process = subprocess.Popen(
-        ["uvx", "cf-share-tmux==0.1.1", window, "--port", str(port), "--cf-tunnel",
-         "--base-path", base_path, "--json", "--foreground"],
-        env=env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        text=True, start_new_session=True,
-    )
-    try:
-        with selectors.DefaultSelector() as ready:
-            ready.register(process.stdout, selectors.EVENT_READ)
-            if not ready.select(timeout=45):
-                raise TimeoutError("Timed out starting the terminal")
-        url = json.loads(process.stdout.readline())["url"]
-        if not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com" + re.escape(base_path) + r"/?", url):
-            raise ValueError("Invalid terminal URL")
-        return process, {"url": url}
-    except (OSError, ValueError, KeyError, TypeError):
-        stop_tmux_share(process)
-        raise
-    finally:
-        process.stdout.close()
-
-
 def preview_tmux(*args):
     return subprocess.check_output(
         ["tmux", "-L", "persistent", *args],
@@ -427,8 +387,8 @@ def preview_tmux(*args):
 
 def launched_pane(pane):
     identity = preview_tmux("display-message", "-p", "-t", local_sessions.tmux_target(pane),
-                            "#{session_name} #{pid}:#{pane_id}").strip()
-    if identity != f"main {pane}":
+                            "#{pid}:#{pane_id}").strip()
+    if identity != pane:
         raise ValueError("Could not identify the launched tmux pane.")
     return {"pane": pane, "target": pane}
 
@@ -1483,13 +1443,14 @@ def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None,
     target = active_tmux_target(pane)
     identity = preview_tmux(
         "display-message", "-p", "-t", target,
-        "#{pid} #{window_id} #{pane_id} #{pane_dead} #{window_width} #{window_height} #{window-size} #{pane_in_mode}",
+        "#{pid} #{window_id} #{pane_id} #{pane_dead} #{window_width} #{window_height} #{window-size} #{pane_in_mode} "
+        "#{window_linked_sessions_list}",
     )
-    match = re.fullmatch(r"(\d+) (@\d+) (%\d+) 0 (\d+) (\d+) (largest|smallest|manual|latest) (\d+)",
+    match = re.fullmatch(r"(\d+) (@\d+) (%\d+) 0 (\d+) (\d+) (largest|smallest|manual|latest) (\d+) (\S+)",
                          identity.strip())
     if not match:
         raise ValueError("The tmux pane is no longer active")
-    server, window, target, width, height, mode, pane_in_mode = match.groups()
+    server, window, target, width, height, mode, pane_in_mode, linked_sessions = match.groups()
     target_id = f"{server}:{target}"
     if (expected_target is not None or text is not None or key is not None) and expected_target != target_id:
         raise ValueError("The tmux pane is no longer accepting input")
@@ -1503,7 +1464,9 @@ def capture_tmux_pane(pane, sizes, *, text=None, key=None, expected_target=None,
         if not isinstance(text, str) or len(text) > 1024 or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
             raise ValueError("Invalid terminal input")
         text = add_files(text, identifier)
-    if sizes.renew(server, window, width, height, mode):
+    # A terminal open in the Web UI (see VM.ssh_pty_command) sets the size of its window.
+    in_terminal = any(name.startswith("web-") for name in linked_sessions.split(","))
+    if not in_terminal and sizes.renew(server, window, width, height, mode):
         # Let interactive applications react to the resize before taking a snapshot.
         time.sleep(0.15)
     if key is not None:
@@ -1562,57 +1525,6 @@ def work_tmux_previews(base_url, credentials, sizes):
             time.sleep(5)
 
 
-def stop_tmux_share(process):
-    if process.poll() is not None:
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=5)
-    except ProcessLookupError:
-        pass
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-
-
-def work_tmux_shares(base_url, credentials):
-    opener = build_opener(NoRedirect())
-    endpoint = base_url + "/api/agent/v1/tmux"
-    while True:
-        try:
-            job = request_json(opener, endpoint, credentials, {}, method="POST", timeout=30)["job"]
-            if job is None:
-                continue
-            job_id = job["id"]
-            if not re.fullmatch(r"[0-9a-f]{32}", job_id):
-                raise ValueError("Invalid terminal job ID")
-            process = None
-            try:
-                try:
-                    process, result = start_tmux_share(job["pane"], job.get("target"))
-                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-                    logging.warning("Could not start tmux share")
-                    result = {"failed": True}
-                request_json(opener, endpoint, credentials, {"id": job_id, **result}, method="POST")
-                if process is not None:
-                    until = time.monotonic() + SHARE_SECONDS
-                    while process.poll() is None and time.monotonic() < until:
-                        time.sleep(2)
-                        status = request_json(opener, endpoint, credentials,
-                                              {"id": job_id, "check": True}, method="POST")
-                        if not status["keep"]:
-                            break
-                    stop_tmux_share(process)
-                    request_json(opener, endpoint, credentials, {"id": job_id, "closed": True}, method="POST")
-            finally:
-                if process is not None:
-                    stop_tmux_share(process)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            if isinstance(exc, HTTPError):
-                exc.close()
-            time.sleep(10)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Collect and send one snapshot")
@@ -1654,9 +1566,6 @@ def main():
     ).start()
     threading.Thread(
         target=work_yscript, args=(base_url, credentials), name="yscript", daemon=True,
-    ).start()
-    threading.Thread(
-        target=work_tmux_shares, args=(base_url, credentials), name="tmux-shares", daemon=True,
     ).start()
     preview_sizes = PreviewWindowSizes()
 
