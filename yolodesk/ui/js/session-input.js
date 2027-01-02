@@ -20,7 +20,7 @@ function renderSendButton(label) {
 
 function renderFileButton(fieldId) {
   return `<button type="button" class="session-file-btn" data-field="${fieldId}" onclick="pickFile(this.dataset.field)"
-    title="Add a file" aria-label="Add a file">${ICON_PAPERCLIP}</button>`;
+    title="Add a file" aria-label="Add a file">${ICON_ADD_FILE}</button>`;
 }
 
 function updateFileButtons() {
