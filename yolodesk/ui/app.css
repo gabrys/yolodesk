@@ -1147,7 +1147,7 @@
   @media (max-width: 640px) {
     body.setup-onboarding #app { margin-top: 16px; }
   }
-  .setup-options { display: grid; gap: 14px; margin: 14px 0; padding: 14px; border: 1px solid var(--border); border-radius: 6px; }
+  .setup-options { display: grid; gap: 14px; margin: 14px 0; }
   .setup-slider-label { display: flex; justify-content: space-between; gap: 12px; }
   .setup-slider { width: 100%; accent-color: var(--blue-h); }
   .setup-ram-warning { color: var(--red-h); accent-color: var(--red-h); }
