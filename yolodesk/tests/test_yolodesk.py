@@ -3470,9 +3470,9 @@ class YolodeskTest(unittest.TestCase):
                 ".session-launch-agents { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }",
                 page_html,
             )
-            # Terminal-key padding applies only to the terminal input, not New session's prompt.
+            # Terminal keys show only beside the terminal input, not New session's prompt.
             self.assertIn(
-                ".session-input .session-prompt:placeholder-shown:not(.has-files):enabled { padding-right: 260px; }",
+                ".session-input .session-prompt:placeholder-shown:not(.has-files):enabled ~ .session-keys { display: flex; }",
                 page_html,
             )
             self.assertIn(
